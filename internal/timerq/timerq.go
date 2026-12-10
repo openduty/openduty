@@ -33,10 +33,14 @@ type Timer struct {
 
 // Spec describes a timer to schedule.
 type Spec struct {
-	Kind        string
-	SubjectID   string
-	Payload     any
+	Kind      string
+	SubjectID string
+	Payload   any
+	// DueAt is an absolute time. Prefer Delay for "N from now": it is computed
+	// from the database clock, which is the clock timers are claimed against,
+	// so app/DB clock skew cannot make a due timer look not-yet-due.
 	DueAt       time.Time
+	Delay       time.Duration
 	MaxAttempts int    // 0 = default (5)
 	DedupeKey   string // optional; a second Schedule with the same key is a no-op
 }
@@ -52,6 +56,10 @@ func Schedule(ctx context.Context, tx tenancy.TenantTx, sp Spec) (string, error)
 		}
 		payload = b
 	}
+	var due any
+	if !sp.DueAt.IsZero() {
+		due = sp.DueAt
+	}
 	var subject, dedupe any
 	if sp.SubjectID != "" {
 		subject = sp.SubjectID
@@ -66,9 +74,9 @@ func Schedule(ctx context.Context, tx tenancy.TenantTx, sp Spec) (string, error)
 	var id string
 	err := tx.QueryRow(ctx, `
 		INSERT INTO timer (org_id, kind, subject_id, payload, dedupe_key, due_at, max_attempts)
-		VALUES ($1::uuid, $2, $3::uuid, $4::jsonb, $5, $6, $7)
+		VALUES ($1::uuid, $2, $3::uuid, $4::jsonb, $5, coalesce($6::timestamptz, now() + make_interval(secs => $8::float8)), $7)
 		ON CONFLICT (org_id, dedupe_key) DO NOTHING
-		RETURNING id::text`, tx.OrgID(), sp.Kind, subject, payload, dedupe, sp.DueAt, max).Scan(&id)
+		RETURNING id::text`, tx.OrgID(), sp.Kind, subject, payload, dedupe, due, max, sp.Delay.Seconds()).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -117,6 +125,7 @@ func Claim(ctx context.Context, claimPool *pgxpool.Pool, workerID string, limit 
 // Outcome is what a handler wants done with its timer.
 type Outcome struct {
 	rescheduleAt time.Time
+	after        time.Duration
 }
 
 // Done deletes the timer.
@@ -124,6 +133,9 @@ var Done = Outcome{}
 
 // RescheduleAt re-arms the timer (periodic jobs) instead of deleting it.
 func RescheduleAt(t time.Time) Outcome { return Outcome{rescheduleAt: t} }
+
+// RescheduleAfter re-arms the timer d from now, measured on the database clock.
+func RescheduleAfter(d time.Duration) Outcome { return Outcome{after: d} }
 
 // Handle is passed to handlers.
 type Handle struct {
@@ -237,12 +249,16 @@ func (w *Worker) process(ctx context.Context, t Timer) {
 			return err
 		}
 		var tag interface{ RowsAffected() int64 }
-		if out.rescheduleAt.IsZero() {
+		if out.rescheduleAt.IsZero() && out.after == 0 {
 			tag, err = tx.Exec(ctx, `DELETE FROM timer WHERE id = $1::uuid AND lease_token = $2::uuid`, t.ID, t.LeaseToken)
 		} else {
-			tag, err = tx.Exec(ctx, `UPDATE timer SET due_at = $3, claimed_by = NULL, claimed_until = NULL,
-				lease_token = NULL, attempts = 0, last_error = NULL
-				WHERE id = $1::uuid AND lease_token = $2::uuid`, t.ID, t.LeaseToken, out.rescheduleAt)
+			var due any
+			if !out.rescheduleAt.IsZero() {
+				due = out.rescheduleAt
+			}
+			tag, err = tx.Exec(ctx, `UPDATE timer SET due_at = coalesce($3::timestamptz, now() + make_interval(secs => $4::float8)),
+				claimed_by = NULL, claimed_until = NULL, lease_token = NULL, attempts = 0, last_error = NULL
+				WHERE id = $1::uuid AND lease_token = $2::uuid`, t.ID, t.LeaseToken, due, out.after.Seconds())
 		}
 		if err != nil {
 			return err

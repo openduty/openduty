@@ -111,6 +111,20 @@ func TestEachTimerClaimedExactlyOnceAcrossConcurrentWorkers(t *testing.T) {
 		}(w)
 	}
 	wg.Wait()
+	// SKIP LOCKED can return an empty batch while other workers briefly hold
+	// the remaining rows, so a worker may stop early; drain what is left.
+	for {
+		got, err := Claim(ctx, e.claim, "drain", 50, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) == 0 {
+			break
+		}
+		for _, c := range got {
+			seen[c.ID]++
+		}
+	}
 	if len(seen) != n {
 		t.Fatalf("claimed %d distinct timers, want %d", len(seen), n)
 	}

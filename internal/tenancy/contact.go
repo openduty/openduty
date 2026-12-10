@@ -5,6 +5,7 @@ import "context"
 // PlanStep is one row of a user's effective notification plan for the current
 // org. It intentionally carries no address.
 type PlanStep struct {
+	RuleID          string
 	ContactMethodID string
 	Kind            string
 	DelaySeconds    int
@@ -14,7 +15,7 @@ type PlanStep struct {
 // EffectivePlan returns the user's notification plan as it applies to the
 // transaction's org: the org's overrides if any, else the user's defaults.
 func (t TenantTx) EffectivePlan(ctx context.Context, userID string) ([]PlanStep, error) {
-	rows, err := t.Query(ctx, `SELECT contact_method_id::text, kind, delay_seconds, urgency
+	rows, err := t.Query(ctx, `SELECT rule_id::text, contact_method_id::text, kind, delay_seconds, urgency
 	                             FROM effective_notification_plan($1::uuid, $2::uuid)`, t.orgID, userID)
 	if err != nil {
 		return nil, err
@@ -23,7 +24,7 @@ func (t TenantTx) EffectivePlan(ctx context.Context, userID string) ([]PlanStep,
 	var out []PlanStep
 	for rows.Next() {
 		var s PlanStep
-		if err := rows.Scan(&s.ContactMethodID, &s.Kind, &s.DelaySeconds, &s.Urgency); err != nil {
+		if err := rows.Scan(&s.RuleID, &s.ContactMethodID, &s.Kind, &s.DelaySeconds, &s.Urgency); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
