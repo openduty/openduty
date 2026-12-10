@@ -23,11 +23,41 @@ Ingest also accepts native alerts (`POST /api/v1/alerts`), Alertmanager webhooks
 (`POST /api/v1/alertmanager`), GitHub Actions failures (`POST /webhooks/github`) and
 heartbeat pings (`GET /ping/<token>`).
 
+## Running more than one replica (Tier 3)
+
+Everything stateful is in Postgres, so the processes are replaceable. Run N
+`openduty` replicas with the `api,web` roles behind any load balancer, two or
+more with the `timer` role, any number of `openduty-notify` workers, and agents
+that dial the load balancer. Sessions, timers, notifications and agent session
+tokens all live in the database, so any replica serves any request.
+
+| Failure | What happens | Verified by |
+|---|---|---|
+| An api/web replica dies | The load balancer routes around it; sessions are valid on every other replica | `TestHAReplicasDedupConcurrentTriggersAndSurviveReplicaLoss` |
+| The same alert reaches several replicas at once | One incident (a partial unique index, not application locking) | same test, 30 concurrent triggers across 3 replicas |
+| Several timer and notify workers race | Each timer fires and each notification is sent once | `TestHACompetingTimerAndNotifyWorkersFireEachThingExactlyOnce`, `TestEachTimerClaimedExactlyOnceAcrossConcurrentWorkers`, `TestEachNotificationClaimedOnceAcrossWorkers` |
+| A worker is killed mid-handler | Its lease expires, another worker takes over, the page is still sent once | `TestChaosKillWorkerMidHandlerPageStillSentExactlyOnce`, `TestLeaseExpiryAllowsReclaimAndStaleWorkerCannotCommit` |
+| A poison timer | Stops at max attempts and is surfaced, not retried forever | `TestPoisonTimerStopsAtMaxAttemptsAndIsSurfaced` |
+| The replica an agent is connected to dies | The agent reconnects through the load balancer within seconds; no incident, no operator action | `TestAgentReconnectsTransparentlyWhenItsCoreReplicaDies` |
+| An agent loses core, or comes back with a wrong clock and stale results | It keeps checking from its cached assignments and buffers; on return, buffered results are history, never a live page | `TestSkewedAgentClockWithStaleFailureBufferDoesNotPageButFreshFailureDoes`, `TestBufferOverflowDropsOldestAndReportsAnExplicitGap` |
+| Timers and notifications stall | The watchdog alarms directly (bypassing the stalled path) | `TestStalledQueueAlarmsDirectlyOnceThenRenotifiesAndRecovers` |
+| The database is unreachable | Nothing can be paged by core. The watchdog can still alarm from its last snapshot, and the self-heartbeat lets an outside service notice silence | `TestDatabaseDownStillAlarmsFromSnapshot` |
+
+What is **not** claimed or tested: Postgres failover itself (it is your
+database; use streaming replication and a failover tool, and note core simply
+resumes when the database is reachable again), multi-machine network
+partitions, and TLS termination on the load balancer. Delivery to providers is
+at-least-once: a crash after a provider accepts a message but before the
+database records it can send that one page twice, never zero times.
+
 ## Guides
 
 - [Migrating from Grafana OnCall](guides/migrate-grafana-oncall.md)
 - [Migrating from Opsgenie](guides/migrate-opsgenie.md)
 - [Using OpenSRE alongside OpenDuty](guides/opensre.md)
+- [Check agents](guides/agents.md) and [how many checks one instance handles](guides/check-capacity.md)
+- [Push notifications and the mobile app contract](guides/push-and-mobile.md)
+- [SMS, voice and LLM explanations](guides/notifications.md)
 
 ## Develop
 
