@@ -2,7 +2,7 @@
 
 import clsx from "clsx";
 import {
-  BarChart3, BellRing, CalendarClock, ChevronRight, ClipboardList, Cpu, Filter, Globe, HeartPulse, LayoutList, LogOut, Moon, PanelLeft, Radar, Settings, Sun, Users, Wrench,
+  BarChart3, BellRing, CalendarClock, ChevronRight, ClipboardList, Cpu, Filter, Globe, HeartPulse, LayoutList, LogOut, Moon, PanelLeft, Radar, Settings, Sun, Target, Users, Wrench,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -22,6 +22,7 @@ const groups = [
   ],
   [
     { href: "/checks/", label: "Checks", icon: Radar },
+    { href: "/slos/", label: "SLOs", icon: Target },
     { href: "/agents/", label: "Agents", icon: Cpu },
     { href: "/heartbeats/", label: "Heartbeats", icon: HeartPulse },
     { href: "/maintenance/", label: "Maintenance", icon: Wrench },

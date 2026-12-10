@@ -287,3 +287,27 @@ export type StatusPage = {
 };
 
 export type StatusSubscriber = { id: string; channel: "email" | "sms"; address: string; confirmed_at: string | null; created_at: string };
+
+export interface SloStatus {
+  sli: number | null;
+  budget_remaining: number | null;
+  events: number;
+  failed: number;
+  burn_1h: number;
+  burn_6h: number;
+  fast_threshold: number;
+  slow_threshold: number;
+  met: boolean | null;
+  alert: "ok" | "slow" | "fast";
+}
+
+export interface Slo {
+  id: string;
+  check_id: string;
+  check_name: string;
+  name: string;
+  target: number;
+  window_days: number;
+  enabled: boolean;
+  status: SloStatus;
+}

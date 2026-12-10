@@ -63,6 +63,7 @@ database records it can send that one page twice, never zero times.
 - [On-call: overrides, shift swaps, calendar feed and shift reminders](guides/oncall.md)
 - [Status page subscribers: email and SMS updates for your customers](guides/status-subscribers.md)
 - [Authentication: two-factor and single sign-on](guides/authentication.md)
+- [SLOs: error budgets and burn-rate alerts](guides/slos.md)
 - [Check agents](guides/agents.md) and [how many checks one instance handles](guides/check-capacity.md)
 - [Push notifications and the mobile app contract](guides/push-and-mobile.md)
 - [SMS, voice and LLM explanations](guides/notifications.md)

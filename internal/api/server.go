@@ -114,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	s.inboundRoutes(mux)
 	s.maintenanceRoutes(mux)
 	s.alertRuleRoutes(mux)
+	s.sloRoutes(mux)
 	s.analyticsRoutes(mux)
 	s.onCallRoutes(mux)
 	s.icalRoutes(mux)
