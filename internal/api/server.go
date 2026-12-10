@@ -80,6 +80,7 @@ func (s *Server) Handler() http.Handler {
 	s.restRoutes(mux)
 	s.pingRoutes(mux)
 	s.githubRoutes(mux)
+	s.statusRoutes(mux)
 	if s.Extra != nil {
 		s.Extra(mux)
 	}

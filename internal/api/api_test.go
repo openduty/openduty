@@ -600,3 +600,14 @@ func TestAuditLogRecordsActionsAndIsAppendOnly(t *testing.T) {
 		t.Fatal("app role could modify audit entries")
 	}
 }
+
+// poolForStatus returns the app-role pool the status server reads through.
+func (e *env) poolForStatus() *pgxpool.Pool {
+	e.t.Helper()
+	p, err := pgxpool.New(context.Background(), os.Getenv("OPENDUTY_TEST_APP_URL"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(p.Close)
+	return p
+}

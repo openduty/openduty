@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -30,6 +31,7 @@ import (
 	"github.com/openduty/openduty/internal/investigate"
 	"github.com/openduty/openduty/internal/notify"
 	"github.com/openduty/openduty/internal/selfmon"
+	"github.com/openduty/openduty/internal/status"
 	"github.com/openduty/openduty/internal/tenancy"
 	"github.com/openduty/openduty/internal/timerq"
 	"github.com/openduty/openduty/internal/version"
@@ -181,7 +183,15 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			}
 			fmt.Fprintln(w, "ok")
 		})
-		srv := &http.Server{Addr: listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+		// Public status pages: /status/<slug> in single-org mode; custom hostnames
+		// in multi-tenant mode (OPENDUTY_MULTI_TENANT=true).
+		st := &status.Server{Pool: appPool, SingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true"}
+		st.Routes(mux)
+		var root http.Handler = mux
+		if u, err := url.Parse(env("OPENDUTY_BASE_URL", "http://localhost:8080")); err == nil {
+			root = st.HostHandler(mux, u.Host)
+		}
+		srv := &http.Server{Addr: listen, Handler: root, ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			<-ctx.Done()
 			sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
