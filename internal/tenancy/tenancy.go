@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -158,6 +159,10 @@ func (s *Store) IncidentOrg(ctx context.Context, incidentID string) (string, err
 type PingRecord struct {
 	OrgID, HeartbeatID, ServiceID string
 	WasDown                       bool
+	// MaxDuration is the heartbeat's run-time limit, or 0 when it has none.
+	MaxDuration time.Duration
+	// WasOverrun reports that an overrun incident was open before this ping.
+	WasOverrun bool
 }
 
 // RecordPing applies a heartbeat ping (kind: success|start|fail) identified by
@@ -165,10 +170,14 @@ type PingRecord struct {
 // false for an unknown token.
 func (s *Store) RecordPing(ctx context.Context, tokenHash []byte, kind string) (rec PingRecord, ok bool, err error) {
 	var dur *int64
-	err = s.pool.QueryRow(ctx, `SELECT org_id::text, heartbeat_id::text, service_id::text, was_down, duration_ms FROM record_ping($1, $2)`,
-		tokenHash, kind).Scan(&rec.OrgID, &rec.HeartbeatID, &rec.ServiceID, &rec.WasDown, &dur)
+	var maxSecs *int32
+	err = s.pool.QueryRow(ctx, `SELECT org_id::text, heartbeat_id::text, service_id::text, was_down, duration_ms, max_duration_seconds, was_overrun FROM record_ping($1, $2)`,
+		tokenHash, kind).Scan(&rec.OrgID, &rec.HeartbeatID, &rec.ServiceID, &rec.WasDown, &dur, &maxSecs, &rec.WasOverrun)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PingRecord{}, false, nil
+	}
+	if maxSecs != nil {
+		rec.MaxDuration = time.Duration(*maxSecs) * time.Second
 	}
 	return rec, err == nil, err
 }

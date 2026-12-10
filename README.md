@@ -21,7 +21,7 @@ curl -XPOST localhost:8080/v2/enqueue -d '{"routing_key":"<ingest token>","event
 
 Ingest also accepts native alerts (`POST /api/v1/alerts`), Alertmanager webhooks
 (`POST /api/v1/alertmanager`), GitHub Actions failures (`POST /webhooks/github`) and
-heartbeat pings (`GET /ping/<token>`).
+heartbeat pings (`GET /ping/<token>`; see [guides/heartbeats.md](guides/heartbeats.md)).
 
 ## Running more than one replica (Tier 3)
 

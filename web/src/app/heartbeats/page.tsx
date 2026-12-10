@@ -14,7 +14,7 @@ export default function Heartbeats() {
   const { data, error, mutate } = useSWR<{ heartbeats: Heartbeat[] }>("/heartbeats", fetcher, { refreshInterval: 10000 });
   const { data: svc } = useSWR<{ services: Service[] }>("/services", fetcher);
   const [open, setOpen] = useState(false);
-  const [f, setF] = useState({ name: "", service: "", interval: "300", grace: "60" });
+  const [f, setF] = useState({ name: "", service: "", interval: "300", grace: "60", maxRun: "" });
   const [created, setCreated] = useState<{ ping_path: string } | null>(null);
   const [err, setErr] = useState<unknown>(null);
   return (
@@ -26,8 +26,15 @@ export default function Heartbeats() {
         ) : (
           <DataTable rows={data.heartbeats} rowKey={(h) => h.id} columns={[
             { header: "Name", className: "font-medium", sort: (h) => h.name, cell: (h) => h.name },
-            { header: "State", sort: (h) => h.state, cell: (h) => <Badge tone={h.state === "late" || h.state === "down" ? "red" : h.state === "healthy" || h.state === "up" ? "green" : "slate"}>{h.state}</Badge> },
+            { header: "State", sort: (h) => (h.overrun ? "overrunning" : h.running ? "running" : h.state), cell: (h) => (
+              <div className="flex flex-wrap gap-1">
+                <Badge tone={h.state === "late" || h.state === "down" ? "red" : h.state === "healthy" || h.state === "up" ? "green" : "slate"}>{h.state}</Badge>
+                {h.overrun ? <Badge tone="red">Running too long</Badge> : h.running && <Badge tone="blue">Running</Badge>}
+              </div>
+            ) },
             { header: "Last ping", className: "text-slate-500", sort: (h) => when(h.last_ping_at), cell: (h) => timeAgo(h.last_ping_at) },
+            { header: "Last run", className: "text-slate-500", sort: (h) => h.last_duration_ms,
+              cell: (h) => (h.last_duration_ms === null ? "—" : dur(h.last_duration_ms / 1000)) + (h.max_duration_seconds ? ` (limit ${dur(h.max_duration_seconds)})` : "") },
             { header: "Expected every", className: "text-slate-500", sort: (h) => h.interval_seconds, cell: (h) => `${dur(h.interval_seconds)} + ${dur(h.grace_seconds)} grace` },
           ]} />
         )}
@@ -37,12 +44,18 @@ export default function Heartbeats() {
           <div className="space-y-3 text-sm">
             <p>Created. Ping this URL from your job (shown once):</p>
             <CopyField value={`${window.location.origin}${created.ping_path}`} />
+            <p className="text-slate-500">To time a run, also ping <code className="font-mono text-xs">/start</code> when it begins, and <code className="font-mono text-xs">/fail</code> if it fails:</p>
+            <CopyField value={`${window.location.origin}${created.ping_path}/start`} />
             <div className="flex justify-end"><Button onClick={() => { setOpen(false); mutate(); }}>Done</Button></div>
           </div>
         ) : (
           <form className="space-y-4" onSubmit={async (e) => {
             e.preventDefault(); setErr(null);
-            try { setCreated(await api("POST", "/heartbeats", { name: f.name, service_id: f.service || svc?.services[0]?.id, interval_seconds: Number(f.interval), grace_seconds: Number(f.grace) })); }
+            try {
+              const maxRun = f.maxRun === "" ? 0 : Number(f.maxRun);
+              if (!Number.isInteger(maxRun) || maxRun < 0 || maxRun > 604800) throw new Error("Longest run must be a whole number of seconds, up to 604800 (7 days)");
+              setCreated(await api("POST", "/heartbeats", { name: f.name, service_id: f.service || svc?.services[0]?.id, interval_seconds: Number(f.interval), grace_seconds: Number(f.grace), max_duration_seconds: maxRun }));
+            }
             catch (x) { setErr(x); }
           }}>
             {err !== null && <ErrorNote error={err} />}
@@ -52,6 +65,7 @@ export default function Heartbeats() {
               <Field label="Expected every (s)">{(id) => <Input id={id} type="number" min={10} value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })} />}</Field>
               <Field label="Grace (s)">{(id) => <Input id={id} type="number" min={0} value={f.grace} onChange={(e) => setF({ ...f, grace: e.target.value })} />}</Field>
             </div>
+            <Field label="Longest run (s)" hint="Optional. Needs your job to ping /start when it begins. If it is still running after this long, you are paged.">{(id) => <Input id={id} type="number" min={1} max={604800} placeholder="No limit" value={f.maxRun} onChange={(e) => setF({ ...f, maxRun: e.target.value })} />}</Field>
             <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button><Button type="submit">Create</Button></div>
           </form>
         )}

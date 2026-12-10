@@ -189,6 +189,13 @@ export interface Heartbeat {
   grace_seconds: number;
   last_ping_at: string | null;
   expected_by: string;
+  last_start_at: string | null;
+  last_duration_ms: number | null;
+  /** Longest a run may take between /start and its finish ping; null = no limit. */
+  max_duration_seconds: number | null;
+  /** A start ping arrived and nothing has finished it yet. */
+  running: boolean;
+  overrun: boolean;
 }
 
 export interface ContactMethod {

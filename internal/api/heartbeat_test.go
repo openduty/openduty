@@ -21,6 +21,7 @@ import (
 func (e *env) timerWorker() *timerq.Worker {
 	h := e.s.Engine.Handlers()
 	h[heartbeat.TimerKind] = heartbeat.Handler(e.s.Engine)
+	h[heartbeat.OverrunTimerKind] = heartbeat.OverrunHandler(e.s.Engine)
 	h[investigate.TimerEvidenceExpiry] = investigate.ExpireHandler
 	return &timerq.Worker{ID: "t", Store: e.store, ClaimPool: e.claim, Handlers: h}
 }
@@ -384,5 +385,276 @@ func TestLLMEndpointDownNeverBlocksOrFailsTheIncident(t *testing.T) {
 	}
 	if !failed {
 		t.Fatalf("failure not recorded on the timeline: %+v", d.Timeline)
+	}
+}
+
+// ---- run-time limits (#61) ----
+
+func (e *env) newLimitedHeartbeat(maxSecs int) (id, path string) {
+	e.t.Helper()
+	var hb struct {
+		ID   string `json:"id"`
+		Path string `json:"ping_path"`
+	}
+	e.call("POST", "/api/v1/heartbeats", e.token, map[string]any{"service_id": e.svc, "name": uniq("job"), "interval_seconds": 3600, "grace_seconds": 600, "max_duration_seconds": maxSecs}, 201, &hb)
+	return hb.ID, hb.Path
+}
+
+func (e *env) timersOfKind(kind string) int {
+	e.t.Helper()
+	ctx := context.Background()
+	var n int
+	if err := e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM timer WHERE kind = $1`, kind).Scan(&n)
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+// backdateStart pretends the current run began `ago` seconds ago.
+func (e *env) backdateStart(id string, ago int) {
+	e.t.Helper()
+	ctx := context.Background()
+	if err := e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+		_, err := tx.Exec(ctx, `UPDATE heartbeat SET last_start_at = now() - make_interval(secs => $2::int) WHERE id = $1::uuid`, id, ago)
+		return err
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) heartbeat(id string) map[string]any {
+	e.t.Helper()
+	var l struct {
+		Heartbeats []map[string]any `json:"heartbeats"`
+	}
+	e.call("GET", "/api/v1/heartbeats", e.token, nil, 200, &l)
+	for _, h := range l.Heartbeats {
+		if h["id"] == id {
+			return h
+		}
+	}
+	e.t.Fatalf("heartbeat %s not listed", id)
+	return nil
+}
+
+func (e *env) incidentsWithTitle(substr string) (open, resolved int) {
+	e.t.Helper()
+	for _, state := range []string{"triggered", "resolved"} {
+		var l struct {
+			Incidents []struct{ Title string }
+		}
+		e.call("GET", "/api/v1/incidents?state="+state, e.token, nil, 200, &l)
+		for _, i := range l.Incidents {
+			if strings.Contains(i.Title, substr) {
+				if state == "triggered" {
+					open++
+				} else {
+					resolved++
+				}
+			}
+		}
+	}
+	return
+}
+
+func TestRunThatOverrunsRaisesOneIncidentAndFinishingResolvesIt(t *testing.T) {
+	e := newEnv(t)
+	tw := e.timerWorker()
+	id, path := e.newLimitedHeartbeat(30)
+	name := e.heartbeat(id)["name"].(string)
+
+	e.call("GET", path+"/start", "", nil, 200, nil)
+	if e.timersOfKind(heartbeat.OverrunTimerKind) != 1 {
+		t.Fatal("a start ping on a limited heartbeat must arm the overrun timer")
+	}
+	if h := e.heartbeat(id); h["running"] != true || h["max_duration_seconds"].(float64) != 30 {
+		t.Fatalf("%+v", h)
+	}
+	// Not yet overrun: the timer firing early re-arms and says nothing.
+	e.fastForward(heartbeat.OverrunTimerKind)
+	e.drain(tw)
+	if open, _ := e.incidentsWithTitle(name); open != 0 {
+		t.Fatalf("a run inside its limit must not alert, got %d", open)
+	}
+	// Now it has run past the limit.
+	e.backdateStart(id, 45)
+	e.fastForward(heartbeat.OverrunTimerKind)
+	e.drain(tw)
+	if open, _ := e.incidentsWithTitle("Job still running after 30s: " + name); open != 1 {
+		t.Fatalf("want exactly one overrun incident, got %d", open)
+	}
+	if h := e.heartbeat(id); h["overrun"] != true {
+		t.Fatalf("overrun flag not set: %+v", h)
+	}
+	if e.timersOfKind(heartbeat.OverrunTimerKind) != 0 {
+		t.Fatal("the overrun timer must be spent once it has alerted")
+	}
+	// A second pass must not page again.
+	e.drain(tw)
+	if open, _ := e.incidentsWithTitle(name); open != 1 {
+		t.Fatalf("duplicate overrun incident: %d", open)
+	}
+	// The job finally finishes: the incident resolves and the flags clear.
+	e.call("GET", path, "", nil, 200, nil)
+	if open, resolved := e.incidentsWithTitle("Job still running after 30s: " + name); open != 0 || resolved != 1 {
+		t.Fatalf("finishing should resolve the overrun incident: open=%d resolved=%d", open, resolved)
+	}
+	if h := e.heartbeat(id); h["overrun"] != false || h["running"] != false {
+		t.Fatalf("%+v", h)
+	}
+}
+
+func TestRunThatFinishesInTimeNeverAlerts(t *testing.T) {
+	e := newEnv(t)
+	tw := e.timerWorker()
+	id, path := e.newLimitedHeartbeat(30)
+	name := e.heartbeat(id)["name"].(string)
+	e.call("GET", path+"/start", "", nil, 200, nil)
+	e.call("GET", path, "", nil, 200, nil)
+	// The timer from that run is still pending. When it fires, the job is done.
+	e.fastForward(heartbeat.OverrunTimerKind)
+	e.drain(tw)
+	if open, resolved := e.incidentsWithTitle(name); open+resolved != 0 {
+		t.Fatalf("a finished run must not alert: open=%d resolved=%d", open, resolved)
+	}
+	if e.timersOfKind(heartbeat.OverrunTimerKind) != 0 {
+		t.Fatal("a stale timer should clean itself up")
+	}
+}
+
+func TestStaleOverrunTimerWatchesTheRunThatIsGoingNow(t *testing.T) {
+	e := newEnv(t)
+	tw := e.timerWorker()
+	id, path := e.newLimitedHeartbeat(30)
+	name := e.heartbeat(id)["name"].(string)
+	// Run 1 finishes, leaving its timer pending. Run 2 starts: its own Schedule is
+	// a no-op because the key exists, so the old timer must cover it.
+	e.call("GET", path+"/start", "", nil, 200, nil)
+	e.call("GET", path, "", nil, 200, nil)
+	e.call("GET", path+"/start", "", nil, 200, nil)
+	e.fastForward(heartbeat.OverrunTimerKind)
+	e.drain(tw)
+	if open, _ := e.incidentsWithTitle(name); open != 0 {
+		t.Fatal("run 2 only just started; the old timer must not alert early")
+	}
+	if e.timersOfKind(heartbeat.OverrunTimerKind) != 1 {
+		t.Fatal("the old timer must re-arm for run 2's real deadline")
+	}
+	e.backdateStart(id, 40)
+	e.fastForward(heartbeat.OverrunTimerKind)
+	e.drain(tw)
+	if open, _ := e.incidentsWithTitle("Job still running after 30s: " + name); open != 1 {
+		t.Fatalf("run 2 overran and must be reported: %d", open)
+	}
+}
+
+func TestFailPingEndsAnOverrunAndRaisesTheFailure(t *testing.T) {
+	e := newEnv(t)
+	tw := e.timerWorker()
+	id, path := e.newLimitedHeartbeat(30)
+	name := e.heartbeat(id)["name"].(string)
+	e.call("GET", path+"/start", "", nil, 200, nil)
+	e.backdateStart(id, 60)
+	e.fastForward(heartbeat.OverrunTimerKind)
+	e.drain(tw)
+	e.call("GET", path+"/fail", "", nil, 200, nil)
+	if _, resolved := e.incidentsWithTitle("Job still running"); resolved != 1 {
+		t.Fatal("a failed finish still ends the 'running too long' incident")
+	}
+	if open, _ := e.incidentsWithTitle("Heartbeat reported failure: " + name); open != 1 {
+		t.Fatal("and the failure itself must be raised")
+	}
+}
+
+func TestHeartbeatWithoutALimitArmsNothingOnStart(t *testing.T) {
+	e := newEnv(t)
+	_, path := e.newHeartbeat()
+	e.call("GET", path+"/start", "", nil, 200, nil)
+	if n := e.timersOfKind(heartbeat.OverrunTimerKind); n != 0 {
+		t.Fatalf("no limit, no overrun timer: %d", n)
+	}
+}
+
+func TestHeartbeatLimitValidationUpdateAndDelete(t *testing.T) {
+	e := newEnv(t)
+	mk := func(max int) map[string]any {
+		return map[string]any{"service_id": e.svc, "name": uniq("job"), "interval_seconds": 60, "max_duration_seconds": max}
+	}
+	e.call("POST", "/api/v1/heartbeats", e.token, mk(-1), 400, nil)
+	e.call("POST", "/api/v1/heartbeats", e.token, mk(604801), 400, nil)
+	e.call("POST", "/api/v1/heartbeats", e.token, mk(604800), 201, nil)
+
+	id, _ := e.newHeartbeat()
+	if h := e.heartbeat(id); h["max_duration_seconds"] != nil {
+		t.Fatalf("no limit by default: %+v", h)
+	}
+	e.call("PATCH", "/api/v1/heartbeats/"+id, e.token, map[string]any{"max_duration_seconds": 120}, 200, nil)
+	if h := e.heartbeat(id); h["max_duration_seconds"].(float64) != 120 || h["interval_seconds"].(float64) != 60 {
+		t.Fatalf("set the limit without touching the rest: %+v", h)
+	}
+	e.call("PATCH", "/api/v1/heartbeats/"+id, e.token, map[string]any{"grace_seconds": 5}, 200, nil)
+	if h := e.heartbeat(id); h["max_duration_seconds"].(float64) != 120 || h["grace_seconds"].(float64) != 5 {
+		t.Fatalf("an unrelated edit must keep the limit: %+v", h)
+	}
+	e.call("PATCH", "/api/v1/heartbeats/"+id, e.token, map[string]any{"max_duration_seconds": 0}, 200, nil)
+	if h := e.heartbeat(id); h["max_duration_seconds"] != nil {
+		t.Fatalf("0 clears the limit: %+v", h)
+	}
+	e.call("PATCH", "/api/v1/heartbeats/"+id, e.token, map[string]any{"max_duration_seconds": -5}, 400, nil)
+	e.call("PATCH", "/api/v1/heartbeats/"+id, e.token, map[string]any{"interval_seconds": 5}, 400, nil)
+	e.call("PATCH", "/api/v1/heartbeats/00000000-0000-0000-0000-000000000000", e.token, map[string]any{"grace_seconds": 5}, 404, nil)
+
+	e.call("DELETE", "/api/v1/heartbeats/"+id, e.token, nil, 200, nil)
+	e.call("DELETE", "/api/v1/heartbeats/"+id, e.token, nil, 404, nil)
+}
+
+func TestRemovingTheLimitSilencesARunningWatch(t *testing.T) {
+	e := newEnv(t)
+	tw := e.timerWorker()
+	id, path := e.newLimitedHeartbeat(30)
+	name := e.heartbeat(id)["name"].(string)
+	e.call("GET", path+"/start", "", nil, 200, nil)
+	e.call("PATCH", "/api/v1/heartbeats/"+id, e.token, map[string]any{"max_duration_seconds": 0}, 200, nil)
+	e.backdateStart(id, 600)
+	e.fastForward(heartbeat.OverrunTimerKind)
+	e.drain(tw)
+	if open, _ := e.incidentsWithTitle(name); open != 0 {
+		t.Fatal("with the limit removed, a pending timer must not alert")
+	}
+}
+
+func TestOverrunDeduplicatesWhileOpenButReopensAfterAHumanResolvesIt(t *testing.T) {
+	e := newEnv(t)
+	tw := e.timerWorker()
+	id, path := e.newLimitedHeartbeat(30)
+	name := e.heartbeat(id)["name"].(string)
+	title := "Job still running after 30s: " + name
+	overrun := func() {
+		e.call("GET", path+"/start", "", nil, 200, nil)
+		e.backdateStart(id, 60)
+		e.fastForward(heartbeat.OverrunTimerKind)
+		e.drain(tw)
+	}
+	overrun()
+	// The job restarts without ever finishing and overruns again while the first incident is still open.
+	overrun()
+	if open, _ := e.incidentsWithTitle(title); open != 1 {
+		t.Fatalf("a repeat overrun must fold into the open incident, got %d open", open)
+	}
+	// A person resolves it by hand, but the job is still hung and restarts again.
+	var l struct {
+		Incidents []struct{ ID, Title string }
+	}
+	e.call("GET", "/api/v1/incidents?state=triggered", e.token, nil, 200, &l)
+	for _, i := range l.Incidents {
+		if i.Title == title {
+			e.call("POST", "/api/v1/incidents/"+i.ID+"/resolve", e.token, nil, 200, nil)
+		}
+	}
+	overrun()
+	if open, resolved := e.incidentsWithTitle(title); open != 1 || resolved != 1 {
+		t.Fatalf("a new overrun after a manual resolve must page again: open=%d resolved=%d", open, resolved)
 	}
 }

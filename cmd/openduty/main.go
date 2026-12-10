@@ -313,6 +313,7 @@ func handlers(engine *incident.Engine, store *tenancy.Store) map[string]timerq.H
 	h := engine.Handlers()
 	h[checks.TimerMaintenance] = checks.MaintenanceHandler(store)
 	h[heartbeat.TimerKind] = heartbeat.Handler(engine)
+	h[heartbeat.OverrunTimerKind] = heartbeat.OverrunHandler(engine)
 	h[investigate.TimerEvidenceExpiry] = investigate.ExpireHandler
 	h[checks.TimerLiveness] = checks.LivenessHandler(engine.Raiser())
 	if api := githubClient(); api != nil {
