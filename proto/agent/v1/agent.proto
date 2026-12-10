@@ -1,0 +1,125 @@
+// OpenDuty agent protocol. This is the ONLY versioned wire protocol.
+//
+// Rules (enforced by review and by TestProtocolIsAdditiveOnly):
+//   * additive changes only: new fields get new numbers; numbers are never
+//     reused or retyped; fields are never removed, only deprecated;
+//   * protocol_minor increments with each additive change;
+//   * core accepts agents up to two minor versions behind (N-2) and tells the
+//     UI how far behind each is.
+syntax = "proto3";
+
+package openduty.agent.v1;
+
+option go_package = "github.com/openduty/openduty/internal/agentpb";
+
+// Current protocol minor. Bump when adding anything.
+// minor 1: initial.
+
+service Agent {
+  // Enroll trades a single-use enrolment token for an agent identity and its
+  // first session token. No session is required (the token is the credential).
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+
+  // Connect is the long-lived stream. The agent dials out; core never dials in.
+  // The session token goes in the "authorization" metadata key.
+  rpc Connect(stream AgentMessage) returns (stream ServerMessage);
+}
+
+message EnrollRequest {
+  string enrolment_token = 1;
+  string agent_version = 2;
+  uint32 protocol_minor = 3;
+  string name = 4;
+  map<string, string> labels = 5;
+}
+
+message EnrollResponse {
+  string agent_id = 1;
+  string session_token = 2;
+}
+
+message AgentMessage {
+  oneof body {
+    Hello hello = 1;
+    ResultBatch batch = 2;
+    Ping ping = 3;
+  }
+}
+
+message Hello {
+  string agent_version = 1;
+  uint32 protocol_minor = 2;
+  int64 clock_unix_ms = 3;       // agent's wall clock, for skew estimation only
+  map<string, string> labels = 4;
+  uint32 assignment_count = 5;   // what the agent believes it is running
+}
+
+message Ping {}
+
+message CheckResult {
+  string check_id = 1;
+  int64 ts_unix_ms = 2;          // agent's clock; core clamps and corrects it
+  bool ok = 3;
+  uint32 latency_ms = 4;
+  string error = 5;
+  string detail_json = 6;        // check-specific facts (status code, cert expiry, ...)
+}
+
+// A gap records results the agent had to drop (buffer overflow) so the hole is
+// explicit rather than silent.
+message Gap {
+  int64 from_unix_ms = 1;
+  int64 to_unix_ms = 2;
+  uint32 dropped = 3;
+}
+
+message ResultBatch {
+  uint64 batch_seq = 1;          // strictly increasing per agent session lineage
+  bool replayed = 2;             // agent claims these were buffered while offline
+  repeated CheckResult results = 3;
+  repeated Gap gaps = 4;
+}
+
+message ServerMessage {
+  oneof body {
+    SessionUpdate session = 1;
+    Assignments assignments = 2;
+    BatchAck ack = 3;
+    Revoked revoked = 4;
+    Notice notice = 5;
+  }
+}
+
+// SessionUpdate carries the rotated session token: store it, use it next time.
+message SessionUpdate {
+  string session_token = 1;
+  int64 server_unix_ms = 2;
+}
+
+message CheckSpec {
+  string id = 1;
+  string kind = 2;               // http | tcp | tls | dns
+  string target = 3;
+  uint32 interval_seconds = 4;
+  uint32 timeout_seconds = 5;
+  string config_json = 6;
+  uint64 version = 7;
+}
+
+// Assignments is the full current set for this agent (not a delta), so the
+// agent can replace its on-disk cache atomically.
+message Assignments {
+  repeated CheckSpec checks = 1;
+}
+
+message BatchAck {
+  uint64 batch_seq = 1;
+}
+
+message Revoked {
+  string reason = 1;
+}
+
+message Notice {
+  string text = 1;               // e.g. N-2 deprecation warning
+}

@@ -1,0 +1,240 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/openduty/openduty/internal/agentsrv"
+	"github.com/openduty/openduty/internal/checks"
+	"github.com/openduty/openduty/internal/tenancy"
+)
+
+func (s *Server) agentRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/agents", s.with(tenancy.ActionRead, s.listAgents))
+	mux.HandleFunc("POST /api/v1/agents/enrolments", s.with(tenancy.ActionManage, s.createEnrolment))
+	mux.HandleFunc("POST /api/v1/agents/{id}/revoke", s.with(tenancy.ActionManage, s.revokeAgent))
+	mux.HandleFunc("GET /api/v1/checks", s.with(tenancy.ActionRead, s.listChecks))
+	mux.HandleFunc("POST /api/v1/checks", s.with(tenancy.ActionManage, s.createCheck))
+	mux.HandleFunc("POST /api/v1/checks/{id}/baseline", s.with(tenancy.ActionManage, s.acceptBaseline))
+}
+
+func (s *Server) createEnrolment(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in struct {
+		Labels     map[string]string
+		TTLMinutes int `json:"ttl_minutes"`
+	}
+	_ = decodeBody(r, &in)
+	if in.TTLMinutes <= 0 {
+		in.TTLMinutes = 60
+	}
+	if in.TTLMinutes > 24*60 {
+		return nil, 0, bad("ttl_minutes may be at most 1440")
+	}
+	if in.Labels == nil {
+		in.Labels = map[string]string{}
+	}
+	lb, _ := json.Marshal(in.Labels)
+	tok := agentsrv.NewEnrolmentToken()
+	if _, err := tx.Exec(ctx, `INSERT INTO agent_enrolment (org_id, token_hash, labels, expires_at) VALUES ($1::uuid,$2,$3::jsonb, now() + make_interval(mins => $4))`,
+		tx.OrgID(), agentsrv.HashEnrolmentToken(tok), lb, in.TTLMinutes); err != nil {
+		return nil, 0, err
+	}
+	// Single-use and short-lived; shown once.
+	if err := checks.EnsureLivenessJob(ctx, tx); err != nil {
+		return nil, 0, err
+	}
+	return map[string]any{"enrolment_token": tok, "expires_in_minutes": in.TTLMinutes}, http.StatusCreated, nil
+}
+
+func (s *Server) listAgents(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
+	rows, err := tx.Query(ctx, `SELECT a.id::text, a.name, a.state, a.version, a.protocol_minor, a.last_seen_at, a.clock_skew_ms, a.labels::text,
+	      (SELECT count(*) FROM agent_assignment x WHERE x.agent_id = a.id) FROM agent a ORDER BY a.name`)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name, state, ver, labels string
+		var minor int
+		var seen *time.Time
+		var skew int64
+		var n int
+		if err := rows.Scan(&id, &name, &state, &ver, &minor, &seen, &skew, &labels, &n); err != nil {
+			return nil, 0, err
+		}
+		lag := agentsrv.CurrentMinor - minor
+		var warn []string
+		if lag >= agentsrv.MaxLag {
+			warn = append(warn, fmt.Sprintf("protocol is %d minor versions behind; core stops accepting agents more than %d behind", lag, agentsrv.MaxLag))
+		} else if lag > 0 {
+			warn = append(warn, fmt.Sprintf("protocol is %d minor version(s) behind", lag))
+		}
+		abs := skew
+		if abs < 0 {
+			abs = -abs
+		}
+		if abs > 5000 {
+			warn = append(warn, fmt.Sprintf("clock skew %.1fs; the server corrects timestamps, but fix the agent's clock", float64(skew)/1000))
+		}
+		stale := seen == nil || time.Since(*seen) > checks.StaleAfter
+		out = append(out, map[string]any{"id": id, "name": name, "state": state, "version": ver, "protocol_minor": minor, "protocol_lag": lag,
+			"last_seen_at": seen, "stale": stale, "assignments": n, "clock_skew_ms": skew, "clock_skew_flag": abs > 5000,
+			"warnings": warn, "labels": json.RawMessage(labels)})
+	}
+	return map[string]any{"agents": out}, http.StatusOK, rows.Err()
+}
+
+func (s *Server) revokeAgent(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	tag, err := tx.Exec(ctx, `UPDATE agent SET state = 'revoked' WHERE id = $1::uuid`, r.PathValue("id"))
+	if err != nil || tag.RowsAffected() == 0 {
+		return nil, 0, notFound("agent not found")
+	}
+	// Revocation takes effect at the next authentication and on open streams
+	// within seconds; its assignments go away now.
+	return map[string]string{"state": "revoked"}, http.StatusOK, checks.Reconcile(ctx, tx)
+}
+
+type checkIn struct {
+	ServiceID             string `json:"service_id"`
+	Name, Kind, Target    string
+	IntervalSeconds       int               `json:"interval_seconds"`
+	TimeoutSeconds        int               `json:"timeout_seconds"`
+	Config                map[string]any    `json:"config"`
+	AgentSelector         map[string]string `json:"agent_selector"`
+	ConfirmQuorum         *int              `json:"confirm_quorum"`
+	ConfirmWindowSeconds  int               `json:"confirm_window_seconds"`
+	RecoveryQuorum        *int              `json:"recovery_quorum"`
+	RecoveryWindowSeconds int               `json:"recovery_window_seconds"`
+}
+
+func validateTarget(kind, target string) error {
+	switch kind {
+	case "http":
+		u, err := url.Parse(target)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("http target must be an http(s) URL")
+		}
+	case "tcp", "tls":
+		if _, _, err := net.SplitHostPort(target); err != nil {
+			return fmt.Errorf("%s target must be host:port", kind)
+		}
+	case "dns":
+		if strings.TrimSpace(target) == "" || strings.ContainsAny(target, " /") {
+			return fmt.Errorf("dns target must be a hostname")
+		}
+	default:
+		return fmt.Errorf("kind must be http, tcp, tls or dns (ICMP ping is intentionally unsupported; use a tcp check)")
+	}
+	return nil
+}
+
+func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in checkIn
+	if err := decodeBody(r, &in); err != nil || in.ServiceID == "" || in.Name == "" {
+		return nil, 0, bad("service_id, name, kind and target are required")
+	}
+	if err := validateTarget(in.Kind, in.Target); err != nil {
+		return nil, 0, bad(err.Error())
+	}
+	if in.IntervalSeconds == 0 {
+		in.IntervalSeconds = 60
+	}
+	if in.TimeoutSeconds == 0 {
+		in.TimeoutSeconds = 10
+		if in.TimeoutSeconds >= in.IntervalSeconds {
+			in.TimeoutSeconds = in.IntervalSeconds / 2
+		}
+	}
+	if in.AgentSelector == nil {
+		in.AgentSelector = map[string]string{}
+	}
+	if in.Config == nil {
+		in.Config = map[string]any{}
+	}
+	sel, _ := json.Marshal(in.AgentSelector)
+	cfg, _ := json.Marshal(in.Config)
+	// confirm_quorum is an explicit integer. If omitted, default by how many
+	// agents match today: 2 when there are at least two, else 1. It is never
+	// changed afterwards behind the user's back (see quorum_suggestion).
+	var matching int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM agent WHERE state = 'active' AND labels @> $1::jsonb`, sel).Scan(&matching); err != nil {
+		return nil, 0, err
+	}
+	cq := 1
+	if matching >= 2 {
+		cq = 2
+	}
+	if in.ConfirmQuorum != nil {
+		cq = *in.ConfirmQuorum
+	}
+	rq := 1
+	if in.RecoveryQuorum != nil {
+		rq = *in.RecoveryQuorum
+	}
+	if in.ConfirmWindowSeconds == 0 {
+		in.ConfirmWindowSeconds = 180
+	}
+	if in.RecoveryWindowSeconds == 0 {
+		in.RecoveryWindowSeconds = 180
+	}
+	var id string
+	if err := tx.QueryRow(ctx, `INSERT INTO check_def (org_id, service_id, name, kind, target, interval_seconds, timeout_seconds, config_json, agent_selector_json,
+	      confirm_quorum, confirm_window_seconds, recovery_quorum, recovery_window_seconds) VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13) RETURNING id::text`,
+		tx.OrgID(), in.ServiceID, in.Name, in.Kind, in.Target, in.IntervalSeconds, in.TimeoutSeconds, cfg, sel, cq, in.ConfirmWindowSeconds, rq, in.RecoveryWindowSeconds).Scan(&id); err != nil {
+		return nil, 0, bad("could not create check (duplicate name, unknown service, timeout must be below the interval, or a value out of range)")
+	}
+	return map[string]any{"id": id, "confirm_quorum": cq, "matching_agents": matching}, http.StatusCreated, checks.Reconcile(ctx, tx)
+}
+
+func (s *Server) listChecks(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
+	rows, err := tx.Query(ctx, `SELECT c.id::text, c.name, c.kind, c.target, c.state, c.confirm_quorum, c.interval_seconds,
+	      (SELECT count(*) FROM agent_assignment x WHERE x.check_id = c.id) FROM check_def c ORDER BY c.name`)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name, kind, target, state string
+		var cq, iv, n int
+		if err := rows.Scan(&id, &name, &kind, &target, &state, &cq, &iv, &n); err != nil {
+			return nil, 0, err
+		}
+		m := map[string]any{"id": id, "name": name, "kind": kind, "target": target, "state": state, "confirm_quorum": cq,
+			"interval_seconds": iv, "assigned_agents": n}
+		if cq == 1 && n >= 2 {
+			// A nudge only: we never rewrite the integer on the user's behalf.
+			m["quorum_suggestion"] = "this check runs on 2 or more agents; consider confirm_quorum = 2 to avoid paging on a single vantage point's failure"
+		}
+		out = append(out, m)
+	}
+	return map[string]any{"checks": out}, http.StatusOK, rows.Err()
+}
+
+// acceptBaseline stores the DNS answer set currently observed as the new baseline.
+func (s *Server) acceptBaseline(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	id := r.PathValue("id")
+	var kind string
+	var cfg []byte
+	if err := tx.QueryRow(ctx, `SELECT kind, config_json FROM check_def WHERE id = $1::uuid`, id).Scan(&kind, &cfg); err != nil {
+		return nil, 0, notFound("check not found")
+	}
+	if kind != "dns" {
+		return nil, 0, bad("only dns checks have a baseline")
+	}
+	var observed *string
+	if err := tx.QueryRow(ctx, `SELECT detail_json->>'answers' FROM check_result WHERE check_id = $1::uuid AND NOT replayed ORDER BY ts DESC LIMIT 1`, id).Scan(&observed); err != nil || observed == nil {
+		return nil, 0, bad("no observed answers yet; wait for a result")
+	}
+	if _, err := tx.Exec(ctx, `UPDATE check_def SET config_json = jsonb_set(config_json, '{baseline}', to_jsonb($2::text)), version = version + 1, state = 'unknown' WHERE id = $1::uuid`, id, *observed); err != nil {
+		return nil, 0, err
+	}
+	return map[string]string{"baseline": *observed}, http.StatusOK, nil
+}

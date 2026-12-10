@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,7 +23,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/openduty/openduty/internal/ackurl"
+	"github.com/openduty/openduty/internal/agentpb"
+	"github.com/openduty/openduty/internal/agentsrv"
 	"github.com/openduty/openduty/internal/api"
+	"github.com/openduty/openduty/internal/checks"
 	"github.com/openduty/openduty/internal/core"
 	"github.com/openduty/openduty/internal/db"
 	"github.com/openduty/openduty/internal/github"
@@ -37,6 +41,7 @@ import (
 	"github.com/openduty/openduty/internal/version"
 	"github.com/openduty/openduty/internal/watchdog"
 	"github.com/openduty/openduty/internal/web"
+	"google.golang.org/grpc"
 )
 
 func main() {
@@ -132,9 +137,36 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		defer claimPool.Close()
 		host, _ := os.Hostname()
 		w := &timerq.Worker{ID: fmt.Sprintf("%s-%d", host, os.Getpid()), Store: store, ClaimPool: claimPool,
-			Handlers:  handlers(engine),
+			Handlers:  handlers(engine, store),
 			ListenURL: os.Getenv("OPENDUTY_LISTEN_DATABASE_URL"), Log: log}
+		// Partitions must exist before the first result arrives, so do not wait for the timer.
+		if _, _, err := store.CheckMaintenance(ctx); err != nil {
+			return fmt.Errorf("check maintenance: %w", err)
+		}
+		// Check-result partitions, rollups and pruning run from a system timer.
+		if err := store.InTenant(ctx, SystemOrgID, "", func(tx tenancy.TenantTx) error {
+			_, err := timerq.Schedule(ctx, tx, timerq.Spec{Kind: checks.TimerMaintenance, DedupeKey: checks.TimerMaintenance, Delay: time.Minute})
+			return err
+		}); err != nil {
+			return fmt.Errorf("arm check maintenance: %w", err)
+		}
 		go func() { errc <- w.Run(ctx) }()
+	}
+	if roles.Has(core.RoleAPI) {
+		addr := env("OPENDUTY_GRPC_LISTEN", ":9090")
+		lis, err := net.Listen("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("agent listener: %w", err)
+		}
+		gs := grpc.NewServer(grpc.MaxRecvMsgSize(8 << 20))
+		agentpb.RegisterAgentServer(gs, &agentsrv.Server{Store: store, Raiser: engine.Raiser(), Log: log})
+		go func() { <-ctx.Done(); gs.GracefulStop() }()
+		go func() {
+			log.Info("agent gRPC listening", "addr", addr)
+			if err := gs.Serve(lis); err != nil {
+				errc <- err
+			}
+		}()
 	}
 	if roles.Has(core.RoleWatchdog) {
 		org := os.Getenv("OPENDUTY_WATCHDOG_ORG_ID")
@@ -250,10 +282,12 @@ func env(k, def string) string {
 }
 
 // handlers collects every timer handler core runs.
-func handlers(engine *incident.Engine) map[string]timerq.Handler {
+func handlers(engine *incident.Engine, store *tenancy.Store) map[string]timerq.Handler {
 	h := engine.Handlers()
+	h[checks.TimerMaintenance] = checks.MaintenanceHandler(store)
 	h[heartbeat.TimerKind] = heartbeat.Handler(engine)
 	h[investigate.TimerEvidenceExpiry] = investigate.ExpireHandler
+	h[checks.TimerLiveness] = checks.LivenessHandler(engine.Raiser())
 	if api := githubClient(); api != nil {
 		h[github.TimerEvidence] = github.EvidenceHandler(api)
 	}
@@ -306,3 +340,6 @@ func githubClient() github.API {
 	}
 	return &github.Client{AppID: n, Key: key, BaseURL: os.Getenv("OPENDUTY_GITHUB_API_URL")}
 }
+
+// SystemOrgID owns system-wide timers (maintenance, rollups).
+const SystemOrgID = "00000000-0000-0000-0000-000000000000"

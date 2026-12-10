@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/openduty/openduty/internal/core"
 	"github.com/openduty/openduty/internal/schedule"
 	"github.com/openduty/openduty/internal/tenancy"
 	"github.com/openduty/openduty/internal/timerq"
@@ -443,4 +444,20 @@ func (e *Engine) handleAckExpire(ctx context.Context, h timerq.Handle) (timerq.O
 	}
 	// A fresh round number keeps the re-page's idempotency keys distinct.
 	return timerq.Done, e.armFirstStep(ctx, h.Tx, r.ID, r.PolicyID, int(time.Now().Unix()))
+}
+
+// Raiser adapts the engine to core.Raiser for packages that may not import it.
+func (e *Engine) Raiser() core.Raiser { return engineRaiser{e} }
+
+type engineRaiser struct{ e *Engine }
+
+func (r engineRaiser) Trigger(ctx context.Context, tx tenancy.TenantTx, a core.Alert) (string, error) {
+	res, err := r.e.Ingest(ctx, tx, a.ServiceID, AlertIn{Action: "trigger", Source: a.Source, DedupKey: a.DedupKey,
+		Severity: a.Severity, Summary: a.Summary, Urgency: a.Urgency, Payload: a.Payload})
+	return res.IncidentID, err
+}
+
+func (r engineRaiser) Resolve(ctx context.Context, tx tenancy.TenantTx, serviceID, dedupKey, source string) error {
+	_, err := r.e.Ingest(ctx, tx, serviceID, AlertIn{Action: "resolve", Source: source, DedupKey: dedupKey})
+	return err
 }
