@@ -43,7 +43,7 @@ func main() {
 	}
 	role := flag.String("role", "", "comma-separated roles: api,web,timer (default: all)")
 	showVersion := flag.Bool("version", false, "print version and exit")
-	healthcheck := flag.Bool("healthcheck", false, "probe the local /healthz endpoint and exit 0/1 (for container healthchecks)")
+	healthcheck := flag.Bool("healthcheck", false, "probe the local /healthz endpoint and exit 0/1 (for container health probes)")
 	flag.Parse()
 
 	listen := env("OPENDUTY_LISTEN", ":8080")
@@ -95,7 +95,11 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 	}
 	defer appPool.Close()
 	store := tenancy.NewStore(appPool)
-	engine := &incident.Engine{Enrich: investigate.NewEnricher([]investigate.Investigator{investigate.History{}, investigate.Related{}})}
+	invs := []investigate.Investigator{investigate.History{}, investigate.Related{}}
+	if u := os.Getenv("OPENDUTY_INVESTIGATOR_URL"); u != "" {
+		invs = append(invs, investigate.External{URL: u, Secret: os.Getenv("OPENDUTY_INVESTIGATOR_SECRET"), Label: os.Getenv("OPENDUTY_INVESTIGATOR_LABEL")})
+	}
+	engine := &incident.Engine{Enrich: investigate.NewEnricher(invs)}
 
 	if id, err := store.EnsureDefaultOrg(ctx); err != nil {
 		return fmt.Errorf("default org: %w", err)

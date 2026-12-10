@@ -2,7 +2,12 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -223,5 +228,61 @@ func TestEnrichmentAddsHistoryToTimelineAndNeverBlocksPaging(t *testing.T) {
 	b := e.call("GET", "/api/v1/incidents/"+second, e.token, nil, 200, nil)
 	if !strings.Contains(string(b), "restarted pgbouncer") {
 		t.Fatalf("timeline lacks the prior fix: %s", b)
+	}
+}
+
+func TestExternalInvestigatorSignedRedactedAndNonBlocking(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	var gotBody []byte
+	var gotSig, gotTS string
+	ext := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBody, _ = io.ReadAll(r.Body)
+		gotSig, gotTS = r.Header.Get("X-OpenDuty-Signature"), r.Header.Get("X-OpenDuty-Timestamp")
+		w.Write([]byte(`{"summary":"likely the pgbouncer pool; token=abcdef123456 in logs","details":{"ticket":"X-1"}}`))
+	}))
+	defer ext.Close()
+	e.s.Engine.Enrich = investigate.NewEnricher([]investigate.Investigator{investigate.External{URL: ext.URL, Secret: "shh", Label: "sre"}})
+
+	e.enqueue(map[string]any{"routing_key": e.svcTok, "event_action": "trigger", "dedup_key": "ext1",
+		"payload": map[string]any{"summary": "db down password=hunter2hunter2", "source": "s", "severity": "critical"}}, 202)
+	id := e.openIncidents()[0].ID
+	e.fastForward("enrich")
+	e.drain(e.timerWorker())
+
+	m := hmac.New(sha256.New, []byte("shh"))
+	m.Write([]byte(gotTS + "." + string(gotBody)))
+	if gotSig != "sha256="+hex.EncodeToString(m.Sum(nil)) {
+		t.Fatalf("signature mismatch: %q", gotSig)
+	}
+	if strings.Contains(string(gotBody), "hunter2hunter2") {
+		t.Fatalf("secret sent to the external investigator: %s", gotBody)
+	}
+	var body string
+	e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+		return tx.QueryRow(ctx, `SELECT body_json::text FROM evidence WHERE incident_id = $1::uuid AND investigator = 'external:sre'`, id).Scan(&body)
+	})
+	if !strings.Contains(body, "pgbouncer") || strings.Contains(body, "abcdef123456") {
+		t.Fatalf("stored evidence %q", body)
+	}
+	if st := e.incidentState(id); st != "triggered" {
+		t.Fatalf("external investigator changed incident state: %s", st)
+	}
+}
+
+func TestExternalInvestigatorFailureNeverBlocksPaging(t *testing.T) {
+	e := newEnv(t)
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }))
+	defer bad.Close()
+	e.s.Engine.Enrich = investigate.NewEnricher([]investigate.Investigator{investigate.External{URL: bad.URL, Secret: "x"}})
+	e.enqueue(trigger(e.svcTok, "ext-fail"), 202)
+	id := e.openIncidents()[0].ID
+	e.fastForward("enrich")
+	tw := e.timerWorker()
+	e.drain(tw)
+	b := e.call("GET", "/api/v1/incidents/"+id, e.token, nil, 200, nil)
+	s := string(b)
+	if !strings.Contains(s, "enrichment_failed") || !strings.Contains(s, `"escalated"`) {
+		t.Fatalf("want a recorded failure and an unaffected page: %s", s)
 	}
 }
