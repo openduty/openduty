@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/openduty/openduty/internal/maintenance"
 )
 
 type Component struct {
@@ -32,11 +33,22 @@ type Post struct {
 	ResolvedAt *time.Time `json:"resolved_at,omitempty"`
 }
 
+// Maint is a window shown on the page: component, time and the author-written
+// note. Nothing from incidents.
+type Maint struct {
+	Component string    `json:"component"`
+	Start     time.Time `json:"starts_at"`
+	End       time.Time `json:"ends_at"`
+	Note      string    `json:"note,omitempty"`
+	Active    bool      `json:"active"`
+}
+
 type Page struct {
-	Title      string      `json:"title"`
-	Overall    string      `json:"overall"`
-	Components []Component `json:"components"`
-	Posts      []Post      `json:"posts"`
+	Title       string      `json:"title"`
+	Overall     string      `json:"overall"`
+	Components  []Component `json:"components"`
+	Posts       []Post      `json:"posts"`
+	Maintenance []Maint     `json:"maintenance,omitempty"`
 }
 
 type Server struct {
@@ -106,6 +118,9 @@ func (s *Server) load(ctx context.Context, slug, host string) (Page, bool, error
 			p.Overall = "degraded"
 		}
 	}
+	if err := s.loadMaintenance(ctx, &p, slug, host); err != nil {
+		return p, false, err
+	}
 	pr, err := s.Pool.Query(ctx, `SELECT title, body, state, started_at, resolved_at FROM public_status_posts($1, $2)`, slug, host)
 	if err != nil {
 		return p, false, err
@@ -119,6 +134,50 @@ func (s *Server) load(ctx context.Context, slug, host string) (Page, bool, error
 		p.Posts = append(p.Posts, x)
 	}
 	return p, true, pr.Err()
+}
+
+// loadMaintenance lists current and upcoming windows (next 14 days) and marks
+// components inside one as "maintenance". Planned work is not an outage, so it
+// does not make the overall status worse.
+func (s *Server) loadMaintenance(ctx context.Context, p *Page, slug, host string) error {
+	rows, err := s.Pool.Query(ctx, `SELECT component, starts_at, ends_at, recurrence, repeat_until, timezone, public_note FROM public_maintenance($1, $2)`, slug, host)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	now := time.Now()
+	under := map[string]bool{}
+	for rows.Next() {
+		var comp, rec, zone, note string
+		var w maintenance.Window
+		if err := rows.Scan(&comp, &w.Start, &w.End, &rec, &w.Until, &zone, &note); err != nil {
+			return err
+		}
+		w.Recurrence, w.Zone = rec, zone
+		if end, ok := w.ActiveAt(now); ok {
+			under[comp] = true
+			p.Maintenance = append(p.Maintenance, Maint{Component: comp, Start: now, End: end, Note: note, Active: true})
+			continue
+		}
+		if n, ok := w.NextStart(now); ok && n.Sub(now) < 14*24*time.Hour {
+			e := w.Upcoming(now, 1)[0][1]
+			p.Maintenance = append(p.Maintenance, Maint{Component: comp, Start: n, End: e, Note: note})
+		}
+	}
+	for i, c := range p.Components {
+		if under[c.Name] {
+			p.Components[i].Status = "maintenance"
+		}
+	}
+	p.Overall = "operational"
+	for _, c := range p.Components {
+		if c.Status == "major_outage" {
+			p.Overall = "major_outage"
+		} else if c.Status == "degraded" && p.Overall == "operational" {
+			p.Overall = "degraded"
+		}
+	}
+	return rows.Err()
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
@@ -170,14 +229,17 @@ var tmpl = template.Must(template.New("status").Funcs(template.FuncMap{
 			return "Major outage"
 		case "degraded":
 			return "Degraded"
+		case "maintenance":
+			return "Under maintenance"
 		}
 		return "Operational"
 	},
 }).Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.Title}}</title><style>
 :root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem}
-.s{padding:.2rem .6rem;border-radius:1rem;font-size:.85rem;color:#fff}.operational{background:#2a7}.degraded{background:#c80}.major_outage{background:#d33}
+.s{padding:.2rem .6rem;border-radius:1rem;font-size:.85rem;color:#fff}.operational{background:#2a7}.degraded{background:#c80}.major_outage{background:#d33}.maintenance{background:#47a}
 li{display:flex;justify-content:space-between;padding:.5rem 0;border-bottom:1px solid #8884;list-style:none}ul{padding:0}
 </style><body><h1>{{.Title}}</h1><p><span class="s {{.Overall}}">{{label .Overall}}</span></p>
 <ul>{{range .Components}}<li><span>{{.Name}}</span><span class="s {{.Status}}">{{label .Status}}</span></li>{{end}}</ul>
+{{if .Maintenance}}<h2>Planned maintenance</h2><ul>{{range .Maintenance}}<li><span>{{.Component}}{{if .Note}}: {{.Note}}{{end}}</span><span>{{if .Active}}now until {{else}}{{.Start.Format "2 Jan 15:04 MST"}} to {{end}}{{.End.Format "2 Jan 15:04 MST"}}</span></li>{{end}}</ul>{{end}}
 {{if .Posts}}<h2>Recent updates</h2>{{range .Posts}}<h3>{{.Title}} <small>({{.State}})</small></h3><p>{{.Body}}</p>{{end}}{{end}}</body></html>`))

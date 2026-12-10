@@ -15,6 +15,7 @@ const filters = [
   { key: "", label: "All" },
   { key: "triggered", label: "Triggered" },
   { key: "acknowledged", label: "Acknowledged" },
+  { key: "maintenance", label: "Held" },
   { key: "resolved", label: "Resolved" },
 ];
 

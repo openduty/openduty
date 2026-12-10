@@ -118,3 +118,15 @@ POST /api/v1/inbound-mappings
 
 Each source's payload is its own: check the field names against a real delivery from that system
 before relying on a mapping.
+
+## Maintenance windows
+
+Schedule planned work under **Maintenance** (or `POST /api/v1/maintenance-windows`) so expected alerts do not page anyone.
+
+- A window applies to one service or to every service, and can repeat daily or weekly. Repeats keep the same clock time in the window's time zone, including across daylight saving changes.
+- An alert that opens an incident **during** a window is recorded, deduplicated and visible in the incident list (state *held*), but nobody is notified.
+- When the window ends, any held incident that is still open becomes a normal incident and starts its escalation policy. One that was resolved during the window never pages.
+- Ending or shortening a window pages held incidents straight away. Extending a window keeps them held until the new end.
+- An incident that was already open and paging when a window starts is not touched.
+- If windows overlap, incidents stay held until the last one ends.
+- The public status page shows the component as *Under maintenance* with the time range and the optional public note. The window's name and anything about held incidents are never shown publicly.

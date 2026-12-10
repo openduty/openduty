@@ -66,6 +66,7 @@ func (e *Engine) Handlers() map[string]timerq.Handler {
 		TimerEscalate:           e.handleEscalate,
 		TimerAckExpire:          e.handleAckExpire,
 		schedule.RegenerateKind: schedule.RegenerateAllHandler,
+		TimerMaintRelease:       e.handleMaintRelease,
 	}
 	if e.Enrich != nil {
 		h[TimerEnrich] = e.Enrich
@@ -88,7 +89,7 @@ type AlertIn struct {
 type Result struct {
 	IncidentID string
 	DedupKey   string // generated when the sender omitted one
-	Status     string // triggered | deduped | suppressed | acknowledged | resolved | ignored
+	Status     string // triggered | deduped | held | suppressed | acknowledged | resolved | ignored
 }
 
 func randHex(n int) string {
@@ -130,7 +131,7 @@ func lockIncident(ctx context.Context, tx tenancy.TenantTx, id string) (incident
 }
 
 func findOpen(ctx context.Context, tx tenancy.TenantTx, fp []byte) (id string, ok bool, err error) {
-	err = tx.QueryRow(ctx, `SELECT id::text FROM incident WHERE fingerprint = $1 AND state IN ('triggered','acknowledged')
+	err = tx.QueryRow(ctx, `SELECT id::text FROM incident WHERE fingerprint = $1 AND state IN ('triggered','acknowledged','maintenance')
 	                         FOR UPDATE`, fp).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
@@ -196,7 +197,14 @@ func (e *Engine) Ingest(ctx context.Context, tx tenancy.TenantTx, serviceID stri
 			return res, err
 		}
 		res.IncidentID, res.Status = id, "acknowledged"
-		return res, e.Ack(ctx, tx, id, "", "alert:"+a.Source)
+		if err := e.Ack(ctx, tx, id, "", "alert:"+a.Source); errors.Is(err, ErrInvalidState) {
+			// Held for maintenance: nobody has been paged, so there is nothing to acknowledge.
+			res.Status = "ignored"
+			return res, nil
+		} else if err != nil {
+			return res, err
+		}
+		return res, nil
 	default: // resolve
 		if !open {
 			res.Status = "ignored"
@@ -241,6 +249,14 @@ func (e *Engine) openIncident(ctx context.Context, tx tenancy.TenantTx, serviceI
 		severity = "critical"
 	}
 
+	// Planned maintenance: record it, do not page. A promoted incident is paged
+	// when the window ends if it is still open.
+	if w, inWindow, err := windowFor(ctx, tx, serviceID); err != nil {
+		return res, err
+	} else if inWindow {
+		return e.hold(ctx, tx, serviceID, fp, a, res, w, policyID, repeat, urgency, severity, title)
+	}
+
 	// Flap control: a fingerprint that keeps opening is parked as suppressed
 	// and a single "flapping" incident is raised instead.
 	var recent int
@@ -273,7 +289,7 @@ func (e *Engine) openIncident(ctx context.Context, tx tenancy.TenantTx, serviceI
 	var id string
 	err = tx.QueryRow(ctx, `INSERT INTO incident (org_id, service_id, fingerprint, title, source, severity, state, urgency, escalation_policy_id, repeat_remaining)
 	                        VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,'triggered',$7,$8::uuid,$9)
-	                        ON CONFLICT (org_id, fingerprint) WHERE state IN ('triggered','acknowledged') DO NOTHING
+	                        ON CONFLICT (org_id, fingerprint) WHERE state IN ('triggered','acknowledged','maintenance') DO NOTHING
 	                        RETURNING id::text`,
 		tx.OrgID(), serviceID, fp, title, a.Source, severity, urgency, policyID, repeat).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {

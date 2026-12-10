@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Eye, MinusCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Eye, MinusCircle, Wrench } from "lucide-react";
 import { Badge } from "@/components/ui";
 import type { Incident } from "@/lib/api";
 
@@ -23,6 +23,13 @@ export function StateBadge({ state }: { state: Incident["state"] }) {
         <Badge tone="green">
           <CheckCircle2 className="h-3 w-3" aria-hidden />
           Resolved
+        </Badge>
+      );
+    case "maintenance":
+      return (
+        <Badge tone="blue">
+          <Wrench className="h-3 w-3" aria-hidden />
+          Held (maintenance)
         </Badge>
       );
     default:

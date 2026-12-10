@@ -72,7 +72,13 @@ export interface Me {
   can: { respond: boolean; manage: boolean };
 }
 
-export type IncidentState = "triggered" | "acknowledged" | "resolved" | "suppressed";
+export type IncidentState = "triggered" | "acknowledged" | "resolved" | "suppressed" | "maintenance";
+
+export type MaintenanceWindow = {
+  id: string; service_id: string | null; name: string; starts_at: string; ends_at: string;
+  recurrence: "none" | "daily" | "weekly"; repeat_until: string | null; timezone: string; public_note: string;
+  status: "active" | "upcoming" | "ended" | "cancelled"; active_until: string | null; next_start: string | null;
+};
 
 export interface Incident {
   id: string;

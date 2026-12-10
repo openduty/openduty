@@ -16,6 +16,7 @@ const eventLabel: Record<string, string> = {
   triggered: "Triggered", acknowledged: "Acknowledged", resolved: "Resolved", snoozed: "Snoozed",
   escalated: "Escalated", notified: "Notification sent", ack_expired: "Acknowledgement expired",
   deduped: "Duplicate alert merged", reopened: "Reopened", flapping: "Flap control engaged",
+  held: "Held for maintenance (not paged)", maintenance_ended: "Maintenance ended, still open: escalating",
 };
 
 function Detail() {
