@@ -3,6 +3,7 @@ package agentsrv_test
 import (
 	"context"
 	"fmt"
+	"github.com/libp2p/go-libp2p"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -517,13 +518,13 @@ func TestUpgradedAgentPicksUpChecksOfNewKindsWhenItReconnects(t *testing.T) {
 	if n := e.q(`SELECT count(*) FROM agent_assignment WHERE check_id = $1::uuid`, c); n != 0 {
 		t.Fatalf("a minor-1 agent must not be assigned a redis check, has %d", n)
 	}
-	// The upgraded binary (it speaks minor 2) reconnects with the same identity.
+	// The upgraded binary (it speaks the current minor) reconnects with the same identity.
 	e.startAgent(dir, `{}`, nil, nil)
 	eventually(t, 10*time.Second, "the reconnected agent is assigned and runs the new kind", func() bool {
 		return e.q(`SELECT count(*) FROM check_result WHERE check_id = $1::uuid AND ok AND NOT replayed`, c) >= 1
 	})
-	if e.q(`SELECT protocol_minor FROM agent LIMIT 1`) != 2 {
-		t.Fatal("core should now record minor 2")
+	if got := e.q(`SELECT protocol_minor FROM agent LIMIT 1`); got != agentsrv.CurrentMinor {
+		t.Fatalf("core should now record minor %d, has %d", agentsrv.CurrentMinor, got)
 	}
 }
 
@@ -568,4 +569,33 @@ func (e *env) addHostCheck(name, target, cfg, selector string) string {
 		return checks.Reconcile(ctx, tx)
 	})
 	return id
+}
+
+// A real agent runs the libp2p kind: it dials a real peer and reports its identify result, and
+// a peer that goes away makes the same check fail.
+func TestAgentRunsLibP2PPeerChecks(t *testing.T) {
+	e := setup(t)
+	peer, err := libp2p.New(libp2p.ListenAddrStrings("/ip4/127.0.0.1/tcp/0"), libp2p.DisableRelay())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	var target string
+	for _, a := range peer.Addrs() {
+		if strings.HasPrefix(a.String(), "/ip4/127.0.0.1/tcp/") {
+			target = a.String() + "/p2p/" + peer.ID().String()
+		}
+	}
+	if target == "" {
+		t.Fatal("no address")
+	}
+	e.startAgent(t.TempDir(), `{}`, nil, nil)
+	c := e.addCheck("peer", "libp2p", target, `{}`, 1)
+	eventually(t, 15*time.Second, "the agent reports the peer reachable", func() bool {
+		return e.q(`SELECT count(*) FROM check_result WHERE check_id = $1::uuid AND ok AND NOT replayed`, c) >= 1
+	})
+	peer.Close()
+	eventually(t, 30*time.Second, "the agent reports the peer gone", func() bool {
+		return e.q(`SELECT count(*) FROM check_result WHERE check_id = $1::uuid AND NOT ok`, c) >= 1
+	})
 }

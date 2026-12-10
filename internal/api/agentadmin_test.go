@@ -468,3 +468,39 @@ func TestAgentsWithNoStatedProtocolStillGetTheOriginalKinds(t *testing.T) {
 		t.Fatal("but a newer kind must not")
 	}
 }
+
+func TestLibP2PChecksValidateAndOnlyReachAgentsThatSpeakProtocolThree(t *testing.T) {
+	e := newEnv(t)
+	mk := func(want int, target string, extra map[string]any, out any) {
+		body := map[string]any{"service_id": e.svc, "name": uniq("p2p"), "kind": "libp2p", "target": target}
+		for k, v := range extra {
+			body[k] = v
+		}
+		e.call("POST", "/api/v1/checks", e.token, body, want, out)
+	}
+	// A hostname with a _dnsaddr record, or a multiaddr.
+	mk(201, "bootstrap.example.org", nil, nil)
+	mk(201, "/dnsaddr/bootstrap.example.org", map[string]any{"config": map[string]any{"min_up": 2, "min_peers": 3}}, nil)
+	mk(201, "/ip4/203.0.113.7/tcp/2121/p2p/12D3KooWD2o1AnFuqdc2vjzPWKXFrdzPzf1XYwD9T7SmkGCVBfue", nil, nil)
+	mk(400, "", nil, nil)
+	mk(400, "two words", nil, nil)
+	mk(400, "/not/a/multiaddr", nil, nil)
+	mk(400, "/ip4/203.0.113.7/tcp/2121", map[string]any{"config": map[string]any{"keyword": "x"}}, nil)
+	mk(400, "bootstrap.example.org", map[string]any{"config": map[string]any{"min_up": 0}}, nil)
+
+	zone := uniq("z")
+	old := e.enrolAgentAt(map[string]string{"zone": zone}, 2)
+	fresh := e.enrolAgentAt(map[string]string{"zone": zone}, 3)
+	var resp struct {
+		ID       string `json:"id"`
+		Matching int    `json:"matching_agents"`
+		Upgrade  int    `json:"agents_needing_upgrade"`
+	}
+	mk(201, "peers.example.org", map[string]any{"agent_selector": map[string]string{"zone": zone}}, &resp)
+	if got := e.assignedAgents(resp.ID); got[old] || !got[fresh] || len(got) != 1 {
+		t.Fatalf("a libp2p check must reach only agents on protocol 3: %v", got)
+	}
+	if resp.Matching != 1 || resp.Upgrade != 1 {
+		t.Fatalf("%+v", resp)
+	}
+}

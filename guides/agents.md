@@ -101,6 +101,7 @@ curl -X POST $OPENDUTY/api/v1/checks -H "Authorization: Bearer $TOKEN" \
 | `tcp` | `host:port` | none |
 | `tls` | `host:port` | `server_name`, `warn_days`, `ca_pem` (private CA), `pin_txt`, `resolvers`. Checks chain, SAN, expiry, stapled OCSP |
 | `dns` | hostname | `resolvers` (list), `record` (A, AAAA, CNAME, MX, TXT, NS), `baseline` |
+| `libp2p` | hostname with a `_dnsaddr` record, or a multiaddr | `min_up`, `min_peers`, `resolvers`. Needs an agent on protocol 3 or newer |
 
 The JSON path support is deliberately small (`$.a.b[0].c`): an assertion should
 be unambiguous. DNS has no SOA support. For DNS drift, run the check, then
@@ -182,3 +183,16 @@ Example, a 1 MiB file that must start within half a second and arrive at 2 Mbit/
 TLS checks:
 
 - `pin_txt`: name of a DNS TXT record holding the certificate's SHA-256 (hex, with or without colons, or base64; may follow `sha256=` or `sha256:`). The check fails if the live certificate's hash is not in the record, if the record cannot be read, or if it holds no hash. Publish both the old and new hash while rotating. `resolvers` picks the DNS servers; the system's are used otherwise. The hash is of the leaf certificate as sent, so the pin changes on every renewal unless the key and certificate are reused.
+
+## libp2p peer reachability
+
+A `libp2p` check takes a hostname (turned into `/dnsaddr/<hostname>`), a `/dnsaddr/...` multiaddr, or one peer's full address (`/ip4/203.0.113.7/tcp/2121/p2p/<id>`). It follows the `_dnsaddr` TXT records (lists may point at other lists, up to four levels), then dials every peer found over TCP with Noise and yamux, and asks each for its identify record. Because the handshake proves the peer holds the key for the id in the address, an address answered by a different node counts as down.
+
+- By default every dialable peer must answer. `min_up` accepts fewer, for lists that include community nodes you tolerate losing.
+- `min_peers` fails the check when the list names fewer peers than that, which catches a record that was emptied or truncated even though the remaining peers are fine.
+- The result lists each peer with its latency, agent version and error, so the incident shows which ones are down.
+- At most 50 peers, 40 DNS lookups and 500 addresses are followed per run.
+
+Limits: only TCP (with Noise and yamux) is dialled. A peer that publishes only QUIC, WebTransport or websocket addresses is shown as *unsupported*, not down, and does not count for or against `min_up`; if no peer in the list can be dialled, the check fails rather than passing vacuously. There is no baseline comparison of the peer count over time: use `min_peers`. Run the check from agents in more than one region to separate a peer that is down from a path that is broken.
+
+The agent protocol is now minor 3. Agents on minor 2 keep running every other kind but are not given libp2p checks (the API reports how many matching agents need an upgrade); agents on minor 1 are flagged as about to stop being accepted.

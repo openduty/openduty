@@ -71,6 +71,8 @@ func Run(ctx context.Context, s Spec) Result {
 		r = runDomain(ctx, s)
 	case "host":
 		r = runHost(ctx, s)
+	case "libp2p":
+		r = runLibP2P(ctx, s)
 	default:
 		r = Result{Error: fmt.Sprintf("unknown check kind %q", s.Kind)}
 	}

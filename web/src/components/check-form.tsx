@@ -12,11 +12,11 @@ const sensitive = /(auth|token|secret|key|password|cookie|session|credential)/i;
 
 const placeholder: Record<Check["kind"], string> = {
   http: "https://example.com/health", tcp: "db.example.com:5432", tls: "example.com:443", dns: "example.com",
-  icmp: "db.internal", host: "cpu", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com",
+  icmp: "db.internal", host: "cpu", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com", libp2p: "bootstrap.example.org",
 };
 const kindLabels: Record<Check["kind"], string> = {
   http: "HTTP(S)", tcp: "TCP", tls: "TLS certificate", dns: "DNS", icmp: "Ping (ICMP)", smtp: "SMTP mail server", grpc: "gRPC health",
-  postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry", host: "Host usage",
+  postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry", host: "Host usage", libp2p: "libp2p peers",
 };
 const kindHelp: Partial<Record<Check["kind"], string>> = {
   icmp: "A hostname or IP, with no port. Needs the agent host to allow unprivileged ping; the agent never uses raw sockets.",
@@ -25,6 +25,7 @@ const kindHelp: Partial<Record<Check["kind"], string>> = {
   postgres: "Checks the server speaks the PostgreSQL protocol. No login is used, so no credentials are stored.",
   redis: "Sends PING. A password-protected server still counts as up.",
   domain: "The bare domain name. Registration expiry is read from the registry (RDAP), at most hourly.",
+  libp2p: "A hostname with a _dnsaddr record (or a multiaddr). Every listed peer is dialled over TCP and asked to identify itself. Needs a current agent; peers that only offer QUIC or websockets are counted as unsupported, not down.",
   host: "Usage of the machine an agent runs on. CPU and memory need a Linux agent; disk works on Linux and macOS.",
 };
 // Config keys each kind's fields own. Anything else already stored on a check
@@ -39,6 +40,7 @@ const managedKeys: Record<string, string[]> = {
   redis: ["tls"],
   domain: ["warn_days"],
   host: ["max_percent"],
+  libp2p: ["min_up", "min_peers"],
 };
 
 interface Props {
@@ -63,6 +65,7 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
     maxTtfb: cfg.max_ttfb_ms === undefined ? "" : String(cfg.max_ttfb_ms),
     minBytes: cfg.min_body_bytes === undefined ? "" : String(cfg.min_body_bytes), minKbps: cfg.min_kbps === undefined ? "" : String(cfg.min_kbps),
     pinTxt: String(cfg.pin_txt ?? ""),
+    minUp: cfg.min_up === undefined ? "" : String(cfg.min_up), minPeers: cfg.min_peers === undefined ? "" : String(cfg.min_peers),
     count: String(cfg.count ?? ""), maxLoss: cfg.max_loss_percent === undefined ? "" : String(cfg.max_loss_percent), maxRtt: cfg.max_rtt_ms === undefined ? "" : String(cfg.max_rtt_ms),
     smtpMode: cfg.tls === true ? "tls" : cfg.starttls === true ? "starttls" : "none",
     tls: cfg.tls === true, requireTls: cfg.require_tls === true,
@@ -109,6 +112,9 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
       if (f.tls) config.tls = true;
     } else if (f.kind === "host") {
       if (f.maxPercent !== "") config.max_percent = whole("Alert above (%)", f.maxPercent, 1, 100);
+    } else if (f.kind === "libp2p") {
+      if (f.minUp !== "") config.min_up = whole("Peers that must answer", f.minUp, 1, 50);
+      if (f.minPeers !== "") config.min_peers = whole("Peers the list must name", f.minPeers, 1, 50);
     } else if (f.kind === "tls") {
       if (f.pinTxt.trim()) config.pin_txt = f.pinTxt.trim();
       if (f.warnDays !== "") config.warn_days = whole("Warning period", f.warnDays, 1, 365);
@@ -268,6 +274,12 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
       )}
       {f.kind === "host" && (
         <Field label="Alert above (% used)" hint="Default 90.">{(id) => <Input id={id} inputMode="numeric" placeholder="90" value={f.maxPercent} onChange={(e) => setF({ ...f, maxPercent: e.target.value })} />}</Field>
+      )}
+      {f.kind === "libp2p" && (
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Peers that must answer" hint="Default: every dialable peer.">{(id) => <Input id={id} inputMode="numeric" placeholder="all" value={f.minUp} onChange={(e) => setF({ ...f, minUp: e.target.value })} />}</Field>
+          <Field label="Peers the list must name" hint="Fails if the list shrinks below this.">{(id) => <Input id={id} inputMode="numeric" placeholder="3" value={f.minPeers} onChange={(e) => setF({ ...f, minPeers: e.target.value })} />}</Field>
+        </div>
       )}
       {f.kind === "tls" && (
         <div className="grid grid-cols-2 gap-3">

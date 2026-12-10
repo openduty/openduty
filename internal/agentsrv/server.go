@@ -26,7 +26,7 @@ import (
 
 // Protocol versions. Core accepts agents up to two minors behind.
 const (
-	CurrentMinor = 2
+	CurrentMinor = 3
 	MaxLag       = 2
 )
 

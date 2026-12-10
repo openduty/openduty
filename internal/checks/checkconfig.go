@@ -24,6 +24,7 @@ var allowedConfig = map[string][]string{
 	"redis":    {"tls", "server_name", "insecure_skip_verify"},
 	"domain":   {"warn_days", "rdap_base"},
 	"host":     {"max_percent", "sample_ms"},
+	"libp2p":   {"min_up", "min_peers", "resolvers"},
 }
 
 // MaxMinBodyBytes is the largest body a check may insist on (it is read and discarded, not stored).
@@ -33,11 +34,11 @@ const MaxMinBodyBytes = 64 << 20
 const MinRateBytes = 64 << 10
 
 // Kinds lists every check kind, in the order the UI offers them.
-var Kinds = []string{"http", "tcp", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain", "host"}
+var Kinds = []string{"http", "tcp", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain", "host", "libp2p"}
 
 // kindMinProtocol is the agent protocol minor each newer kind first appeared in.
 // Kinds not listed predate versioning and any agent core accepts can run them.
-var kindMinProtocol = map[string]int{"icmp": 2, "smtp": 2, "grpc": 2, "postgres": 2, "redis": 2, "domain": 2, "host": 2}
+var kindMinProtocol = map[string]int{"icmp": 2, "smtp": 2, "grpc": 2, "postgres": 2, "redis": 2, "domain": 2, "host": 2, "libp2p": 3}
 
 // MinProtocol is the lowest agent protocol minor that can run a check of kind.
 func MinProtocol(kind string) int {
@@ -151,7 +152,7 @@ func ValidateConfig(kind string, cfg map[string]any) error {
 		}
 		return nil
 	}
-	for _, f := range []error{whole("count", 1, 10), whole("max_loss_percent", 0, 100), whole("max_rtt_ms", 1, 60000), whole("warn_days", 1, 365), whole("max_percent", 1, 100), whole("sample_ms", 200, 5000)} {
+	for _, f := range []error{whole("count", 1, 10), whole("max_loss_percent", 0, 100), whole("max_rtt_ms", 1, 60000), whole("warn_days", 1, 365), whole("max_percent", 1, 100), whole("sample_ms", 200, 5000), whole("min_up", 1, 50), whole("min_peers", 1, 50)} {
 		if f != nil {
 			return f
 		}

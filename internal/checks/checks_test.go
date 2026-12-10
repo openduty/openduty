@@ -593,7 +593,11 @@ func TestMinProtocolSQLAgreesWithMinProtocol(t *testing.T) {
 			}
 			continue
 		}
-		if want != 2 || !strings.Contains(minProtocolSQL, "WHEN '"+k+"' THEN 2") {
+		wantMinor := 2 // the kinds added with protocol 2
+		if k == "libp2p" {
+			wantMinor = 3
+		}
+		if want != wantMinor || !strings.Contains(minProtocolSQL, fmt.Sprintf("WHEN '%s' THEN %d", k, wantMinor)) {
 			t.Errorf("%s: MinProtocol=%d, sql=%s", k, want, minProtocolSQL)
 		}
 	}
@@ -644,5 +648,26 @@ func TestValidateConfigTLSPin(t *testing.T) {
 	}
 	if err := ValidateConfig("http", map[string]any{"pin_txt": "x"}); err == nil {
 		t.Error("http accepted pin_txt")
+	}
+}
+
+func TestValidateConfigLibP2P(t *testing.T) {
+	if err := ValidateConfig("libp2p", map[string]any{"min_up": 2.0, "min_peers": 3.0, "resolvers": []any{"1.1.1.1"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []map[string]any{{"min_up": 0.0}, {"min_up": 51.0}, {"min_up": 1.5}, {"min_peers": 0.0}, {"min_peers": 51.0}, {"min_peers": "3"}, {"keyword": "x"}} {
+		if err := ValidateConfig("libp2p", c); err == nil {
+			t.Errorf("accepted %v", c)
+		}
+	}
+	if MinProtocol("libp2p") <= MinProtocol("host") {
+		t.Error("an agent that predates libp2p checks would be handed one")
+	}
+	found := false
+	for _, k := range Kinds {
+		found = found || k == "libp2p"
+	}
+	if !found {
+		t.Error("libp2p is not listed as a kind")
 	}
 }

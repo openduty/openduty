@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	ma "github.com/multiformats/go-multiaddr"
 	"github.com/openduty/openduty/internal/agentsrv"
 	"github.com/openduty/openduty/internal/checks"
 	"github.com/openduty/openduty/internal/tenancy"
@@ -137,6 +138,16 @@ func validateTarget(kind, target string) error {
 	case "smtp", "grpc", "postgres", "redis":
 		if h, p, err := net.SplitHostPort(target); err != nil || h == "" || p == "" {
 			return fmt.Errorf("%s target must be host:port", kind)
+		}
+	case "libp2p":
+		// A hostname with a _dnsaddr record, or a multiaddr such as /dnsaddr/example.org or /ip4/1.2.3.4/tcp/4001/p2p/<id>.
+		if target == "" || len(target) > 512 || strings.ContainsAny(target, " \t\r\n") {
+			return fmt.Errorf("libp2p target must be a hostname or a multiaddr")
+		}
+		if strings.HasPrefix(target, "/") {
+			if _, err := ma.NewMultiaddr(target); err != nil {
+				return fmt.Errorf("libp2p target is not a valid multiaddr")
+			}
 		}
 	case "host":
 		metric, path, _ := strings.Cut(target, ":")
