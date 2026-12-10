@@ -2,7 +2,7 @@
 
 import clsx from "clsx";
 import {
-  Activity, BellRing, CalendarClock, ClipboardList, Cpu, HeartPulse, LayoutList, LogOut, Menu, Moon, Radar, Settings, Sun, Users, Wrench, X,
+  Activity, BellRing, CalendarClock, ClipboardList, Cpu, Globe, HeartPulse, LayoutList, LogOut, Menu, Moon, Radar, Settings, Sun, Users, Wrench, X,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -19,6 +19,7 @@ const nav = [
   { href: "/agents/", label: "Agents", icon: Cpu },
   { href: "/heartbeats/", label: "Heartbeats", icon: HeartPulse },
   { href: "/maintenance/", label: "Maintenance", icon: Wrench },
+  { href: "/status-pages/", label: "Status pages", icon: Globe },
   { href: "/team/", label: "Team", icon: Users },
   { href: "/audit/", label: "Audit log", icon: ClipboardList },
   { href: "/settings/", label: "My settings", icon: Settings },

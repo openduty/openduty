@@ -221,3 +221,10 @@ export interface CheckHistory {
   recent_failures: { ts: string; agent: string; error: string }[];
   gaps: { agent: string; from: string; to: string; dropped: number }[];
 }
+
+export type StatusPage = {
+  id: string; slug: string; title: string; published: boolean;
+  components: { service_id: string; display_name: string; position: number }[];
+  domains: { hostname: string; cert_state: "pending" | "issued" | "failed" }[];
+  posts: { id: string; title: string; body: string; state: "investigating" | "identified" | "monitoring" | "resolved"; started_at: string; resolved_at: string | null }[];
+};

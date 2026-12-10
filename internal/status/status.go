@@ -23,6 +23,8 @@ import (
 type Component struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
+	// Days is the last 90 UTC days, oldest first, one of operational|degraded|major_outage.
+	Days []string `json:"days,omitempty"`
 }
 
 type Post struct {
@@ -104,7 +106,7 @@ func (s *Server) load(ctx context.Context, slug, host string) (Page, bool, error
 		}
 		found, p.Title = true, title
 		if comp != "" {
-			p.Components = append(p.Components, Component{comp, st})
+			p.Components = append(p.Components, Component{Name: comp, Status: st})
 		}
 	}
 	if err := rows.Err(); err != nil || !found {
@@ -117,6 +119,9 @@ func (s *Server) load(ctx context.Context, slug, host string) (Page, bool, error
 		} else if c.Status == "degraded" && p.Overall == "operational" {
 			p.Overall = "degraded"
 		}
+	}
+	if err := s.loadDays(ctx, &p, slug, host); err != nil {
+		return p, false, err
 	}
 	if err := s.loadMaintenance(ctx, &p, slug, host); err != nil {
 		return p, false, err
@@ -134,6 +139,28 @@ func (s *Server) load(ctx context.Context, slug, host string) (Page, bool, error
 		p.Posts = append(p.Posts, x)
 	}
 	return p, true, pr.Err()
+}
+
+func (s *Server) loadDays(ctx context.Context, p *Page, slug, host string) error {
+	rows, err := s.Pool.Query(ctx, `SELECT component, status FROM public_status_days($1, $2)`, slug, host)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	idx := map[string]int{}
+	for i, c := range p.Components {
+		idx[c.Name] = i
+	}
+	for rows.Next() {
+		var comp, st string
+		if err := rows.Scan(&comp, &st); err != nil {
+			return err
+		}
+		if i, ok := idx[comp]; ok {
+			p.Components[i].Days = append(p.Components[i].Days, st)
+		}
+	}
+	return rows.Err()
 }
 
 // loadMaintenance lists current and upcoming windows (next 14 days) and marks
@@ -223,6 +250,29 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, p Page, asJSON bo
 }
 
 var tmpl = template.Must(template.New("status").Funcs(template.FuncMap{
+	"outageDays": func(d []string) int {
+		n := 0
+		for _, x := range d {
+			if x != "operational" {
+				n++
+			}
+		}
+		return n
+	},
+	// uptime is the share of days with no incident, a coarse figure by design:
+	// the public page never exposes incident durations.
+	"uptime": func(d []string) string {
+		if len(d) == 0 {
+			return "100%"
+		}
+		n := 0
+		for _, x := range d {
+			if x == "operational" {
+				n++
+			}
+		}
+		return strconv.FormatFloat(float64(n)*100/float64(len(d)), 'f', 1, 64) + "%"
+	},
 	"label": func(s string) string {
 		switch s {
 		case "major_outage":
@@ -239,7 +289,8 @@ var tmpl = template.Must(template.New("status").Funcs(template.FuncMap{
 :root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem}
 .s{padding:.2rem .6rem;border-radius:1rem;font-size:.85rem;color:#fff}.operational{background:#2a7}.degraded{background:#c80}.major_outage{background:#d33}.maintenance{background:#47a}
 li{display:flex;justify-content:space-between;padding:.5rem 0;border-bottom:1px solid #8884;list-style:none}ul{padding:0}
+.c{display:block;border-bottom:1px solid #8884;padding:.5rem 0}.c>div{display:flex;justify-content:space-between}.bars{display:flex;gap:1px;margin-top:.4rem;height:1.6rem}.bars i{flex:1;border-radius:1px}.bars .operational{background:#2a7}.bars .degraded{background:#c80}.bars .major_outage{background:#d33}.legend{display:flex;justify-content:space-between;font-size:.75rem;opacity:.7}
 </style><body><h1>{{.Title}}</h1><p><span class="s {{.Overall}}">{{label .Overall}}</span></p>
-<ul>{{range .Components}}<li><span>{{.Name}}</span><span class="s {{.Status}}">{{label .Status}}</span></li>{{end}}</ul>
+<ul>{{range .Components}}<li class="c"><div><span>{{.Name}}</span><span class="s {{.Status}}">{{label .Status}}</span></div>{{if .Days}}<div class="bars" role="img" aria-label="{{.Name}}: last {{len .Days}} days, {{outageDays .Days}} with an outage">{{range .Days}}<i class="{{.}}"></i>{{end}}</div><div class="legend"><span>{{len .Days}} days ago</span><span>{{uptime .Days}} of days incident-free</span><span>Today</span></div>{{end}}</li>{{end}}</ul>
 {{if .Maintenance}}<h2>Planned maintenance</h2><ul>{{range .Maintenance}}<li><span>{{.Component}}{{if .Note}}: {{.Note}}{{end}}</span><span>{{if .Active}}now until {{else}}{{.Start.Format "2 Jan 15:04 MST"}} to {{end}}{{.End.Format "2 Jan 15:04 MST"}}</span></li>{{end}}</ul>{{end}}
 {{if .Posts}}<h2>Recent updates</h2>{{range .Posts}}<h3>{{.Title}} <small>({{.State}})</small></h3><p>{{.Body}}</p>{{end}}{{end}}</body></html>`))

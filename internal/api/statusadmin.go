@@ -4,12 +4,21 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/openduty/openduty/internal/redact"
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
 func (s *Server) statusRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/status-pages", s.with(tenancy.ActionRead, s.listStatusPages))
+	mux.HandleFunc("PATCH /api/v1/status-pages/{id}", s.with(tenancy.ActionManage, s.updateStatusPage))
+	mux.HandleFunc("DELETE /api/v1/status-pages/{id}", s.with(tenancy.ActionManage, s.deleteStatusPage))
+	mux.HandleFunc("DELETE /api/v1/status-pages/{id}/components/{service}", s.with(tenancy.ActionManage, s.removeStatusComponent))
+	mux.HandleFunc("DELETE /api/v1/status-pages/{id}/domains/{host}", s.with(tenancy.ActionManage, s.removeStatusDomain))
+	mux.HandleFunc("PATCH /api/v1/status-pages/{id}/posts/{post}", s.with(tenancy.ActionRespond, s.updateStatusPost))
+	mux.HandleFunc("DELETE /api/v1/status-pages/{id}/posts/{post}", s.with(tenancy.ActionRespond, s.deleteStatusPost))
 	mux.HandleFunc("POST /api/v1/status-pages", s.with(tenancy.ActionManage, s.createStatusPage))
 	mux.HandleFunc("POST /api/v1/status-pages/{id}/publish", s.with(tenancy.ActionManage, s.publishStatusPage))
 	mux.HandleFunc("POST /api/v1/status-pages/{id}/components", s.with(tenancy.ActionManage, s.addStatusComponent))
@@ -91,4 +100,175 @@ func (s *Server) publishStatusPage(ctx context.Context, tx tenancy.TenantTx, _ s
 		return nil, 0, notFound("page not found")
 	}
 	return map[string]bool{"published": in.Published}, http.StatusOK, nil
+}
+
+func (s *Server) listStatusPages(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
+	type comp struct {
+		ServiceID   string `json:"service_id"`
+		DisplayName string `json:"display_name"`
+		Position    int    `json:"position"`
+	}
+	type dom struct {
+		Hostname  string `json:"hostname"`
+		CertState string `json:"cert_state"`
+	}
+	type post struct {
+		ID         string     `json:"id"`
+		Title      string     `json:"title"`
+		Body       string     `json:"body"`
+		State      string     `json:"state"`
+		StartedAt  time.Time  `json:"started_at"`
+		ResolvedAt *time.Time `json:"resolved_at"`
+	}
+	type page struct {
+		ID         string `json:"id"`
+		Slug       string `json:"slug"`
+		Title      string `json:"title"`
+		Published  bool   `json:"published"`
+		Components []comp `json:"components"`
+		Domains    []dom  `json:"domains"`
+		Posts      []post `json:"posts"`
+	}
+	pages := []*page{}
+	byID := map[string]*page{}
+	rows, err := tx.Query(ctx, `SELECT id::text, slug, title, published FROM status_page ORDER BY created_at`)
+	if err != nil {
+		return nil, 0, err
+	}
+	for rows.Next() {
+		p := &page{Components: []comp{}, Domains: []dom{}, Posts: []post{}}
+		if err := rows.Scan(&p.ID, &p.Slug, &p.Title, &p.Published); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		pages, byID[p.ID] = append(pages, p), p
+	}
+	rows.Close()
+	each := func(q string, scan func(id string, rows pgx.Rows) error) error {
+		r, err := tx.Query(ctx, q)
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		for r.Next() {
+			if err := scan("", r); err != nil {
+				return err
+			}
+		}
+		return r.Err()
+	}
+	if err := each(`SELECT page_id::text, service_id::text, display_name, sort_order FROM status_page_component ORDER BY sort_order, display_name`, func(_ string, r pgx.Rows) error {
+		var pid string
+		var c comp
+		if err := r.Scan(&pid, &c.ServiceID, &c.DisplayName, &c.Position); err != nil {
+			return err
+		}
+		if p := byID[pid]; p != nil {
+			p.Components = append(p.Components, c)
+		}
+		return nil
+	}); err != nil {
+		return nil, 0, err
+	}
+	if err := each(`SELECT page_id::text, hostname, cert_state FROM custom_domain ORDER BY hostname`, func(_ string, r pgx.Rows) error {
+		var pid string
+		var d dom
+		if err := r.Scan(&pid, &d.Hostname, &d.CertState); err != nil {
+			return err
+		}
+		if p := byID[pid]; p != nil {
+			p.Domains = append(p.Domains, d)
+		}
+		return nil
+	}); err != nil {
+		return nil, 0, err
+	}
+	if err := each(`SELECT page_id::text, id::text, title, body, state, started_at, resolved_at FROM status_post ORDER BY started_at DESC LIMIT 500`, func(_ string, r pgx.Rows) error {
+		var pid string
+		var x post
+		if err := r.Scan(&pid, &x.ID, &x.Title, &x.Body, &x.State, &x.StartedAt, &x.ResolvedAt); err != nil {
+			return err
+		}
+		if p := byID[pid]; p != nil && len(p.Posts) < 20 {
+			p.Posts = append(p.Posts, x)
+		}
+		return nil
+	}); err != nil {
+		return nil, 0, err
+	}
+	return map[string]any{"status_pages": pages, "single_org_urls": s.StatusSingleOrg}, http.StatusOK, nil
+}
+
+func (s *Server) updateStatusPage(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in struct{ Title string }
+	if err := decodeBody(r, &in); err != nil || strings.TrimSpace(in.Title) == "" || len(in.Title) > 200 {
+		return nil, 0, bad("title is required (at most 200 characters)")
+	}
+	tag, err := tx.Exec(ctx, `UPDATE status_page SET title = $2 WHERE id = $1::uuid`, r.PathValue("id"), in.Title)
+	if err != nil || tag.RowsAffected() == 0 {
+		return nil, 0, notFound("page not found")
+	}
+	return map[string]string{"status": "updated"}, http.StatusOK, nil
+}
+
+func (s *Server) deleteStatusPage(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	tag, err := tx.Exec(ctx, `DELETE FROM status_page WHERE id = $1::uuid`, r.PathValue("id"))
+	if err != nil || tag.RowsAffected() == 0 {
+		return nil, 0, notFound("page not found")
+	}
+	return map[string]string{"status": "deleted"}, http.StatusOK, nil
+}
+
+func (s *Server) removeStatusComponent(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	tag, err := tx.Exec(ctx, `DELETE FROM status_page_component WHERE page_id = $1::uuid AND service_id = $2::uuid`, r.PathValue("id"), r.PathValue("service"))
+	if err != nil || tag.RowsAffected() == 0 {
+		return nil, 0, notFound("component not found")
+	}
+	return map[string]string{"status": "removed"}, http.StatusOK, nil
+}
+
+func (s *Server) removeStatusDomain(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	tag, err := tx.Exec(ctx, `DELETE FROM custom_domain WHERE page_id = $1::uuid AND hostname = lower($2)`, r.PathValue("id"), r.PathValue("host"))
+	if err != nil || tag.RowsAffected() == 0 {
+		return nil, 0, notFound("domain not found")
+	}
+	return map[string]string{"status": "removed"}, http.StatusOK, nil
+}
+
+// updateStatusPost edits an update's text or moves it along investigating ->
+// identified -> monitoring -> resolved. Resolving stamps resolved_at; moving a
+// post back out of resolved clears it.
+func (s *Server) updateStatusPost(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in struct{ Title, Body, State *string }
+	if err := decodeBody(r, &in); err != nil {
+		return nil, 0, bad("invalid body")
+	}
+	redacted := func(p *string) *string {
+		if p == nil {
+			return nil
+		}
+		v := redact.String(*p)
+		return &v
+	}
+	if in.Title != nil && strings.TrimSpace(*in.Title) == "" {
+		return nil, 0, bad("title cannot be empty")
+	}
+	tag, err := tx.Exec(ctx, `UPDATE status_post SET title = coalesce($3, title), body = coalesce($4, body), state = coalesce($5, state),
+	      resolved_at = CASE WHEN coalesce($5, state) = 'resolved' THEN coalesce(resolved_at, now()) ELSE NULL END
+	    WHERE id = $2::uuid AND page_id = $1::uuid`, r.PathValue("id"), r.PathValue("post"), redacted(in.Title), redacted(in.Body), in.State)
+	if err != nil {
+		return nil, 0, bad("invalid state")
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, 0, notFound("post not found")
+	}
+	return map[string]string{"status": "updated"}, http.StatusOK, nil
+}
+
+func (s *Server) deleteStatusPost(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	tag, err := tx.Exec(ctx, `DELETE FROM status_post WHERE id = $2::uuid AND page_id = $1::uuid`, r.PathValue("id"), r.PathValue("post"))
+	if err != nil || tag.RowsAffected() == 0 {
+		return nil, 0, notFound("post not found")
+	}
+	return map[string]string{"status": "deleted"}, http.StatusOK, nil
 }

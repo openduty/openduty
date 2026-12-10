@@ -36,6 +36,9 @@ type Server struct {
 	TwilioAuthToken string
 	// Secrets encrypts check credentials (nil: checks cannot carry credentials).
 	Secrets *checks.Box
+	// StatusSingleOrg is true when public pages are served at /status/<slug>
+	// (single-org mode); otherwise only custom hostnames resolve.
+	StatusSingleOrg bool
 
 	BaseURL        string
 	SessionTTL     time.Duration   // default 7 days

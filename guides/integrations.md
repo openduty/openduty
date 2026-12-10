@@ -130,3 +130,12 @@ Schedule planned work under **Maintenance** (or `POST /api/v1/maintenance-window
 - An incident that was already open and paging when a window starts is not touched.
 - If windows overlap, incidents stay held until the last one ends.
 - The public status page shows the component as *Under maintenance* with the time range and the optional public note. The window's name and anything about held incidents are never shown publicly.
+
+## Status pages
+
+Manage pages under **Status pages** in the UI (everything the API offers: pages, components, updates, custom domains, publish/unpublish).
+
+- A component's status is **derived** from open incidents on its service: a high-urgency incident means *Major outage*, any other means *Degraded*, planned maintenance shows *Under maintenance*. Incident titles and evidence never appear publicly.
+- The 90-day bars show, for each UTC day, the worst derived status. An incident counts from when it started paging, so one that was held for maintenance and resolved without paging does not appear. "Incident-free" is the share of those days with no incident, not a measured uptime percentage.
+- Updates are the only free text on the page. They go through the credential redaction pass before being stored, but treat everything you write there as public.
+- Single-org installs serve pages at `/status/<slug>` (and `/status/<slug>/json`). In multi-tenant mode only custom hostnames resolve; point the hostname at OpenDuty and terminate TLS in front of it.

@@ -213,7 +213,8 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		}
 		apiSrv := &api.Server{Store: store, Engine: engine, Signer: ackurl.Signer{Secret: []byte(secret)}, Log: log,
 			BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"), Secrets: secretsBox(log),
-			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TwilioAuthToken: os.Getenv("OPENDUTY_TWILIO_AUTH_TOKEN"), TelegramSecret: os.Getenv("OPENDUTY_TELEGRAM_WEBHOOK_SECRET")}
+			StatusSingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true",
+			SlackSecret:     os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TwilioAuthToken: os.Getenv("OPENDUTY_TWILIO_AUTH_TOKEN"), TelegramSecret: os.Getenv("OPENDUTY_TELEGRAM_WEBHOOK_SECRET")}
 		if gs := os.Getenv("OPENDUTY_GITHUB_WEBHOOK_SECRET"); gs != "" {
 			apiSrv.GitHub = &github.Handler{Store: store, Engine: engine, Secret: gs}
 		}

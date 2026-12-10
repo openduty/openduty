@@ -1,6 +1,9 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
+	"github.com/openduty/openduty/internal/tenancy"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -118,4 +121,145 @@ func TestStatusPageCustomDomainAndTenantIsolation(t *testing.T) {
 	b.call("POST", "/api/v1/status-pages", b.token, map[string]any{"slug": slug + "-b", "title": "B", "published": true}, 201, &pgB)
 	b.call("POST", "/api/v1/status-pages/"+pgB.ID+"/domains", b.token, map[string]any{"hostname": host}, 409, nil)
 	b.call("POST", "/api/v1/status-pages/"+pg.ID+"/components", b.token, map[string]any{"service_id": b.svc, "display_name": "x"}, 400, nil)
+}
+
+func TestStatusAdminListEditAndRemove(t *testing.T) {
+	e := newEnv(t)
+	e.s.StatusSingleOrg = true
+	slug := strings.ToLower(strings.ReplaceAll(uniq("ad"), "_", "-"))
+	var pg struct{ ID string }
+	e.call("POST", "/api/v1/status-pages", e.token, map[string]any{"slug": slug, "title": "Old"}, 201, &pg)
+	e.call("POST", "/api/v1/status-pages/"+pg.ID+"/components", e.token, map[string]any{"service_id": e.svc, "display_name": "Web"}, 201, nil)
+	e.call("POST", "/api/v1/status-pages/"+pg.ID+"/domains", e.token, map[string]any{"hostname": uniq("h") + ".example.test"}, 201, nil)
+	var post struct{ ID string }
+	e.call("POST", "/api/v1/status-pages/"+pg.ID+"/posts", e.token, map[string]any{"title": "Investigating db"}, 201, &post)
+
+	type list struct {
+		Pages []struct {
+			ID, Slug, Title string
+			Published       bool
+			Components      []struct {
+				DisplayName string `json:"display_name"`
+			}
+			Domains []struct{ Hostname string }
+			Posts   []struct {
+				ID, State  string
+				ResolvedAt *string `json:"resolved_at"`
+			}
+		} `json:"status_pages"`
+		Single bool `json:"single_org_urls"`
+	}
+	find := func() (l list, i int) {
+		e.call("GET", "/api/v1/status-pages", e.token, nil, 200, &l)
+		for i := range l.Pages {
+			if l.Pages[i].ID == pg.ID {
+				return l, i
+			}
+		}
+		t.Fatal("page missing from list")
+		return
+	}
+	l, i := find()
+	if !l.Single || len(l.Pages[i].Components) != 1 || len(l.Pages[i].Domains) != 1 || len(l.Pages[i].Posts) != 1 {
+		t.Fatalf("%+v", l.Pages[i])
+	}
+	// Move the post to resolved, then back: resolved_at follows the state.
+	e.call("PATCH", "/api/v1/status-pages/"+pg.ID+"/posts/"+post.ID, e.token, map[string]any{"state": "resolved", "body": "fixed; password=hunter2hunter2"}, 200, nil)
+	if l, i = find(); l.Pages[i].Posts[0].State != "resolved" || l.Pages[i].Posts[0].ResolvedAt == nil {
+		t.Fatalf("%+v", l.Pages[i].Posts[0])
+	}
+	e.call("PATCH", "/api/v1/status-pages/"+pg.ID+"/posts/"+post.ID, e.token, map[string]any{"state": "monitoring"}, 200, nil)
+	if l, i = find(); l.Pages[i].Posts[0].ResolvedAt != nil {
+		t.Fatal("resolved_at not cleared")
+	}
+	e.call("PATCH", "/api/v1/status-pages/"+pg.ID+"/posts/"+post.ID, e.token, map[string]any{"state": "bogus"}, 400, nil)
+	e.call("PATCH", "/api/v1/status-pages/"+pg.ID, e.token, map[string]any{"title": "New"}, 200, nil)
+	e.call("PATCH", "/api/v1/status-pages/"+pg.ID, e.token, map[string]any{"title": " "}, 400, nil)
+	if l, i = find(); l.Pages[i].Title != "New" {
+		t.Fatal("rename")
+	}
+	host := l.Pages[i].Domains[0].Hostname
+	e.call("DELETE", "/api/v1/status-pages/"+pg.ID+"/components/"+e.svc, e.token, nil, 200, nil)
+	e.call("DELETE", "/api/v1/status-pages/"+pg.ID+"/components/"+e.svc, e.token, nil, 404, nil)
+	e.call("DELETE", "/api/v1/status-pages/"+pg.ID+"/domains/"+host, e.token, nil, 200, nil)
+	e.call("DELETE", "/api/v1/status-pages/"+pg.ID+"/posts/"+post.ID, e.token, nil, 200, nil)
+	if l, i = find(); len(l.Pages[i].Components)+len(l.Pages[i].Domains)+len(l.Pages[i].Posts) != 0 {
+		t.Fatalf("%+v", l.Pages[i])
+	}
+	// A viewer can read but not manage; the list is tenant-scoped.
+	_, vt := e.newResponder()
+	e.call("GET", "/api/v1/status-pages", vt, nil, 200, nil)
+	e.call("DELETE", "/api/v1/status-pages/"+pg.ID, vt, nil, 403, nil)
+	e.call("DELETE", "/api/v1/status-pages/"+pg.ID, e.token, nil, 200, nil)
+	e.call("DELETE", "/api/v1/status-pages/"+pg.ID, e.token, nil, 404, nil)
+}
+
+func TestStatusPageShowsNinetyDayBarsFromDerivedIncidentHistory(t *testing.T) {
+	e := newEnv(t)
+	srv, _ := newStatusServer(t, e, true)
+	slug := strings.ToLower(strings.ReplaceAll(uniq("bar"), "_", "-"))
+	var pg struct{ ID string }
+	e.call("POST", "/api/v1/status-pages", e.token, map[string]any{"slug": slug, "title": "Bars", "published": true}, 201, &pg)
+	e.call("POST", "/api/v1/status-pages/"+pg.ID+"/components", e.token, map[string]any{"service_id": e.svc, "display_name": "Web"}, 201, nil)
+	// An incident that lasted 3 days, ending 10 days ago, plus one resolved while held for maintenance (must not count).
+	e.seedIncident("high", "13 days", "10 days", false)
+	e.seedIncident("high", "40 days", "39 days", true)
+
+	_, js, _ := get(t, srv.URL+"/status/"+slug+"/json", "", nil)
+	var page struct {
+		Components []struct {
+			Days []string `json:"days"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal([]byte(js), &page); err != nil {
+		t.Fatal(err)
+	}
+	d := page.Components[0].Days
+	if len(d) != 90 {
+		t.Fatalf("want 90 days, got %d", len(d))
+	}
+	out := 0
+	for _, s := range d {
+		if s == "major_outage" {
+			out++
+		}
+	}
+	if out < 3 || out > 5 {
+		t.Fatalf("a 3-day incident should mark 3-4 days, got %d: %v", out, d)
+	}
+	for _, i := range []int{48, 49, 50, 51} { // 40-39 days ago: only a held-and-resolved incident was there
+		if d[i] != "operational" {
+			t.Fatalf("an incident resolved during maintenance never paged, yet day %d is %s", i, d[i])
+		}
+	}
+	if d[89] != "operational" || d[0] != "operational" {
+		t.Fatalf("edges: %s %s", d[0], d[89])
+	}
+	_, body, _ := get(t, srv.URL+"/status/"+slug, "", nil)
+	if !strings.Contains(body, `class="bars"`) || !strings.Contains(body, "incident-free") {
+		t.Fatal("bars not rendered")
+	}
+}
+
+// seedIncident inserts a resolved incident on the test service that started
+// `from` ago and ended `to` ago. heldResolved marks one that was held for
+// maintenance and resolved without ever paging.
+func (e *env) seedIncident(urgency, from, to string, heldResolved bool) {
+	e.t.Helper()
+	ctx := context.Background()
+	if err := e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+		var id string
+		if err := tx.QueryRow(ctx, `INSERT INTO incident (org_id, service_id, fingerprint, title, source, severity, state, urgency, escalation_policy_id, triggered_at, resolved_at)
+		    SELECT $1::uuid, $2::uuid, sha256(gen_random_uuid()::text::bytea), 'x', 'test', 'critical', 'resolved', $3, escalation_policy_id,
+		           now() - $4::interval, now() - $5::interval FROM service WHERE id = $2::uuid RETURNING id::text`, tx.OrgID(), e.svc, urgency, from, to).Scan(&id); err != nil {
+			return err
+		}
+		if heldResolved {
+			_, err := tx.Exec(ctx, `INSERT INTO incident_event (org_id, incident_id, kind) VALUES ($1::uuid,$2::uuid,'held')`, tx.OrgID(), id)
+			return err
+		}
+		return nil
+	}); err != nil {
+		e.t.Fatal(err)
+	}
 }
