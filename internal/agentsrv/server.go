@@ -65,12 +65,17 @@ func (s *Server) Enroll(ctx context.Context, req *agentpb.EnrollRequest) (*agent
 		return nil, status.Error(codes.Unauthenticated, "invalid enrolment token")
 	}
 	sess := newToken("odses_")
-	id, _, err := s.Store.AgentEnrol(ctx, hash(req.EnrolmentToken), req.Name, hash(sess), trim(req.AgentVersion, 40), int(req.ProtocolMinor))
+	id, org, err := s.Store.AgentEnrol(ctx, hash(req.EnrolmentToken), req.Name, hash(sess), trim(req.AgentVersion, 40), int(req.ProtocolMinor))
 	if errors.Is(err, tenancy.ErrBadEnrolment) {
 		return nil, status.Error(codes.Unauthenticated, "invalid enrolment token")
 	}
 	if err != nil {
 		s.log().Error("enrol", "err", err)
+		return nil, status.Error(codes.Internal, "internal error")
+	}
+	// A new agent must receive the checks its labels select straight away.
+	if err := s.Store.InTenant(ctx, org, "", func(tx tenancy.TenantTx) error { return checks.Reconcile(ctx, tx) }); err != nil {
+		s.log().Error("reconcile after enrol", "err", err)
 		return nil, status.Error(codes.Internal, "internal error")
 	}
 	// req.Labels are deliberately ignored: labels come from the enrolment, so an

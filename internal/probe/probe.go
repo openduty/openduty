@@ -1,0 +1,99 @@
+// Package probe runs one check against a target. It is used by the agent and
+// has no database or tenancy dependencies. Every probe has a hard timeout
+// (below the check interval) and bounded reads.
+package probe
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// Spec is one check to run.
+type Spec struct {
+	ID      string
+	Kind    string
+	Target  string
+	Timeout time.Duration
+	Config  map[string]any
+}
+
+// Result is one outcome.
+type Result struct {
+	OK        bool
+	LatencyMS int
+	Error     string
+	Detail    map[string]any
+}
+
+// DetailJSON renders Detail for the wire.
+func (r Result) DetailJSON() string {
+	if len(r.Detail) == 0 {
+		return "{}"
+	}
+	b, err := json.Marshal(r.Detail)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// Run dispatches on kind with a hard deadline of spec.Timeout.
+func Run(ctx context.Context, s Spec) Result {
+	if s.Timeout <= 0 {
+		s.Timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.Timeout)
+	defer cancel()
+	start := time.Now()
+	var r Result
+	switch s.Kind {
+	case "http":
+		r = runHTTP(ctx, s)
+	case "tcp":
+		r = runTCP(ctx, s)
+	case "tls":
+		r = runTLS(ctx, s)
+	case "dns":
+		r = runDNS(ctx, s)
+	default:
+		r = Result{Error: fmt.Sprintf("unknown check kind %q", s.Kind)}
+	}
+	if r.LatencyMS == 0 {
+		r.LatencyMS = int(time.Since(start) / time.Millisecond)
+	}
+	if ctx.Err() == context.DeadlineExceeded && r.Error == "" && !r.OK {
+		r.Error = "timeout"
+	}
+	return r
+}
+
+func cfgString(c map[string]any, k, def string) string {
+	if v, ok := c[k].(string); ok && v != "" {
+		return v
+	}
+	return def
+}
+
+func cfgInt(c map[string]any, k string, def int) int {
+	switch v := c[k].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	}
+	return def
+}
+
+func cfgStrings(c map[string]any, k string) []string {
+	var out []string
+	if arr, ok := c[k].([]any); ok {
+		for _, x := range arr {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}

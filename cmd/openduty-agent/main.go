@@ -1,29 +1,88 @@
-// Command openduty-agent executes checks from a vantage point. It connects
-// outbound only and never touches the database.
+// Command openduty-agent runs checks from a vantage point and reports them to
+// core. It only dials out: no listener, no database credentials.
 package main
 
 import (
+	"context"
+	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 
+	"github.com/openduty/openduty/internal/agent"
 	"github.com/openduty/openduty/internal/version"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 func main() {
-	server := flag.String("server", "", "core base URL")
-	token := flag.String("token", "", "enrolment token")
 	showVersion := flag.Bool("version", false, "print version and exit")
+	server := flag.String("server", os.Getenv("OPENDUTY_SERVER"), "core address host:port for the agent protocol")
+	enrol := flag.String("enrol-token", os.Getenv("OPENDUTY_ENROL_TOKEN"), "single-use enrolment token (first run only)")
+	name := flag.String("name", hostname(), "agent name")
+	state := flag.String("state-dir", env("OPENDUTY_STATE_DIR", "/var/lib/openduty-agent"), "directory for identity, assignments and the result buffer")
+	plaintext := flag.Bool("insecure", os.Getenv("OPENDUTY_INSECURE") == "true", "connect without TLS (local development only)")
+	bufMax := flag.Int("buffer-max", 20000, "maximum buffered results before the oldest are dropped (and the gap reported)")
 	flag.Parse()
-
 	if *showVersion {
 		fmt.Println(version.Version)
 		return
 	}
-	if *server == "" || *token == "" {
-		fmt.Fprintln(os.Stderr, "openduty-agent: --server and --token are required")
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if *server == "" {
+		fmt.Fprintln(os.Stderr, "openduty-agent: --server is required")
 		os.Exit(2)
 	}
-	fmt.Fprintf(os.Stderr, "openduty-agent %s starting\n", version.Version)
-	// TODO(M3): enrol, receive assignments, run checks.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, log, *server, *enrol, *name, *state, *plaintext, *bufMax); err != nil && !errors.Is(err, context.Canceled) {
+		log.Error("openduty-agent exited", "err", err)
+		os.Exit(1)
+	}
 }
+
+func run(ctx context.Context, log *slog.Logger, server, enrol, name, stateDir string, plaintext bool, bufMax int) error {
+	creds := credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
+	if plaintext {
+		creds = insecure.NewCredentials()
+		log.Warn("connecting WITHOUT TLS; use this for local development only")
+	}
+	conn, err := grpc.NewClient(server, grpc.WithTransportCredentials(creds))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	st, err := agent.LoadState(stateDir)
+	if err != nil {
+		return err
+	}
+	if st.Session == "" {
+		if enrol == "" {
+			return errors.New("not enrolled: pass --enrol-token (single use) on the first run")
+		}
+		if err := agent.Enroll(ctx, conn, st, enrol, name, version.Version); err != nil {
+			return fmt.Errorf("enrol: %w", err)
+		}
+		log.Info("enrolled", "agent_id", st.AgentID)
+	}
+	buf, err := agent.OpenBuffer(stateDir, bufMax)
+	if err != nil {
+		return err
+	}
+	log.Info("openduty-agent starting", "version", version.Version, "server", server)
+	return (&agent.Agent{Conn: conn, State: st, Buffer: buf, Log: log}).Run(ctx)
+}
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func hostname() string { h, _ := os.Hostname(); return h }
