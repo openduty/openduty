@@ -42,6 +42,9 @@ services:
       postgres: { condition: service_healthy }
     environment:
       <<: [*db-urls, *links]
+      # First-boot owner (only used while the default org has no members).
+      OPENDUTY_ADMIN_EMAIL: ${OPENDUTY_ADMIN_EMAIL:-}
+      OPENDUTY_ADMIN_PASSWORD: ${OPENDUTY_ADMIN_PASSWORD:-}
       # Migrations run as the owner role at startup. Remove this line after the
       # first start (or run a dedicated migrate job) in locked-down deployments.
       OPENDUTY_OWNER_DATABASE_URL: postgres://openduty_owner:${OPENDUTY_OWNER_PASSWORD:-dev-owner-change-me}@postgres:5432/openduty

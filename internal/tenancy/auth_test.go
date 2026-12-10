@@ -297,3 +297,56 @@ func TestFirstBootCreatesDefaultOrgOnce(t *testing.T) {
 		t.Fatalf("default org created in a deployment that already has orgs: %q %v", id, err)
 	}
 }
+
+func TestBootstrapFirstOwnerOnlyWhileDefaultOrgIsEmpty(t *testing.T) {
+	ownerURL, appURL := os.Getenv("OPENDUTY_TEST_OWNER_URL"), os.Getenv("OPENDUTY_TEST_APP_URL")
+	if ownerURL == "" || appURL == "" {
+		t.Skip("integration env not set")
+	}
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, ownerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx)
+	name := strings.ReplaceAll(uniq("bootstrap"), "-", "_")
+	if _, err := admin.Exec(ctx, `CREATE DATABASE `+name); err != nil {
+		t.Skipf("cannot create scratch database: %v", err)
+	}
+	defer admin.Exec(ctx, `DROP DATABASE `+name+` WITH (FORCE)`) //nolint:errcheck
+	withDB := func(u string) string { return u[:strings.LastIndex(u, "/")+1] + name }
+	oc, err := pgx.Connect(ctx, withDB(ownerURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oc.Close(ctx)
+	if _, err := db.Migrate(ctx, oc); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.New(ctx, withDB(appURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	s := NewStore(pool)
+
+	created, err := s.BootstrapFirstOwner(ctx, "root@x.test", "correct-horse-1")
+	if err != nil || !created {
+		t.Fatalf("first: %v %v", created, err)
+	}
+	if _, _, err := s.Login(ctx, "root@x.test", "correct-horse-1", 60); err != nil {
+		t.Fatalf("owner cannot log in: %v", err)
+	}
+	// A restart with different credentials must not add another account.
+	created, err = s.BootstrapFirstOwner(ctx, "intruder@x.test", "correct-horse-2")
+	if err != nil || created {
+		t.Fatalf("second: %v %v", created, err)
+	}
+	if _, _, err := s.Login(ctx, "intruder@x.test", "correct-horse-2", 60); err == nil {
+		t.Fatal("environment change created a second account")
+	}
+	// The same call again is harmless.
+	if created, err := s.BootstrapFirstOwner(ctx, "root@x.test", "correct-horse-1"); err != nil || created {
+		t.Fatalf("repeat: %v %v", created, err)
+	}
+}

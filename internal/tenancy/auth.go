@@ -149,3 +149,27 @@ func (s *Store) ShowOrgSwitcher(ctx context.Context, userID string) (bool, error
 	orgs, err := s.ListUserOrgs(ctx, userID)
 	return len(orgs) > 1, err
 }
+
+// BootstrapFirstOwner creates the first owner of the default org from
+// operator-supplied credentials. It is a no-op (created=false) when the default
+// org already has a member or does not exist, so changing the environment
+// later cannot be used to add accounts.
+func (s *Store) BootstrapFirstOwner(ctx context.Context, email, password string) (created bool, err error) {
+	orgID, err := s.EnsureDefaultOrg(ctx)
+	if err != nil || orgID == "" {
+		return false, err
+	}
+	var members int
+	if err := s.InTenant(ctx, orgID, "", func(tx TenantTx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM membership`).Scan(&members)
+	}); err != nil {
+		return false, err
+	}
+	if members > 0 {
+		return false, nil
+	}
+	if _, err := s.Register(ctx, orgID, email, "Owner", password); err != nil {
+		return false, err
+	}
+	return true, nil
+}

@@ -97,6 +97,16 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 	} else if id != "" {
 		log.Info("default org ready", "org", id)
 	}
+	// First-boot owner. Only acts while the default org has no members, so it
+	// cannot be used later to add accounts by editing the environment.
+	if email, pw := os.Getenv("OPENDUTY_ADMIN_EMAIL"), os.Getenv("OPENDUTY_ADMIN_PASSWORD"); email != "" && pw != "" {
+		switch created, err := store.BootstrapFirstOwner(ctx, email, pw); {
+		case err != nil:
+			return fmt.Errorf("bootstrap owner: %w", err)
+		case created:
+			log.Info("first owner created", "email_set", true)
+		}
+	}
 
 	errc := make(chan error, 4)
 	if roles.Has(core.RoleTimer) {
