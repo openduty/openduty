@@ -551,3 +551,50 @@ func TestEndToEndPageDeliveryAndAckFromNotification(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditLogRecordsActionsAndIsAppendOnly(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.enqueue(trigger(e.svcTok, "aud"), 202)
+	id := e.openIncidents()[0].ID
+	e.call("POST", "/api/v1/incidents/"+id+"/ack", e.token, nil, 200, nil)
+	tok := e.s.Signer.Sign(ackurl.Claims{OrgID: e.org, IncidentID: id, UserID: e.user, Action: ackurl.Resolve, Expires: time.Now().Add(time.Hour)})
+	e.call("POST", "/a/"+tok, "", nil, 200, nil)
+
+	var l struct {
+		Entries []struct{ Actor, Action, Subject string }
+	}
+	e.call("GET", "/api/v1/audit", e.token, nil, 200, &l)
+	have := map[string]bool{}
+	for _, en := range l.Entries {
+		have[en.Action] = true
+	}
+	for _, want := range []string{"POST /api/v1/services", "POST /api/v1/escalation-policies", "POST /api/v1/incidents/{id}/ack", "incident.resolve"} {
+		if !have[want] {
+			t.Errorf("audit lacks %q: %+v", want, l.Entries)
+		}
+	}
+	// Reads are not audited; a failed action leaves no record.
+	before := len(l.Entries)
+	e.call("GET", "/api/v1/incidents", e.token, nil, 200, nil)
+	e.call("POST", "/api/v1/incidents/"+id+"/ack", e.token, nil, 409, nil)
+	e.call("GET", "/api/v1/audit", e.token, nil, 200, &l)
+	if len(l.Entries) != before {
+		t.Errorf("entries %d -> %d after a read and a rejected action", before, len(l.Entries))
+	}
+	// The application role cannot rewrite history.
+	err := e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM audit_log`)
+		return err
+	})
+	if err == nil {
+		t.Fatal("app role could delete audit entries")
+	}
+	err = e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+		_, err := tx.Exec(ctx, `UPDATE audit_log SET actor = 'x'`)
+		return err
+	})
+	if err == nil {
+		t.Fatal("app role could modify audit entries")
+	}
+}

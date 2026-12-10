@@ -110,3 +110,26 @@ func TestImportBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// OpenDuty makes no outbound calls the operator did not configure: no
+// analytics or crash-reporting SDKs may be linked into any binary.
+func TestNoTelemetryDependencies(t *testing.T) {
+	cmd := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/...")
+	cmd.Dir = "../.."
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	deps := string(out)
+	if !strings.Contains(deps, "github.com/openduty/openduty/internal/") {
+		t.Fatal("vacuous: dependency listing is missing our own packages")
+	}
+	for _, bad := range []string{"sentry", "segment.io", "posthog", "mixpanel", "amplitude", "datadog", "newrelic",
+		"bugsnag", "rollbar", "honeycomb", "opentelemetry", "google-analytics", "plausible"} {
+		for _, line := range strings.Split(deps, "\n") {
+			if strings.Contains(strings.ToLower(line), bad) {
+				t.Errorf("telemetry-capable dependency linked: %s", line)
+			}
+		}
+	}
+}

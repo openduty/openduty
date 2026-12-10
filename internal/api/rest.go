@@ -73,7 +73,14 @@ func (s *Server) with(need tenancy.Action, fn handler) http.HandlerFunc {
 				return apiError{http.StatusForbidden, "forbidden"}
 			}
 			out, status, err = fn(ctx, tx, userID, r)
-			return err
+			if err != nil {
+				return err
+			}
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				// Same transaction: an action and its audit record stand or fall together.
+				return tx.Audit(ctx, "user:"+userID, r.Pattern, r.PathValue("id"), map[string]any{"status": status})
+			}
+			return nil
 		})
 		var ae apiError
 		switch {
@@ -119,6 +126,7 @@ func (s *Server) restRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/schedules", s.with(tenancy.ActionManage, s.createSchedule))
 	mux.HandleFunc("POST /api/v1/schedules/{id}/layers", s.with(tenancy.ActionManage, s.addLayer))
 	mux.HandleFunc("POST /api/v1/schedules/{id}/overrides", s.with(tenancy.ActionManage, s.addOverride))
+	mux.HandleFunc("GET /api/v1/audit", s.with(tenancy.ActionManage, s.listAudit))
 	mux.HandleFunc("GET /api/v1/oncall", s.with(tenancy.ActionRead, s.oncall))
 }
 
@@ -482,4 +490,22 @@ func (s *Server) oncall(ctx context.Context, tx tenancy.TenantTx, _ string, r *h
 	var name, email string
 	_ = tx.QueryRow(ctx, `SELECT name, email FROM app_user WHERE id = $1::uuid`, u).Scan(&name, &email)
 	return map[string]any{"schedule": sid, "at": at, "user": map[string]string{"id": u, "name": name, "email": email}}, http.StatusOK, nil
+}
+
+func (s *Server) listAudit(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	rows, err := tx.Query(ctx, `SELECT ts, actor, action, subject FROM audit_log ORDER BY id DESC LIMIT 200`)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var ts time.Time
+		var actor, action, subject string
+		if err := rows.Scan(&ts, &actor, &action, &subject); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, map[string]any{"ts": ts, "actor": actor, "action": action, "subject": subject})
+	}
+	return map[string]any{"entries": out}, http.StatusOK, rows.Err()
 }

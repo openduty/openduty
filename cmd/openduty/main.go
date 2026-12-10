@@ -32,6 +32,7 @@ import (
 	"github.com/openduty/openduty/internal/timerq"
 	"github.com/openduty/openduty/internal/version"
 	"github.com/openduty/openduty/internal/watchdog"
+	"github.com/openduty/openduty/internal/web"
 )
 
 func main() {
@@ -144,6 +145,10 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TelegramSecret: os.Getenv("OPENDUTY_TELEGRAM_WEBHOOK_SECRET")}
 		mux := http.NewServeMux()
 		mux.Handle("/", apiSrv.Handler())
+		if roles.Has(core.RoleWeb) {
+			// Exact-path UI routes take precedence over the API's catch-all.
+			(&web.Server{Store: store, Engine: engine, BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080")}).Routes(mux)
+		}
 		mux.Handle("/metrics", metricsAuth(os.Getenv("OPENDUTY_METRICS_TOKEN"), selfmon.MetricsHandler(appPool)))
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 			c, cancel := context.WithTimeout(r.Context(), 2*time.Second)

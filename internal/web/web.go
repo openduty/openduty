@@ -1,0 +1,339 @@
+// Package web is the server-rendered UI: login, incident list and detail with
+// acknowledge / snooze / resolve. It uses html/template (contextual escaping),
+// no JavaScript and no third-party assets, so it works on a phone over a bad
+// connection and loads nothing from anywhere else.
+package web
+
+import (
+	"context"
+	"errors"
+	"html/template"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/openduty/openduty/internal/incident"
+	"github.com/openduty/openduty/internal/tenancy"
+)
+
+const (
+	sessCookie = "od_session"
+	orgCookie  = "od_org"
+)
+
+type Server struct {
+	Store      *tenancy.Store
+	Engine     *incident.Engine
+	BaseURL    string
+	SessionTTL int // seconds; default 12h
+}
+
+func (s *Server) ttl() int {
+	if s.SessionTTL > 0 {
+		return s.SessionTTL
+	}
+	return 12 * 3600
+}
+
+func (s *Server) secure() bool { return strings.HasPrefix(s.BaseURL, "https://") }
+
+// Routes registers the UI on mux.
+func (s *Server) Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /login", s.loginPage)
+	mux.HandleFunc("POST /login", s.loginPost)
+	mux.HandleFunc("POST /logout", s.logout)
+	mux.HandleFunc("GET /{$}", s.authed(s.index))
+	mux.HandleFunc("GET /incidents/{id}", s.authed(s.detail))
+	mux.HandleFunc("POST /incidents/{id}/{action}", s.authed(s.act))
+	mux.HandleFunc("POST /org", s.authed(s.switchOrg))
+}
+
+type ctxKey struct{}
+
+type session struct {
+	UserID string
+	OrgID  string
+	Orgs   []tenancy.OrgRef
+	Role   string
+}
+
+func (s *Server) authed(h func(http.ResponseWriter, *http.Request, session)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(sessCookie)
+		if err != nil {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		uid, err := s.Store.ResolveSession(r.Context(), c.Value)
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if uid == "" {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		orgs, err := s.Store.ListUserOrgs(r.Context(), uid)
+		if err != nil || len(orgs) == 0 {
+			http.Error(w, "no organization", http.StatusForbidden)
+			return
+		}
+		cur := orgs[0]
+		if oc, err := r.Cookie(orgCookie); err == nil {
+			for _, o := range orgs {
+				if o.ID == oc.Value {
+					cur = o
+				}
+			}
+		}
+		if r.Method == http.MethodPost && !s.sameOrigin(r) {
+			http.Error(w, "cross-origin request refused", http.StatusForbidden)
+			return
+		}
+		h(w, r, session{UserID: uid, OrgID: cur.ID, Orgs: orgs, Role: cur.Role})
+	}
+}
+
+// sameOrigin is a defence in depth on top of SameSite=Strict cookies: a state
+// changing POST must come from our own origin.
+func (s *Server) sameOrigin(r *http.Request) bool {
+	o := r.Header.Get("Origin")
+	if o == "" {
+		o = r.Header.Get("Referer")
+	}
+	if o == "" {
+		return false
+	}
+	u, err := url.Parse(o)
+	if err != nil {
+		return false
+	}
+	b, err := url.Parse(s.BaseURL)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Host, b.Host) || strings.EqualFold(u.Host, r.Host)
+}
+
+func (s *Server) setCookie(w http.ResponseWriter, name, val string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: val, Path: "/", MaxAge: maxAge, HttpOnly: true,
+		Secure: s.secure(), SameSite: http.SameSiteStrictMode})
+}
+
+func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
+	render(w, 200, "login", map[string]any{})
+}
+
+func (s *Server) loginPost(w http.ResponseWriter, r *http.Request) {
+	if !s.sameOrigin(r) {
+		http.Error(w, "cross-origin request refused", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	tok, _, err := s.Store.Login(r.Context(), r.PostForm.Get("email"), r.PostForm.Get("password"), s.ttl())
+	if errors.Is(err, tenancy.ErrInvalidCredentials) {
+		render(w, http.StatusUnauthorized, "login", map[string]any{"Error": "Wrong email or password."})
+		return
+	}
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	s.setCookie(w, sessCookie, tok, s.ttl())
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if !s.sameOrigin(r) {
+		http.Error(w, "cross-origin request refused", http.StatusForbidden)
+		return
+	}
+	if c, err := r.Cookie(sessCookie); err == nil {
+		_ = s.Store.Logout(r.Context(), c.Value)
+	}
+	s.setCookie(w, sessCookie, "", -1)
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (s *Server) switchOrg(w http.ResponseWriter, r *http.Request, se session) {
+	_ = r.ParseForm()
+	want := r.PostForm.Get("org")
+	for _, o := range se.Orgs {
+		if o.ID == want {
+			s.setCookie(w, orgCookie, o.ID, 30*24*3600)
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+type incRow struct {
+	ID, Title, State, Urgency string
+	At                        time.Time
+}
+
+func (s *Server) index(w http.ResponseWriter, r *http.Request, se session) {
+	state := r.URL.Query().Get("state")
+	if state == "" {
+		state = "open"
+	}
+	var rows []incRow
+	err := s.Store.InTenant(r.Context(), se.OrgID, se.UserID, func(tx tenancy.TenantTx) error {
+		q := `SELECT id::text, title, state, urgency, triggered_at FROM incident `
+		switch state {
+		case "open":
+			q += `WHERE state IN ('triggered','acknowledged') `
+		case "resolved":
+			q += `WHERE state = 'resolved' `
+		}
+		q += `ORDER BY triggered_at DESC LIMIT 100`
+		rs, err := tx.Query(r.Context(), q)
+		if err != nil {
+			return err
+		}
+		defer rs.Close()
+		for rs.Next() {
+			var x incRow
+			if err := rs.Scan(&x.ID, &x.Title, &x.State, &x.Urgency, &x.At); err != nil {
+				return err
+			}
+			rows = append(rows, x)
+		}
+		return rs.Err()
+	})
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	render(w, 200, "index", map[string]any{"Rows": rows, "State": state, "S": se, "Switcher": len(se.Orgs) > 1})
+}
+
+type evRow struct {
+	At          time.Time
+	Kind, Actor string
+	Summary     string
+}
+
+func (s *Server) detail(w http.ResponseWriter, r *http.Request, se session) {
+	id := r.PathValue("id")
+	var inc incRow
+	var events []evRow
+	err := s.Store.InTenant(r.Context(), se.OrgID, se.UserID, func(tx tenancy.TenantTx) error {
+		if err := tx.QueryRow(r.Context(), `SELECT id::text, title, state, urgency, triggered_at FROM incident WHERE id = $1::uuid`, id).
+			Scan(&inc.ID, &inc.Title, &inc.State, &inc.Urgency, &inc.At); err != nil {
+			return err
+		}
+		rs, err := tx.Query(r.Context(), `SELECT ts, kind, actor, coalesce(detail_json->>'summary', detail_json->>'note', '') FROM incident_event WHERE incident_id = $1::uuid ORDER BY ts, id`, id)
+		if err != nil {
+			return err
+		}
+		defer rs.Close()
+		for rs.Next() {
+			var e evRow
+			if err := rs.Scan(&e.At, &e.Kind, &e.Actor, &e.Summary); err != nil {
+				return err
+			}
+			events = append(events, e)
+		}
+		return rs.Err()
+	})
+	if errors.Is(err, pgx.ErrNoRows) || (err != nil && strings.Contains(err.Error(), "invalid input syntax")) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	render(w, 200, "detail", map[string]any{"Inc": inc, "Events": events, "S": se, "CanAct": tenancy.Can(tenancy.Role(se.Role), tenancy.ActionRespond)})
+}
+
+func (s *Server) act(w http.ResponseWriter, r *http.Request, se session) {
+	id, action := r.PathValue("id"), r.PathValue("action")
+	_ = r.ParseForm()
+	err := s.Store.InTenant(r.Context(), se.OrgID, se.UserID, func(tx tenancy.TenantTx) error {
+		role, err := tx.RoleOf(r.Context(), se.UserID)
+		if err != nil {
+			return err
+		}
+		if !tenancy.Can(role, tenancy.ActionRespond) {
+			return errForbidden
+		}
+		actor := "user:" + se.UserID
+		switch action {
+		case "ack":
+			err = s.Engine.Ack(r.Context(), tx, id, se.UserID, actor)
+		case "snooze":
+			err = s.Engine.Snooze(r.Context(), tx, id, se.UserID, actor, time.Hour)
+		case "resolve":
+			err = s.Engine.Resolve(r.Context(), tx, id, se.UserID, actor, strings.TrimSpace(r.PostForm.Get("note")))
+		default:
+			return errUnknown
+		}
+		if err != nil {
+			return err
+		}
+		return tx.Audit(r.Context(), actor, "incident."+action, id, nil)
+	})
+	switch {
+	case errors.Is(err, errForbidden):
+		http.Error(w, "you do not have permission to do that", http.StatusForbidden)
+	case errors.Is(err, errUnknown):
+		http.NotFound(w, r)
+	case err != nil && !errors.Is(err, incident.ErrInvalidState):
+		http.Error(w, "could not complete that", http.StatusInternalServerError)
+	default: // success, or already handled: show the current state either way
+		http.Redirect(w, r, "/incidents/"+url.PathEscape(id), http.StatusSeeOther)
+	}
+}
+
+var (
+	errForbidden = errors.New("forbidden")
+	errUnknown   = errors.New("unknown action")
+)
+
+func render(w http.ResponseWriter, code int, name string, data any) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = tmpl.ExecuteTemplate(w, name, data)
+}
+
+var _ = context.Background
+
+var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
+	"ts": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
+}).Parse(`
+{{define "head"}}<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenDuty</title>
+<style>
+:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1rem}
+header{display:flex;gap:1rem;align-items:center;justify-content:space-between;flex-wrap:wrap}
+a{color:inherit}table{width:100%;border-collapse:collapse}td,th{padding:.5rem .4rem;border-bottom:1px solid #8884;text-align:left}
+.pill{padding:.1rem .5rem;border-radius:1rem;font-size:.85rem;border:1px solid #8886}
+.triggered{background:#d33;color:#fff;border-color:#d33}.acknowledged{background:#c80;color:#fff;border-color:#c80}.resolved{opacity:.7}
+button{font:inherit;padding:.6rem 1rem;margin:.2rem .2rem .2rem 0}input,select{font:inherit;padding:.5rem;margin:.2rem 0;width:100%;box-sizing:border-box}
+.err{color:#d33}
+</style><body>{{end}}
+{{define "login"}}{{template "head"}}<h1>OpenDuty</h1>
+<form method="post" action="/login"><label>Email<input name="email" type="email" autocomplete="username" required></label>
+<label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+{{if .Error}}<p class="err">{{.Error}}</p>{{end}}<button>Sign in</button></form></body></html>{{end}}
+{{define "index"}}{{template "head"}}<header><h1>Incidents</h1>
+<form method="post" action="/logout"><button>Sign out</button></form></header>
+{{if .Switcher}}<form method="post" action="/org"><select name="org" onchange="this.form.submit()">{{range .S.Orgs}}<option value="{{.ID}}" {{if eq .ID $.S.OrgID}}selected{{end}}>{{.Name}}</option>{{end}}</select><noscript><button>Switch</button></noscript></form>{{end}}
+<p><a href="/?state=open">open</a> · <a href="/?state=resolved">resolved</a> · <a href="/?state=all">all</a></p>
+{{if .Rows}}<table>{{range .Rows}}<tr><td><a href="/incidents/{{.ID}}">{{.Title}}</a></td><td><span class="pill {{.State}}">{{.State}}</span></td><td>{{ts .At}}</td></tr>{{end}}</table>
+{{else}}<p>Nothing here.</p>{{end}}</body></html>{{end}}
+{{define "detail"}}{{template "head"}}<p><a href="/">&larr; Incidents</a></p><h1>{{.Inc.Title}}</h1>
+<p><span class="pill {{.Inc.State}}">{{.Inc.State}}</span> · {{.Inc.Urgency}} urgency · {{ts .Inc.At}}</p>
+{{if .CanAct}}{{if eq .Inc.State "triggered"}}<form method="post" action="/incidents/{{.Inc.ID}}/ack" style="display:inline"><button>Acknowledge</button></form>{{end}}
+{{if ne .Inc.State "resolved"}}<form method="post" action="/incidents/{{.Inc.ID}}/snooze" style="display:inline"><button>Snooze 1h</button></form>
+<form method="post" action="/incidents/{{.Inc.ID}}/resolve"><input name="note" placeholder="What fixed it? (optional)"><button>Resolve</button></form>{{end}}{{end}}
+<h2>Timeline</h2><table>{{range .Events}}<tr><td>{{ts .At}}</td><td>{{.Kind}}</td><td>{{.Actor}}</td><td>{{.Summary}}</td></tr>{{end}}</table></body></html>{{end}}
+`))

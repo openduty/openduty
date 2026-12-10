@@ -48,7 +48,10 @@ func (s *Server) performAction(ctx context.Context, orgID, userID, actor, incide
 		default:
 			err = fmt.Errorf("unsupported action %q", a)
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return tx.Audit(ctx, actor, "incident."+string(a), incidentID, nil)
 	})
 	switch {
 	case errors.Is(err, incident.ErrInvalidState):
