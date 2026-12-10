@@ -20,16 +20,21 @@ import (
 // Notification is a claimed queue row.
 type Notification struct {
 	ID, OrgID, IncidentID, UserID, ContactMethodID, Kind, Urgency string
-	// Purpose is "incident" (a page) or "shift_reminder"; a reminder has no incident and carries its own Message.
-	Purpose, Message    string
-	StepIndex, Attempts int
-	LeaseToken          string
+	// Purpose is "incident" (a page), "shift_reminder", or "status_confirm" / "status_update" for
+	// status page subscribers. Everything but a page has no incident and carries its own Message;
+	// a subscriber message has a SubscriberID instead of a person, and a Subject.
+	Purpose, Message, SubscriberID, Subject string
+	StepIndex, Attempts                     int
+	LeaseToken                              string
 }
 
 // Message is what a human sees. It carries no more than the incident needs.
 type Message struct {
 	Title, Body, Urgency, IncidentID string
 	ViewURL                          string
+	// Subject, when set, is the whole subject line of an email (instead of the "[OpenDuty ...]" form),
+	// and UnsubscribeURL turns on the one-click unsubscribe headers. Both are for status subscribers.
+	Subject, UnsubscribeURL string
 	// Action tokens for one-tap ack/snooze/resolve (signed, expiring).
 	AckToken, Snooze1hToken, ResolveToken string
 	AckURL, Snooze1hURL, ResolveURL       string // confirm-page links (GET shows a button; POST acts)
@@ -62,6 +67,9 @@ type Config struct {
 	LinkTTL      time.Duration // default 24h
 	HTTP         *http.Client  // default: safe client with 15s timeout
 	BlockPrivate bool          // refuse connections to private/loopback addresses (hosted multi-tenant)
+	// StatusSingleOrg is true when public status pages live at BaseURL/status/<slug> (single-org
+	// mode); otherwise a page is reached only through its custom domain.
+	StatusSingleOrg bool
 }
 
 func (c Config) client() *http.Client {

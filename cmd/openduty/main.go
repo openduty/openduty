@@ -220,8 +220,8 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		}
 		apiSrv := &api.Server{Store: store, Engine: engine, Signer: ackurl.Signer{Secret: []byte(secret)}, Log: log,
 			BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"), Secrets: secretsBox(log),
-			StatusSingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true",
-			SlackSecret:     os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TwilioAuthToken: os.Getenv("OPENDUTY_TWILIO_AUTH_TOKEN"),
+			StatusSingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true", StatusSubscribers: os.Getenv("OPENDUTY_SIGNING_SECRET") != "",
+			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TwilioAuthToken: os.Getenv("OPENDUTY_TWILIO_AUTH_TOKEN"),
 			VonageSignatureSecret: os.Getenv("OPENDUTY_VONAGE_SIGNATURE_SECRET"), VonageSignatureMethod: os.Getenv("OPENDUTY_VONAGE_SIGNATURE_METHOD"), TelegramSecret: os.Getenv("OPENDUTY_TELEGRAM_WEBHOOK_SECRET")}
 		if gs := os.Getenv("OPENDUTY_GITHUB_WEBHOOK_SECRET"); gs != "" {
 			apiSrv.GitHub = &github.Handler{Store: store, Engine: engine, Secret: gs}
@@ -251,7 +251,10 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		})
 		// Public status pages: /status/<slug> in single-org mode; custom hostnames
 		// in multi-tenant mode (OPENDUTY_MULTI_TENANT=true).
-		st := &status.Server{Pool: appPool, SingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true"}
+		// Subscriber links need a signing secret that survives restarts and matches the delivery worker's,
+		// so the random fallback used above does not count: without OPENDUTY_SIGNING_SECRET, subscribing is off.
+		st := &status.Server{Pool: appPool, SingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true",
+			Store: store, Secret: []byte(os.Getenv("OPENDUTY_SIGNING_SECRET")), TrustProxy: os.Getenv("OPENDUTY_TRUST_PROXY_HEADERS") == "true"}
 		st.Routes(mux)
 		var root http.Handler = mux
 		if u, err := url.Parse(env("OPENDUTY_BASE_URL", "http://localhost:8080")); err == nil {

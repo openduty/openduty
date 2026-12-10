@@ -16,8 +16,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/openduty/openduty/internal/maintenance"
+	"github.com/openduty/openduty/internal/tenancy"
 )
 
 type Component struct {
@@ -51,6 +53,10 @@ type Page struct {
 	Components  []Component `json:"components"`
 	Posts       []Post      `json:"posts"`
 	Maintenance []Maint     `json:"maintenance,omitempty"`
+
+	// Which subscription forms to show, and where they post. Not part of the JSON feed.
+	SubEmail, SubSMS bool   `json:"-"`
+	SubAction        string `json:"-"`
 }
 
 type Server struct {
@@ -59,12 +65,21 @@ type Server struct {
 	// (multi-tenant mode), so one org's slug is never browsable on another's domain.
 	SingleOrg bool
 	MaxAge    time.Duration // default 30s
+
+	// Subscriptions. Secret signs the links sent to subscribers and keys the hashes used for
+	// limits; without it the forms are not shown and subscribing is refused. Store queues the
+	// confirmation messages. TrustProxy takes the client address from X-Forwarded-For (set it only
+	// behind a proxy you control; otherwise every visitor looks like the proxy).
+	Secret     []byte
+	Store      *tenancy.Store
+	TrustProxy bool
 }
 
 func (s *Server) Routes(mux *http.ServeMux) {
 	if s.SingleOrg {
 		mux.HandleFunc("GET /status/{slug}", s.serve)
 		mux.HandleFunc("GET /status/{slug}/json", s.serve)
+		s.subscribeRoutes(mux)
 	}
 }
 
@@ -74,6 +89,9 @@ func (s *Server) HostHandler(next http.Handler, primaryHost string) http.Handler
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := strings.ToLower(hostOnly(r.Host))
 		if h != "" && h != strings.ToLower(hostOnly(primaryHost)) && h != "localhost" && net.ParseIP(h) == nil {
+			if s.hostSubscribe(w, r, h) {
+				return
+			}
 			if page, ok, err := s.load(r.Context(), "", h); err == nil && ok {
 				s.write(w, r, page, strings.HasSuffix(r.URL.Path, "/json") || r.URL.Path == "/json")
 				return
@@ -111,6 +129,15 @@ func (s *Server) load(ctx context.Context, slug, host string) (Page, bool, error
 	}
 	if err := rows.Err(); err != nil || !found {
 		return p, false, err
+	}
+	if len(s.Secret) > 0 {
+		if err := s.Pool.QueryRow(ctx, `SELECT email, sms FROM public_subscribe_options($1, $2)`, slug, host).Scan(&p.SubEmail, &p.SubSMS); err != nil && err != pgx.ErrNoRows {
+			return p, false, err
+		}
+		p.SubAction = "/subscribe"
+		if slug != "" {
+			p.SubAction = "/status/" + slug + "/subscribe"
+		}
 	}
 	p.Overall = "operational"
 	for _, c := range p.Components {
@@ -293,4 +320,11 @@ li{display:flex;justify-content:space-between;padding:.5rem 0;border-bottom:1px 
 </style><body><h1>{{.Title}}</h1><p><span class="s {{.Overall}}">{{label .Overall}}</span></p>
 <ul>{{range .Components}}<li class="c"><div><span>{{.Name}}</span><span class="s {{.Status}}">{{label .Status}}</span></div>{{if .Days}}<div class="bars" role="img" aria-label="{{.Name}}: last {{len .Days}} days, {{outageDays .Days}} with an outage">{{range .Days}}<i class="{{.}}"></i>{{end}}</div><div class="legend"><span>{{len .Days}} days ago</span><span>{{uptime .Days}} of days incident-free</span><span>Today</span></div>{{end}}</li>{{end}}</ul>
 {{if .Maintenance}}<h2>Planned maintenance</h2><ul>{{range .Maintenance}}<li><span>{{.Component}}{{if .Note}}: {{.Note}}{{end}}</span><span>{{if .Active}}now until {{else}}{{.Start.Format "2 Jan 15:04 MST"}} to {{end}}{{.End.Format "2 Jan 15:04 MST"}}</span></li>{{end}}</ul>{{end}}
-{{if .Posts}}<h2>Recent updates</h2>{{range .Posts}}<h3>{{.Title}} <small>({{.State}})</small></h3><p>{{.Body}}</p>{{end}}{{end}}</body></html>`))
+{{if .Posts}}<h2>Recent updates</h2>{{range .Posts}}<h3>{{.Title}} <small>({{.State}})</small></h3><p>{{.Body}}</p>{{end}}{{end}}
+{{if or .SubEmail .SubSMS}}<h2>Get updates</h2><form method="post" action="{{.SubAction}}">
+{{if and .SubEmail .SubSMS}}<p><label>Tell me by <select name="channel"><option value="email">email</option><option value="sms">SMS</option></select></label></p>
+{{else if .SubEmail}}<input type="hidden" name="channel" value="email">{{else}}<input type="hidden" name="channel" value="sms">{{end}}
+<p><label>{{if .SubEmail}}{{if .SubSMS}}Email address or mobile number (with country code){{else}}Email address{{end}}{{else}}Mobile number, with country code (+15551234567){{end}}
+<input name="address" required maxlength="254" autocomplete="off" style="display:block;margin-top:.25rem;width:100%;max-width:20rem;font:inherit;padding:.4rem"></label></p>
+<input name="website" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px">
+<button type="submit" style="font:inherit;padding:.4rem 1rem">Subscribe</button> <small>You confirm by link first. You can unsubscribe at any time.</small></form>{{end}}</body></html>`))

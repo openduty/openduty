@@ -262,8 +262,16 @@ func (s SMTP) Send(ctx context.Context, d Delivery) (string, error) {
 	}
 	m := d.Message
 	subject := strings.NewReplacer("\r", " ", "\n", " ").Replace(fmt.Sprintf("[OpenDuty %s] %s", strings.ToUpper(m.Urgency), m.Title))
+	if m.Subject != "" {
+		subject = strings.NewReplacer("\r", " ", "\n", " ").Replace(m.Subject)
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n", s.From, d.Address, subject)
+	fmt.Fprintf(&b, "From: %s\r\nTo: %s\r\nSubject: %s\r\n", s.From, d.Address, subject)
+	if u := m.UnsubscribeURL; u != "" && !strings.ContainsAny(u, "\r\n<>") {
+		// One-click unsubscribe (RFC 8058): the mail client can POST to this address by itself.
+		fmt.Fprintf(&b, "List-Unsubscribe: <%s>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n", u)
+	}
+	fmt.Fprintf(&b, "Content-Type: text/plain; charset=utf-8\r\n\r\n")
 	fmt.Fprintf(&b, "%s\r\n\r\nView: %s\r\n", m.Body, m.ViewURL)
 	if m.AckURL != "" {
 		fmt.Fprintf(&b, "Acknowledge: %s\r\nSnooze 1h: %s\r\nResolve: %s\r\n", m.AckURL, m.Snooze1hURL, m.ResolveURL)

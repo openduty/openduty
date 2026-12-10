@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/openduty/openduty/internal/subtoken"
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
@@ -56,8 +58,8 @@ func Claim(ctx context.Context, pool *pgxpool.Pool, workerID string, limit int, 
 		      AND (claimed_until IS NULL OR claimed_until < now()) AND attempts < max_attempts
 		    ORDER BY send_after LIMIT $3
 		    FOR UPDATE SKIP LOCKED)
-		RETURNING id::text, org_id::text, coalesce(incident_id::text, ''), user_id::text, contact_method_id::text,
-		          kind, urgency, step_index, attempts, lease_token::text, purpose, coalesce(message, '')`, workerID, lease.Seconds(), limit)
+		RETURNING id::text, org_id::text, coalesce(incident_id::text, ''), coalesce(user_id::text, ''), coalesce(contact_method_id::text, ''),
+		          kind, urgency, step_index, attempts, lease_token::text, purpose, coalesce(message, ''), coalesce(subscriber_id::text, ''), coalesce(subject, '')`, workerID, lease.Seconds(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +67,7 @@ func Claim(ctx context.Context, pool *pgxpool.Pool, workerID string, limit int, 
 	var out []Notification
 	for rows.Next() {
 		var n Notification
-		if err := rows.Scan(&n.ID, &n.OrgID, &n.IncidentID, &n.UserID, &n.ContactMethodID, &n.Kind, &n.Urgency, &n.StepIndex, &n.Attempts, &n.LeaseToken, &n.Purpose, &n.Message); err != nil {
+		if err := rows.Scan(&n.ID, &n.OrgID, &n.IncidentID, &n.UserID, &n.ContactMethodID, &n.Kind, &n.Urgency, &n.StepIndex, &n.Attempts, &n.LeaseToken, &n.Purpose, &n.Message, &n.SubscriberID, &n.Subject); err != nil {
 			return nil, err
 		}
 		out = append(out, n)
@@ -132,8 +134,11 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 			p.skip = true
 			return nil
 		}
-		if n.Purpose == PurposeShiftReminder {
+		switch n.Purpose {
+		case PurposeShiftReminder:
 			return w.prepareReminder(ctx, tx, n, &p)
+		case PurposeStatusConfirm, PurposeStatusUpdate:
+			return w.prepareStatus(ctx, tx, n, &p)
 		}
 		if err := tx.QueryRow(ctx, `SELECT title, state FROM incident WHERE id = $1::uuid`, n.IncidentID).Scan(&title, &incState); err != nil {
 			return err
@@ -243,6 +248,12 @@ func (w *Worker) finish(ctx context.Context, n Notification, ref string, sendErr
 	}
 }
 
+// Purposes of notifications that are not pages: messages to status page subscribers.
+const (
+	PurposeStatusConfirm = "status_confirm"
+	PurposeStatusUpdate  = "status_update"
+)
+
 // PurposeShiftReminder marks a notification that tells someone their on-call shift is about to start.
 const PurposeShiftReminder = "shift_reminder"
 
@@ -266,6 +277,77 @@ func (w *Worker) prepareReminder(ctx context.Context, tx tenancy.TenantTx, n Not
 	p.d = Delivery{Notification: n, Address: addr, Message: w.Cfg.ReminderMessage(n)}
 	return nil
 }
+
+// prepareStatus builds a message to a status page subscriber. The address is read now, from the
+// subscriber, and links are signed now, so neither sits on the queue row. A message to someone who has
+// since unsubscribed (or whose page was unpublished) is cancelled instead of sent.
+func (w *Worker) prepareStatus(ctx context.Context, tx tenancy.TenantTx, n Notification, p *prepared) error {
+	cancel := func() error {
+		p.skip = true
+		_, err := tx.Exec(ctx, `UPDATE notification SET state = 'cancelled' WHERE id = $1::uuid`, n.ID)
+		return err
+	}
+	var channel, addr, slug string
+	var confirmed, published bool
+	var domain *string
+	err := tx.QueryRow(ctx, `SELECT s.channel, s.address, s.confirmed_at IS NOT NULL, sp.published, sp.slug,
+	        (SELECT d.hostname FROM custom_domain d WHERE d.page_id = sp.id AND d.org_id = sp.org_id AND d.cert_state = 'issued' ORDER BY d.hostname LIMIT 1)
+	   FROM status_subscriber s JOIN status_page sp ON sp.id = s.page_id AND sp.org_id = s.org_id
+	  WHERE s.id = $1::uuid`, n.SubscriberID).Scan(&channel, &addr, &confirmed, &published, &slug, &domain)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return cancel() // unsubscribed
+	}
+	if err != nil {
+		return err
+	}
+	if n.Purpose == PurposeStatusConfirm && confirmed {
+		return cancel() // already confirmed through an earlier message
+	}
+	if n.Purpose == PurposeStatusUpdate && (!confirmed || !published) {
+		return cancel()
+	}
+	if channel != n.Kind || !statusKinds[channel] {
+		p.failed = "subscriber channel does not match"
+		return nil
+	}
+	secret := w.Cfg.Signer.Secret
+	if len(secret) == 0 {
+		p.failed = "OPENDUTY_SIGNING_SECRET is not set, so subscriber links cannot be signed"
+		return nil
+	}
+	var base string
+	switch {
+	case domain != nil:
+		base = "https://" + *domain
+	case w.Cfg.StatusSingleOrg:
+		base = strings.TrimRight(w.Cfg.BaseURL, "/") + "/status/" + slug
+	default:
+		p.failed = "this page has no public address"
+		return nil
+	}
+	m := Message{Title: n.Subject, Subject: n.Subject, Urgency: "low", ViewURL: base}
+	link := func(purpose, path string) string { return base + path + subtoken.Sign(secret, purpose, n.SubscriberID) }
+	if n.Purpose == PurposeStatusConfirm {
+		c := link(subtoken.Confirm, "/confirm/")
+		if channel == "sms" {
+			m.Body = n.Message + " " + c
+		} else {
+			m.Body = n.Message + "\n\nConfirm: " + c
+		}
+	} else {
+		u := link(subtoken.Unsubscribe, "/unsubscribe/")
+		m.UnsubscribeURL = u
+		if channel == "sms" {
+			m.Body = n.Message + " Stop: " + u
+		} else {
+			m.Body = n.Message + "\n\nUnsubscribe: " + u
+		}
+	}
+	p.d = Delivery{Notification: n, Address: addr, Message: m}
+	return nil
+}
+
+var statusKinds = map[string]bool{"email": true, "sms": true}
 
 func event(ctx context.Context, tx tenancy.TenantTx, n Notification, kind string, detail any) error {
 	b, _ := json.Marshal(detail)

@@ -59,7 +59,13 @@ func (s SMS) Send(ctx context.Context, d Delivery) (string, error) {
 // smsBody is the text of an SMS alert, with the reply instructions that let the
 // recipient acknowledge, snooze or resolve by replying. Shared by every provider.
 func smsBody(cfg Config, m Message) string {
-	body := trim(m.Body, 110)
+	// An incident page is kept to one SMS; a message that has no incident (a reminder, a status
+	// update) may take two, because it can carry a link.
+	limit := 110
+	if m.IncidentID == "" {
+		limit = 320
+	}
+	body := trim(m.Body, limit)
 	if len(cfg.Signer.Secret) > 0 && m.IncidentID != "" {
 		c := cfg.Signer.SMSCode(m.IncidentID)
 		body += fmt.Sprintf("\nReply ACK %s, SNZ %s (1h) or RES %s", c, c, c)

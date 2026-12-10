@@ -24,6 +24,9 @@ func (s *Server) statusRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/status-pages/{id}/components", s.with(tenancy.ActionManage, s.addStatusComponent))
 	mux.HandleFunc("POST /api/v1/status-pages/{id}/posts", s.with(tenancy.ActionRespond, s.createStatusPost))
 	mux.HandleFunc("POST /api/v1/status-pages/{id}/domains", s.with(tenancy.ActionManage, s.addStatusDomain))
+	mux.HandleFunc("PUT /api/v1/status-pages/{id}/subscriptions", s.with(tenancy.ActionManage, s.setSubscriptions))
+	mux.HandleFunc("GET /api/v1/status-pages/{id}/subscribers", s.with(tenancy.ActionManage, s.listSubscribers))
+	mux.HandleFunc("DELETE /api/v1/status-pages/{id}/subscribers/{sid}", s.with(tenancy.ActionManage, s.removeSubscriber))
 }
 
 func (s *Server) createStatusPage(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
@@ -73,6 +76,9 @@ func (s *Server) createStatusPost(ctx context.Context, tx tenancy.TenantTx, _ st
 	    VALUES ($1::uuid,$2::uuid,$3,$4,$5, CASE WHEN $5 = 'resolved' THEN now() END) RETURNING id::text`,
 		tx.OrgID(), r.PathValue("id"), redact.String(in.Title), redact.String(in.Body), in.State).Scan(&id); err != nil {
 		return nil, 0, bad("could not create post (unknown page or invalid state)")
+	}
+	if err := notifySubscribers(ctx, tx, r.PathValue("id"), id); err != nil {
+		return nil, 0, err
 	}
 	return map[string]any{"id": id}, http.StatusCreated, nil
 }
@@ -128,16 +134,23 @@ func (s *Server) listStatusPages(ctx context.Context, tx tenancy.TenantTx, _ str
 		Components []comp `json:"components"`
 		Domains    []dom  `json:"domains"`
 		Posts      []post `json:"posts"`
+		// Subscriptions: which forms the public page offers, and how many people are subscribed.
+		Subscriptions struct {
+			Email     bool `json:"email"`
+			SMS       bool `json:"sms"`
+			Confirmed int  `json:"confirmed"`
+			Pending   int  `json:"pending"`
+		} `json:"subscriptions"`
 	}
 	pages := []*page{}
 	byID := map[string]*page{}
-	rows, err := tx.Query(ctx, `SELECT id::text, slug, title, published FROM status_page ORDER BY created_at`)
+	rows, err := tx.Query(ctx, `SELECT id::text, slug, title, published, subscribe_email, subscribe_sms FROM status_page ORDER BY created_at`)
 	if err != nil {
 		return nil, 0, err
 	}
 	for rows.Next() {
 		p := &page{Components: []comp{}, Domains: []dom{}, Posts: []post{}}
-		if err := rows.Scan(&p.ID, &p.Slug, &p.Title, &p.Published); err != nil {
+		if err := rows.Scan(&p.ID, &p.Slug, &p.Title, &p.Published, &p.Subscriptions.Email, &p.Subscriptions.SMS); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}
@@ -196,7 +209,26 @@ func (s *Server) listStatusPages(ctx context.Context, tx tenancy.TenantTx, _ str
 	}); err != nil {
 		return nil, 0, err
 	}
-	return map[string]any{"status_pages": pages, "single_org_urls": s.StatusSingleOrg}, http.StatusOK, nil
+	subs, err := tx.Query(ctx, `SELECT page_id::text, count(*) FILTER (WHERE confirmed_at IS NOT NULL), count(*) FILTER (WHERE confirmed_at IS NULL)
+	                             FROM status_subscriber GROUP BY page_id`)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer subs.Close()
+	for subs.Next() {
+		var pid string
+		var conf, pend int
+		if err := subs.Scan(&pid, &conf, &pend); err != nil {
+			return nil, 0, err
+		}
+		if p := byID[pid]; p != nil {
+			p.Subscriptions.Confirmed, p.Subscriptions.Pending = conf, pend
+		}
+	}
+	if err := subs.Err(); err != nil {
+		return nil, 0, err
+	}
+	return map[string]any{"status_pages": pages, "single_org_urls": s.StatusSingleOrg, "subscribers_available": s.StatusSubscribers}, http.StatusOK, nil
 }
 
 func (s *Server) updateStatusPage(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
@@ -253,6 +285,10 @@ func (s *Server) updateStatusPost(ctx context.Context, tx tenancy.TenantTx, _ st
 	if in.Title != nil && strings.TrimSpace(*in.Title) == "" {
 		return nil, 0, bad("title cannot be empty")
 	}
+	var oldState string
+	if err := tx.QueryRow(ctx, `SELECT state FROM status_post WHERE id = $2::uuid AND page_id = $1::uuid FOR UPDATE`, r.PathValue("id"), r.PathValue("post")).Scan(&oldState); err != nil {
+		return nil, 0, notFound("post not found")
+	}
 	tag, err := tx.Exec(ctx, `UPDATE status_post SET title = coalesce($3, title), body = coalesce($4, body), state = coalesce($5, state),
 	      resolved_at = CASE WHEN coalesce($5, state) = 'resolved' THEN coalesce(resolved_at, now()) ELSE NULL END
 	    WHERE id = $2::uuid AND page_id = $1::uuid`, r.PathValue("id"), r.PathValue("post"), redacted(in.Title), redacted(in.Body), in.State)
@@ -261,6 +297,12 @@ func (s *Server) updateStatusPost(ctx context.Context, tx tenancy.TenantTx, _ st
 	}
 	if tag.RowsAffected() == 0 {
 		return nil, 0, notFound("post not found")
+	}
+	// Subscribers hear when an update moves to a new stage, not about every edit of its text.
+	if in.State != nil && *in.State != oldState {
+		if err := notifySubscribers(ctx, tx, r.PathValue("id"), r.PathValue("post")); err != nil {
+			return nil, 0, err
+		}
 	}
 	return map[string]string{"status": "updated"}, http.StatusOK, nil
 }

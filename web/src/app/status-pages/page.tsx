@@ -1,11 +1,11 @@
 "use client";
 
-import { ExternalLink, Globe, Plus, Trash2 } from "lucide-react";
+import { ExternalLink, Globe, Plus, Trash2, Users } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, Textarea, useToast } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
-import type { Service, StatusPage } from "@/lib/api";
+import type { Service, StatusPage, StatusSubscriber } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { timeAgo } from "@/lib/format";
 
@@ -14,7 +14,7 @@ const stateTone = { investigating: "red", identified: "amber", monitoring: "blue
 
 export default function StatusPages() {
   const { me } = useAuth();
-  const { data, error, mutate } = useSWR<{ status_pages: StatusPage[]; single_org_urls: boolean }>("/status-pages", fetcher, { refreshInterval: 20000 });
+  const { data, error, mutate } = useSWR<{ status_pages: StatusPage[]; single_org_urls: boolean; subscribers_available: boolean }>("/status-pages", fetcher, { refreshInterval: 20000 });
   const { data: svc } = useSWR<{ services: Service[] }>("/services", fetcher);
   const [open, setOpen] = useState(false);
   const [f, setF] = useState({ slug: "", title: "" });
@@ -36,7 +36,7 @@ export default function StatusPages() {
       ) : (
         <div className="space-y-6">
           {data.status_pages.map((p) => (
-            <PageCard key={p.id} p={p} services={svc?.services ?? []} singleOrg={data.single_org_urls} canManage={me.can.manage} run={run} />
+            <PageCard key={p.id} p={p} services={svc?.services ?? []} singleOrg={data.single_org_urls} subsAvailable={data.subscribers_available} canManage={me.can.manage} run={run} />
           ))}
         </div>
       )}
@@ -58,7 +58,7 @@ export default function StatusPages() {
 
 type Run = (method: string, path: string, body?: unknown, ok?: string) => Promise<boolean>;
 
-function PageCard({ p, services, singleOrg, canManage, run }: { p: StatusPage; services: Service[]; singleOrg: boolean; canManage: boolean; run: Run }) {
+function PageCard({ p, services, singleOrg, subsAvailable, canManage, run }: { p: StatusPage; services: Service[]; singleOrg: boolean; subsAvailable: boolean; canManage: boolean; run: Run }) {
   const base = `/status-pages/${p.id}`;
   const url = singleOrg ? `${window.location.origin}/status/${p.slug}` : p.domains[0] ? `https://${p.domains[0].hostname}/` : null;
   const [comp, setComp] = useState({ service: "", name: "" });
@@ -117,6 +117,8 @@ function PageCard({ p, services, singleOrg, canManage, run }: { p: StatusPage; s
             </form>
           )}
           <p className="mt-2 text-xs text-slate-500">Point the hostname at this server and terminate TLS in front of it. The certificate state is informational.</p>
+
+          <Subscribers p={p} base={base} available={subsAvailable} canManage={canManage} run={run} />
         </section>
 
         <section aria-label="Updates">
@@ -148,5 +150,70 @@ function PageCard({ p, services, singleOrg, canManage, run }: { p: StatusPage; s
         </section>
       </div>
     </Card>
+  );
+}
+
+function Subscribers({ p, base, available, canManage, run }: { p: StatusPage; base: string; available: boolean; canManage: boolean; run: Run }) {
+  const [open, setOpen] = useState(false);
+  const s = p.subscriptions;
+  return (
+    <>
+      <h3 className="mb-2 mt-6 text-sm font-semibold">Subscribers</h3>
+      {!available && (
+        <p role="note" className="mb-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200">
+          Subscriptions are switched off on this server. Set <code>OPENDUTY_SIGNING_SECRET</code> on the core and notify services to turn them on.
+        </p>
+      )}
+      <div className="space-y-2 text-sm">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" disabled={!canManage} checked={s.email} onChange={(e) => run("PUT", `${base}/subscriptions`, { email: e.target.checked }, e.target.checked ? "Email subscriptions on" : "Email subscriptions off")} />
+          Let customers subscribe by email
+        </label>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" disabled={!canManage} checked={s.sms} onChange={(e) => run("PUT", `${base}/subscriptions`, { sms: e.target.checked }, e.target.checked ? "Text message subscriptions on" : "Text message subscriptions off")} />
+          Let customers subscribe by text message <span className="text-xs text-slate-500">(each confirmation and update costs an SMS)</span>
+        </label>
+      </div>
+      <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
+        <span>{s.confirmed} confirmed · {s.pending} waiting for confirmation</span>
+        {canManage && <Button variant="secondary" onClick={() => setOpen(true)}><Users className="h-4 w-4" />View subscribers</Button>}
+      </div>
+      <p className="mt-1 text-xs text-slate-500">Confirmed subscribers are told when you post an update and when you change its stage.</p>
+      {open && <SubscriberList p={p} base={base} onClose={() => setOpen(false)} run={run} />}
+    </>
+  );
+}
+
+const PAGE = 50;
+
+function SubscriberList({ p, base, onClose, run }: { p: StatusPage; base: string; onClose: () => void; run: Run }) {
+  const [offset, setOffset] = useState(0);
+  const { data, error, mutate } = useSWR<{ subscribers: StatusSubscriber[] }>(`${base}/subscribers?limit=${PAGE}&offset=${offset}`, fetcher);
+  const total = p.subscriptions.confirmed + p.subscriptions.pending;
+  return (
+    <Modal open onClose={onClose} title={`Subscribers to ${p.title}`}>
+      {error ? <ErrorNote error={error} /> : !data ? <Spinner /> : data.subscribers.length === 0 ? (
+        <p className="text-sm text-slate-500">Nobody has subscribed yet.</p>
+      ) : (
+        <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
+          {data.subscribers.map((x) => (
+            <li key={x.id} className="flex items-center justify-between gap-2 py-2">
+              <span className="min-w-0 truncate">{x.address} <span className="text-slate-400">· {x.channel === "sms" ? "text" : "email"}</span></span>
+              <span className="flex shrink-0 items-center gap-2">
+                <Badge tone={x.confirmed_at ? "green" : "slate"}>{x.confirmed_at ? "confirmed" : "waiting"}</Badge>
+                <Button variant="ghost" aria-label={`Remove ${x.address}`} onClick={async () => { if (confirm(`Remove ${x.address}? They stop receiving updates, and can subscribe again.`) && await run("DELETE", `${base}/subscribers/${x.id}`, undefined, "Removed")) mutate(); }}><Trash2 className="h-4 w-4" /></Button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-3 flex items-center justify-between text-xs text-slate-500">
+        <span>{total} in total</span>
+        <span className="flex gap-2">
+          <Button variant="secondary" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>Previous</Button>
+          <Button variant="secondary" disabled={!data || data.subscribers.length < PAGE} onClick={() => setOffset(offset + PAGE)}>Next</Button>
+        </span>
+      </div>
+    </Modal>
   );
 }

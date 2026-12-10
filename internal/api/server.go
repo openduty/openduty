@@ -42,6 +42,9 @@ type Server struct {
 	// StatusSingleOrg is true when public pages are served at /status/<slug>
 	// (single-org mode); otherwise only custom hostnames resolve.
 	StatusSingleOrg bool
+	// StatusSubscribers is true when subscriber links can be signed (a signing secret is set), which
+	// subscribing to a status page needs. The admin screens say so when it is not.
+	StatusSubscribers bool
 
 	BaseURL        string
 	SessionTTL     time.Duration   // default 7 days

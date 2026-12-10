@@ -61,6 +61,7 @@ database records it can send that one page twice, never zero times.
 - [Runbook links and post-incident reviews](guides/runbooks-and-reviews.md)
 - [Analytics: response times, alert volume and on-call load](guides/analytics.md)
 - [On-call: overrides, shift swaps, calendar feed and shift reminders](guides/oncall.md)
+- [Status page subscribers: email and SMS updates for your customers](guides/status-subscribers.md)
 - [Check agents](guides/agents.md) and [how many checks one instance handles](guides/check-capacity.md)
 - [Push notifications and the mobile app contract](guides/push-and-mobile.md)
 - [SMS, voice and LLM explanations](guides/notifications.md)

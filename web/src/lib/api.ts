@@ -268,4 +268,7 @@ export type StatusPage = {
   components: { service_id: string; display_name: string; position: number }[];
   domains: { hostname: string; cert_state: "pending" | "issued" | "failed" }[];
   posts: { id: string; title: string; body: string; state: "investigating" | "identified" | "monitoring" | "resolved"; started_at: string; resolved_at: string | null }[];
+  subscriptions: { email: boolean; sms: boolean; confirmed: number; pending: number };
 };
+
+export type StatusSubscriber = { id: string; channel: "email" | "sms"; address: string; confirmed_at: string | null; created_at: string };

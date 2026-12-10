@@ -64,6 +64,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 		BaseURL:      env("OPENDUTY_BASE_URL", "http://localhost:8080"),
 		Signer:       ackurl.Signer{Secret: []byte(os.Getenv("OPENDUTY_SIGNING_SECRET"))},
 		BlockPrivate: os.Getenv("OPENDUTY_BLOCK_PRIVATE_NETS") == "true",
+		// Same rule as core: pages are at BaseURL/status/<slug> unless running multi-tenant.
+		StatusSingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true",
 	}
 	if len(cfg.Signer.Secret) == 0 {
 		log.Warn("OPENDUTY_SIGNING_SECRET is not set: notifications will carry no acknowledge links")
