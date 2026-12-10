@@ -20,7 +20,9 @@ import (
 	"github.com/openduty/openduty/internal/checks"
 	"github.com/openduty/openduty/internal/db"
 	"github.com/openduty/openduty/internal/incident"
+	"github.com/openduty/openduty/internal/investigate"
 	"github.com/openduty/openduty/internal/tenancy"
+	"github.com/openduty/openduty/internal/timerq"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -81,6 +83,20 @@ func setup(t *testing.T) *env {
 	}
 	e.serve()
 	return e
+}
+
+func (e *env) claimPool() *pgxpool.Pool {
+	e.t.Helper()
+	cu := os.Getenv("OPENDUTY_TEST_CLAIM_URL")
+	if cu == "" {
+		e.t.Skip("claim url not set")
+	}
+	p, err := pgxpool.New(context.Background(), cu)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(p.Close)
+	return p
 }
 
 func (e *env) serve() {
@@ -406,5 +422,65 @@ func TestStaleAgentRaisesItsOwnIncidentAndItsChecksAreNotCountedAsFailures(t *te
 	})
 	if n := e.q(`SELECT count(*) FROM incident WHERE title LIKE '%is down%'`); n != 0 {
 		t.Fatalf("a silent agent was counted as a failing vantage point: %d", n)
+	}
+}
+
+func TestAgentSpreadEvidenceShowsWhichVantagePointsFail(t *testing.T) {
+	e := setup(t)
+	e.engine.Enrich = investigate.NewEnricher([]investigate.Investigator{investigate.AgentSpread{}})
+	ctx := context.Background()
+	c := e.addCheck("spread", "tcp", "127.0.0.1:1", `{}`, 2)
+	// Two agents enrol; one fails, one passes, then the check is confirmed down by both failing is
+	// not needed: we use a partial incident, which is exactly the case spread explains.
+	conn := e.conn()
+	var ag [2]string
+	for i := range ag {
+		resp, err := agentpb.NewAgentClient(conn).Enroll(ctx, &agentpb.EnrollRequest{EnrolmentToken: e.enrolmentToken(`{}`), Name: fmt.Sprintf("vp-%d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ag[i] = resp.AgentId
+	}
+	e.tx(func(ctx context.Context, tx tenancy.TenantTx) error {
+		for i, a := range ag {
+			if _, err := tx.Exec(ctx, `INSERT INTO check_agent_state (org_id, check_id, agent_id, ok, last_result_at) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,now())`, e.org, c, a, i == 1); err != nil {
+				return err
+			}
+			if i == 0 {
+				if _, err := tx.Exec(ctx, `INSERT INTO check_result (org_id, check_id, agent_id, ts, received_at, ok, error) VALUES ($1::uuid,$2::uuid,$3::uuid,now(),now(),false,'connection refused')`, e.org, c, a); err != nil {
+					return err
+				}
+			}
+		}
+		_, err := checks.Evaluate(ctx, tx, e.engine.Raiser(), c)
+		return err
+	})
+	var body string
+	eventually(t, 10*time.Second, "evidence written", func() bool {
+		return func() bool {
+			var n int
+			e.tx(func(ctx context.Context, tx tenancy.TenantTx) error {
+				return tx.QueryRow(ctx, `SELECT count(*) FROM incident`).Scan(&n)
+			})
+			return n == 1
+		}()
+	})
+	e.tx(func(ctx context.Context, tx tenancy.TenantTx) error {
+		_, err := tx.Exec(ctx, `UPDATE timer SET due_at = now() - interval '1s' WHERE kind = 'enrich'`)
+		return err
+	})
+	// Run the enrichment timer inline.
+	h := e.engine.Handlers()
+	tw := &timerq.Worker{ID: "t", Store: e.store, ClaimPool: e.claimPool(), Handlers: h}
+	for i := 0; i < 10; i++ {
+		if n, _ := tw.RunOnce(ctx); n == 0 {
+			break
+		}
+	}
+	e.tx(func(ctx context.Context, tx tenancy.TenantTx) error {
+		return tx.QueryRow(ctx, `SELECT coalesce(body_json::text,'') FROM evidence WHERE investigator = 'agent_spread' LIMIT 1`).Scan(&body)
+	})
+	if !strings.Contains(body, "failing from vp-0") || !strings.Contains(body, "passing from vp-1") || !strings.Contains(body, "connection refused") {
+		t.Fatalf("spread evidence: %s", body)
 	}
 }

@@ -102,7 +102,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 	}
 	defer appPool.Close()
 	store := tenancy.NewStore(appPool)
-	invs := []investigate.Investigator{investigate.History{}, investigate.Related{}}
+	invs := []investigate.Investigator{investigate.History{}, investigate.Related{}, investigate.AgentSpread{}}
 	if u := os.Getenv("OPENDUTY_INVESTIGATOR_URL"); u != "" {
 		invs = append(invs, investigate.External{URL: u, Secret: os.Getenv("OPENDUTY_INVESTIGATOR_SECRET"), Label: os.Getenv("OPENDUTY_INVESTIGATOR_LABEL")})
 	}

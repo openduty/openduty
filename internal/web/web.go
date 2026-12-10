@@ -7,6 +7,8 @@ package web
 import (
 	"context"
 	"errors"
+	"github.com/openduty/openduty/internal/agentsrv"
+	"github.com/openduty/openduty/internal/checks"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -48,6 +50,7 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /incidents/{id}", s.authed(s.detail))
 	mux.HandleFunc("POST /incidents/{id}/{action}", s.authed(s.act))
 	mux.HandleFunc("POST /org", s.authed(s.switchOrg))
+	mux.HandleFunc("GET /agents", s.authed(s.agents))
 }
 
 type ctxKey struct{}
@@ -213,6 +216,50 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request, se session) {
 	render(w, 200, "index", map[string]any{"Rows": rows, "State": state, "S": se, "Switcher": len(se.Orgs) > 1})
 }
 
+type agentRow struct {
+	Name, State, Version, Labels string
+	Lag, Assignments             int
+	SkewMS                       int64
+	SkewFlag, Stale, TooOld      bool
+	Seen                         *time.Time
+}
+
+// agents is the liveness panel: which vantage points are alive, how far behind
+// their protocol is, and whether their clocks need attention.
+func (s *Server) agents(w http.ResponseWriter, r *http.Request, se session) {
+	var rows []agentRow
+	err := s.Store.InTenant(r.Context(), se.OrgID, se.UserID, func(tx tenancy.TenantTx) error {
+		rs, err := tx.Query(r.Context(), `SELECT a.name, a.state, a.version, a.protocol_minor, a.last_seen_at, a.clock_skew_ms, a.labels::text,
+		      (SELECT count(*) FROM agent_assignment x WHERE x.agent_id = a.id) FROM agent a ORDER BY a.name`)
+		if err != nil {
+			return err
+		}
+		defer rs.Close()
+		for rs.Next() {
+			var x agentRow
+			var minor int
+			if err := rs.Scan(&x.Name, &x.State, &x.Version, &minor, &x.Seen, &x.SkewMS, &x.Labels, &x.Assignments); err != nil {
+				return err
+			}
+			x.Lag = agentsrv.CurrentMinor - minor
+			x.TooOld = x.Lag >= agentsrv.MaxLag
+			abs := x.SkewMS
+			if abs < 0 {
+				abs = -abs
+			}
+			x.SkewFlag = abs > 5000
+			x.Stale = x.State == "active" && (x.Seen == nil || time.Since(*x.Seen) > checks.StaleAfter)
+			rows = append(rows, x)
+		}
+		return rs.Err()
+	})
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	render(w, 200, "agents", map[string]any{"Rows": rows, "S": se})
+}
+
 type evRow struct {
 	At          time.Time
 	Kind, Actor string
@@ -307,7 +354,8 @@ func render(w http.ResponseWriter, code int, name string, data any) {
 var _ = context.Background
 
 var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
-	"ts": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
+	"ts":    func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
+	"deref": func(t *time.Time) time.Time { return *t },
 }).Parse(`
 {{define "head"}}<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>OpenDuty</title>
@@ -327,9 +375,17 @@ button{font:inherit;padding:.6rem 1rem;margin:.2rem .2rem .2rem 0}input,select{f
 {{define "index"}}{{template "head"}}<header><h1>Incidents</h1>
 <form method="post" action="/logout"><button>Sign out</button></form></header>
 {{if .Switcher}}<form method="post" action="/org"><select name="org" onchange="this.form.submit()">{{range .S.Orgs}}<option value="{{.ID}}" {{if eq .ID $.S.OrgID}}selected{{end}}>{{.Name}}</option>{{end}}</select><noscript><button>Switch</button></noscript></form>{{end}}
-<p><a href="/?state=open">open</a> · <a href="/?state=resolved">resolved</a> · <a href="/?state=all">all</a></p>
+<p><a href="/agents">agents</a> · <a href="/?state=open">open</a> · <a href="/?state=resolved">resolved</a> · <a href="/?state=all">all</a></p>
 {{if .Rows}}<table>{{range .Rows}}<tr><td><a href="/incidents/{{.ID}}">{{.Title}}</a></td><td><span class="pill {{.State}}">{{.State}}</span></td><td>{{ts .At}}</td></tr>{{end}}</table>
 {{else}}<p>Nothing here.</p>{{end}}</body></html>{{end}}
+{{define "agents"}}{{template "head"}}<p><a href="/">&larr; Incidents</a></p><h1>Agents</h1>
+{{if .Rows}}<table><tr><th>Name</th><th>Status</th><th>Last seen</th><th>Checks</th><th>Notes</th></tr>
+{{range .Rows}}<tr><td>{{.Name}}<br><small>{{.Labels}}</small></td>
+<td>{{if eq .State "revoked"}}<span class="pill">revoked</span>{{else if .Stale}}<span class="pill triggered">stale</span>{{else}}<span class="pill resolved">alive</span>{{end}}</td>
+<td>{{if .Seen}}{{ts (deref .Seen)}}{{else}}never{{end}}</td><td>{{.Assignments}}</td>
+<td>{{if .TooOld}}protocol {{.Lag}} behind: <b>will be rejected, upgrade</b>{{else if gt .Lag 0}}protocol {{.Lag}} behind{{end}}
+{{if .SkewFlag}} clock off by {{.SkewMS}} ms{{end}}</td></tr>{{end}}</table>
+{{else}}<p>No agents have enrolled yet.</p>{{end}}</body></html>{{end}}
 {{define "detail"}}{{template "head"}}<p><a href="/">&larr; Incidents</a></p><h1>{{.Inc.Title}}</h1>
 <p><span class="pill {{.Inc.State}}">{{.Inc.State}}</span> · {{.Inc.Urgency}} urgency · {{ts .Inc.At}}</p>
 {{if .CanAct}}{{if eq .Inc.State "triggered"}}<form method="post" action="/incidents/{{.Inc.ID}}/ack" style="display:inline"><button>Acknowledge</button></form>{{end}}
