@@ -129,7 +129,9 @@ jobs:
         run: |
           set -euo pipefail
           v="${VERSION#v}"
+          # helm keeps its own login; cosign reads the docker config, so it needs its own too.
           echo "${{ github.token }}" | helm registry login "${{ env.REGISTRY }}" -u "${{ github.actor }}" --password-stdin
+          echo "${{ github.token }}" | cosign login "${{ env.REGISTRY }}" -u "${{ github.actor }}" --password-stdin
           helm package deploy/helm/openduty --version "$v" --app-version "$VERSION" -d dist
           helm push "dist/openduty-${v}.tgz" "oci://${{ env.REGISTRY }}/${{ env.OWNER }}/charts" 2>&1 | tee push.log
           digest=$(awk '/Digest:/ {print $2}' push.log)

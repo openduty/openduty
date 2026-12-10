@@ -36,7 +36,7 @@ workflow). Each binary ships with a `.sigstore.json` bundle and a `SHA256SUMS` f
 cosign verify-blob --bundle openduty_v1.0.0_linux_amd64.sigstore.json \
   --certificate-identity-regexp '^https://github.com/<owner>/<repo>/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com openduty_v1.0.0_linux_amd64
-cosign verify ghcr.io/<owner>/openduty:v1.0.0 --certificate-identity-regexp ... --certificate-oidc-issuer ...
+cosign verify ghcr.io/<owner>/openduty:v1.0.0 --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 Images are multi-arch (amd64, arm64), distroless, non-root, and carry a
@@ -71,12 +71,15 @@ Run on a developer machine against the same commands the workflows use:
 - `actionlint` on both workflows.
 
 The CI workflow (tests, `govulncheck` per artifact, chart, unit verification and
-image checks) has run on GitHub and passes. Its first runs failed on the
-vulnerabilities above, which is what the scan is for.
+image checks) has run on GitHub and passes.
 
-**Not run:** the release workflow, which only runs when a version tag is pushed:
-cosign signing and verification, pushes to the registry, and multi-arch image
-builds (CI builds the host architecture only). The units have been parsed by
-`systemd-analyze verify` but not run under a booted systemd. Expect to fix small
-things the first time a tag is pushed, and pin the third-party actions by commit
-SHA if your policy requires it.
+**First release, v0.0.1:** the release workflow ran. Verified afterwards: the
+binary signature (keyless cosign, from the release workflow's identity), the
+checksums, the signatures on all four images, both architectures on every image,
+anonymous pulls, and that the images run and report their version with every
+capability dropped. **Not signed:** the v0.0.1 Helm chart. Its signing step failed
+(cosign had no registry login) and the chart was pushed unsigned; the workflow is
+fixed for later releases, but that chart stays unsigned. **Still not run:** the
+units under a booted systemd (they pass `systemd-analyze verify` only). The
+release is not marked as a pre-release on GitHub. Pin the third-party actions by
+commit SHA if your policy requires it.
