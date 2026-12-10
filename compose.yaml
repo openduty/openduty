@@ -1,0 +1,82 @@
+# `docker compose up` reaches a working pager with no config file.
+# The passwords below are development defaults; override them (e.g. in a .env
+# file or the environment) for anything that is not a local trial.
+name: openduty
+
+x-passwords: &passwords
+  OPENDUTY_OWNER_PASSWORD: ${OPENDUTY_OWNER_PASSWORD:-dev-owner-change-me}
+  OPENDUTY_APP_PASSWORD: ${OPENDUTY_APP_PASSWORD:-dev-app-change-me}
+  OPENDUTY_CLAIM_PASSWORD: ${OPENDUTY_CLAIM_PASSWORD:-dev-claim-change-me}
+
+x-db-urls: &db-urls
+  OPENDUTY_DATABASE_URL: postgres://openduty_app:${OPENDUTY_APP_PASSWORD:-dev-app-change-me}@postgres:5432/openduty
+  OPENDUTY_CLAIM_DATABASE_URL: postgres://openduty_claim:${OPENDUTY_CLAIM_PASSWORD:-dev-claim-change-me}@postgres:5432/openduty
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: openduty
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev-postgres-change-me}
+      <<: *passwords
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/bootstrap.sql:/bootstrap.sql:ro
+      - ./deploy/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d openduty"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  openduty:
+    build: { context: ., args: { CMD: openduty } }
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      <<: *db-urls
+      # Migrations run as the owner role at startup. Remove this line after the
+      # first start (or run a dedicated migrate job) in locked-down deployments.
+      OPENDUTY_OWNER_DATABASE_URL: postgres://openduty_owner:${OPENDUTY_OWNER_PASSWORD:-dev-owner-change-me}@postgres:5432/openduty
+      OPENDUTY_LISTEN: ":8080"
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "/app", "--healthcheck"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+
+  notify:
+    build: { context: ., args: { CMD: openduty-notify } }
+    restart: unless-stopped
+    depends_on:
+      openduty: { condition: service_healthy }
+    environment:
+      <<: *db-urls
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+
+  # Separate container even in single-host installs: one code path, one
+  # security posture. Enrolment is not implemented yet (M3), so the agent is
+  # behind a profile:  docker compose --profile agent up
+  agent:
+    profiles: ["agent"]
+    build: { context: ., args: { CMD: openduty-agent } }
+    restart: unless-stopped
+    command: ["--server=http://openduty:8080", "--token=${OPENDUTY_AGENT_TOKEN:-}"]
+    depends_on:
+      openduty: { condition: service_healthy }
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  pgdata:

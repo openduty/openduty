@@ -1,0 +1,24 @@
+version: "2"
+linters:
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        check-no-incident:
+          files: ["**/internal/check/**"]
+          deny:
+            - pkg: github.com/openduty/openduty/internal/incident
+              desc: use interfaces in internal/core
+        notify-no-incident:
+          files: ["**/internal/notify/**"]
+          deny:
+            - pkg: github.com/openduty/openduty/internal/incident
+              desc: use interfaces in internal/core
+        agent-no-db:
+          files: ["**/cmd/openduty-agent/**"]
+          deny:
+            - pkg: github.com/jackc/pgx
+              desc: agents never touch the database
+            - pkg: database/sql
+              desc: agents never touch the database

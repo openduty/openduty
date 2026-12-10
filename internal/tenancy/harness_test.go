@@ -1,0 +1,172 @@
+package tenancy
+
+import (
+	"context"
+	"sort"
+	"testing"
+)
+
+// The tenant isolation harness. Every table in the public schema must be
+// either registered here (with a probe for "rows belonging to the other org")
+// or explicitly exempt. A table that is neither fails CI, so adding a table
+// without thinking about tenancy is impossible to merge silently.
+//
+// As new access paths appear (timer, notify worker, agent ingest,
+// investigator, status page) add them to accessPaths; each is exercised for
+// every registered table.
+
+// otherOrgPredicate selects rows that belong to "the other" tenant. $1 is the
+// other org's id, except where noted in the entry's arg selector.
+type probe struct {
+	predicate string
+	arg       func(f fixture) string // which fixture value to pass as $1 when running as org A
+}
+
+var registry = map[string]probe{
+	"org":        {`id = $1`, func(f fixture) string { return f.orgB }},
+	"membership": {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"org_quota":  {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	// Secrets: RLS deny-all; only reachable through SECURITY DEFINER functions.
+	"app_user_credential": {`user_id = $1`, func(f fixture) string { return f.userB }},
+	"session":             {`user_id = $1`, func(f fixture) string { return f.userB }},
+	"timer":               {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"notification_rule":   {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	// Global identity: userB belongs only to org B, so org A must not see them.
+	"app_user": {`id = $1`, func(f fixture) string { return f.userB }},
+	// Follows the human; never readable in tenant context at all.
+	"contact_method": {`user_id = $1`, func(f fixture) string { return f.userB }},
+}
+
+// Tables that intentionally have no tenant policy.
+var exempt = map[string]string{
+	"schema_migration": "migration bookkeeping, owner-only",
+}
+
+type accessPath struct {
+	name string
+	run  func(ctx context.Context, s *Store, org string, fn func(q queryer) error) error
+}
+
+type queryer interface {
+	QueryRow(ctx context.Context, sql string, args ...any) rowScanner
+}
+type rowScanner interface{ Scan(dest ...any) error }
+
+type tenantQueryer struct{ tx TenantTx }
+
+func (q tenantQueryer) QueryRow(ctx context.Context, sql string, args ...any) rowScanner {
+	return q.tx.QueryRow(ctx, sql, args...)
+}
+
+var accessPaths = []accessPath{
+	{"api (tenant tx)", func(ctx context.Context, s *Store, org string, fn func(queryer) error) error {
+		return s.InTenant(ctx, org, "", func(tx TenantTx) error { return fn(tenantQueryer{tx}) })
+	}},
+	// TODO: timer claim path, notify worker, agent ingest, investigator, status page.
+}
+
+func TestEveryTableHasRLSAndIsRegistered(t *testing.T) {
+	s := setup(t)
+	ctx := context.Background()
+	type tbl struct {
+		name     string
+		rls      bool
+		policies int
+		hasOrgID bool
+	}
+	var tables []tbl
+	err := s.InUser(ctx, "00000000-0000-0000-0000-000000000001", func(tx UserTx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT c.relname, c.relrowsecurity,
+			       (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid),
+			       EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'org_id' AND NOT a.attisdropped)
+			  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			 WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND NOT c.relispartition
+			 ORDER BY 1`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var x tbl
+			if err := rows.Scan(&x.name, &x.rls, &x.policies, &x.hasOrgID); err != nil {
+				return err
+			}
+			tables = append(tables, x)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, x := range tables {
+		names = append(names, x.name)
+		if _, ok := exempt[x.name]; ok {
+			continue
+		}
+		if _, ok := registry[x.name]; !ok {
+			t.Errorf("table %q is not in the isolation harness registry (add a probe, or exempt it with a reason)", x.name)
+		}
+		if !x.rls || x.policies == 0 {
+			t.Errorf("table %q lacks row-level security (rls=%v policies=%d)", x.name, x.rls, x.policies)
+		}
+	}
+	// Registry must not reference tables that no longer exist.
+	have := map[string]bool{}
+	for _, n := range names {
+		have[n] = true
+	}
+	var stale []string
+	for n := range registry {
+		if !have[n] {
+			stale = append(stale, n)
+		}
+	}
+	sort.Strings(stale)
+	if len(stale) > 0 {
+		t.Errorf("registry lists unknown tables: %v", stale)
+	}
+}
+
+func TestMutualInvisibilityForEveryTableAndPath(t *testing.T) {
+	s := setup(t)
+	f := newFixture(t, s)
+	ctx := context.Background()
+
+	// Give org B some data in the tables where rows are user-owned.
+	err := s.InUser(ctx, f.userB, func(tx UserTx) error {
+		var cm string
+		if err := tx.QueryRow(ctx, `INSERT INTO contact_method (user_id, kind, address)
+			VALUES ($1,'sms','+15550001111') RETURNING id::text`, f.userB).Scan(&cm); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO notification_rule (user_id, org_id, delay_seconds, contact_method_id)
+			VALUES ($1, $2, 0, $3)`, f.userB, f.orgB, cm)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for table, p := range registry {
+		for _, path := range accessPaths {
+			table, p, path := table, p, path
+			t.Run(table+"/"+path.name, func(t *testing.T) {
+				err := path.run(ctx, s, f.orgA, func(q queryer) error {
+					var n int
+					if err := q.QueryRow(ctx, `SELECT count(*) FROM `+table+` WHERE `+p.predicate, p.arg(f)).Scan(&n); err != nil {
+						return err
+					}
+					if n != 0 {
+						t.Errorf("org A can see %d of org B's rows in %s via %s", n, table, path.name)
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}

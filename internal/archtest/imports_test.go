@@ -1,0 +1,103 @@
+// Package archtest enforces artifact and package boundaries as a test, since
+// internal/ boundaries inside one module are otherwise only convention.
+package archtest
+
+import (
+	"encoding/json"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+const mod = "github.com/openduty/openduty/"
+
+type pkg struct {
+	ImportPath string
+	Deps       []string
+}
+
+func listPackages(t *testing.T) map[string]pkg {
+	t.Helper()
+	// go test runs in the package directory; list from the module root.
+	cmd := exec.Command("go", "list", "-json", "./...")
+	cmd.Dir = "../.."
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	pkgs := map[string]pkg{}
+	dec := json.NewDecoder(strings.NewReader(string(out)))
+	for dec.More() {
+		var p pkg
+		if err := dec.Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+		pkgs[strings.TrimPrefix(p.ImportPath, mod)] = p
+	}
+	return pkgs
+}
+
+// rule: packages matching `from` (prefix) must not transitively depend on any
+// import path matching a `forbid` prefix (module-relative or external).
+type rule struct {
+	why    string
+	from   string
+	forbid []string
+}
+
+var rules = []rule{
+	{
+		why:    "check and notify must not reach into incident internals; use interfaces in internal/core",
+		from:   "internal/check",
+		forbid: []string{"internal/incident"},
+	},
+	{
+		why:    "check and notify must not reach into incident internals; use interfaces in internal/core",
+		from:   "internal/notify",
+		forbid: []string{"internal/incident"},
+	},
+	{
+		why:  "the agent must never be able to reach Postgres or the tenant/incident/notify internals",
+		from: "cmd/openduty-agent",
+		forbid: []string{
+			"github.com/jackc/pgx", "database/sql", "github.com/lib/pq",
+			"internal/incident", "internal/notify", "internal/tenancy", "internal/schedule",
+		},
+	},
+	{
+		why:    "core must not link the notify delivery adapters (vendor SDKs live only in openduty-notify)",
+		from:   "cmd/openduty",
+		forbid: []string{"internal/notify"},
+	},
+	{
+		why:    "notify must not link the DNS/check stack or the incident engine",
+		from:   "cmd/openduty-notify",
+		forbid: []string{"internal/check", "internal/incident", "github.com/miekg/dns"},
+	},
+}
+
+func matches(importPath, prefix string) bool {
+	p := strings.TrimPrefix(importPath, mod)
+	return p == prefix || strings.HasPrefix(p, prefix+"/")
+}
+
+func TestImportBoundaries(t *testing.T) {
+	pkgs := listPackages(t)
+	if _, ok := pkgs["cmd/openduty-agent"]; !ok {
+		t.Fatalf("package listing is incomplete (got %d packages); rules would pass vacuously", len(pkgs))
+	}
+	for _, r := range rules {
+		for name, p := range pkgs {
+			if !matches(name, r.from) {
+				continue
+			}
+			for _, dep := range p.Deps {
+				for _, f := range r.forbid {
+					if matches(dep, f) {
+						t.Errorf("%s imports %s: %s", name, dep, r.why)
+					}
+				}
+			}
+		}
+	}
+}
