@@ -2,7 +2,7 @@
 
 Self-hosted on-call and incident paging. Postgres is the only datastore and the
 only bus. Three binaries: `openduty` (API, UI, timers), `openduty-notify`
-(delivery) and `openduty-agent` (distributed checks, in progress).
+(delivery) and `openduty-agent` (distributed checks; see [guides/agents.md](guides/agents.md)).
 
 ## Try it
 

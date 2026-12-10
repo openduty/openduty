@@ -1,0 +1,94 @@
+# Check agents
+
+`openduty-agent` runs checks (HTTP, TCP, TLS, DNS) from wherever you put it and
+reports to core. Several agents in different places give you independent
+vantage points, so one network's bad day does not page you.
+
+What it does **not** do: listen on a port, hold database credentials, or run
+ICMP ping (it would need raw-socket privilege; use a TCP check against the port
+you care about instead).
+
+## 1. Mint an enrolment token
+
+```sh
+curl -X POST $OPENDUTY/api/v1/agents/enrolments \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"labels":{"region":"eu"},"ttl_minutes":60}'
+```
+
+The token is shown once, is single use, and expires. The **labels come from the
+enrolment**, never from the agent, so an agent cannot opt itself into checks it
+was not meant to run.
+
+## 2. Run the agent
+
+```sh
+OPENDUTY_ENROL_TOKEN=odenr_... openduty-agent --server core.example.com:9090
+```
+
+or `docker compose --profile agent up agent` in this repository's compose file.
+Core's agent port (default `:9090`, `OPENDUTY_GRPC_LISTEN`) should be reached
+over TLS; `--insecure` exists for local development only. After the first run
+the identity lives in `--state-dir` (default `/var/lib/openduty-agent`) and the
+token is no longer needed. The session token rotates on every connection.
+
+Revoke an agent with `POST /api/v1/agents/{id}/revoke`. It takes effect on open
+connections within seconds.
+
+## 3. Define checks
+
+```sh
+curl -X POST $OPENDUTY/api/v1/checks -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{
+    "service_id": "...", "name": "api", "kind": "http",
+    "target": "https://api.example.com/health",
+    "interval_seconds": 30, "timeout_seconds": 10,
+    "agent_selector": {"region": "eu"},
+    "config": {"keyword": "ok", "json_path": "$.status", "json_equals": "green"}
+  }'
+```
+
+| kind | target | config |
+|---|---|---|
+| `http` | URL | `method`, `headers`, `body`, `expect_status` (list), `keyword`, `keyword_absent`, `json_path` + `json_equals`, `follow_redirects`, `insecure_skip_verify` |
+| `tcp` | `host:port` | none |
+| `tls` | `host:port` | `server_name`, `warn_days`, `ca_pem` (private CA). Checks chain, SAN, expiry, stapled OCSP |
+| `dns` | hostname | `resolvers` (list), `record` (A, AAAA, CNAME, MX, TXT, NS), `baseline` |
+
+The JSON path support is deliberately small (`$.a.b[0].c`): an assertion should
+be unambiguous. DNS has no SOA support. For DNS drift, run the check, then
+`POST /api/v1/checks/{id}/baseline` to accept the answer set it currently sees;
+a later change in the (order-independent) answer set fails the check.
+
+## Quorum
+
+`confirm_quorum` is an explicit number: that many agents must fail within
+`confirm_window_seconds` before the check is **down** and pages. If only some
+fail (and at least two agents are assigned) a **low-urgency** "partial" incident
+is raised instead, which is how a regional problem shows up. When you create a
+check and omit it, it defaults to 2 if two or more agents match, else 1. It is
+never changed behind your back; if a check later runs on two or more agents with
+a quorum of 1, the API shows a `quorum_suggestion`.
+
+An agent that has gone quiet counts as neither failing nor passing, and a stale
+agent raises its **own** incident (it is a monitoring problem, not a service
+outage).
+
+## Offline behaviour and clocks
+
+Agents keep running from their cached assignments when core is unreachable and
+buffer results on disk (bounded; if it overflows the oldest are dropped and the
+hole is reported to core as an explicit gap). On reconnect, buffered results are
+stored but **never evaluated as live**: core corrects timestamps by the clock
+skew it measures at connect, and it independently treats anything older than the
+live window (and anything flagged as a replay) as history. A reconnecting agent
+with a wrong clock and a stale buffer therefore cannot page you.
+
+## Versions
+
+The protocol only ever grows (a test fails if a field is removed, renumbered or
+retyped). Core accepts agents up to two minor versions old, tells older ones to
+upgrade, and refuses ones older than that. The agents page in the web UI
+(`/agents`) shows liveness, protocol lag and clock skew per agent.
+
+See also [capacity](check-capacity.md).
