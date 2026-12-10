@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/openduty/openduty/internal/ackurl"
+	"github.com/openduty/openduty/internal/checks"
 	"github.com/openduty/openduty/internal/db"
 	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/notify"
@@ -87,6 +88,7 @@ func newEnv(t *testing.T) *env {
 	e := &env{t: t, store: tenancy.NewStore(mk(appURL)), claim: mk(claimURL), fake: &fake{}}
 	e.s = &Server{Store: e.store, Engine: &incident.Engine{}, Signer: ackurl.Signer{Secret: []byte("test-secret")},
 		BaseURL: "https://od.test", SlackSecret: "slack-secret", TelegramSecret: "tg-secret"}
+	e.s.Secrets, _ = checks.BoxFromEnv("", "test-secret")
 	e.srv = httptest.NewServer(e.s.Handler())
 	t.Cleanup(e.srv.Close)
 

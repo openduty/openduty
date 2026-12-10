@@ -37,6 +37,14 @@ func runHTTP(ctx context.Context, s Spec) Result {
 			}
 		}
 	}
+	// Credentials. Basic auth and a bearer token both use Authorization.
+	if ba, ok := s.Config["basic_auth"].(map[string]any); ok {
+		u, _ := ba["username"].(string)
+		p, _ := ba["password"].(string)
+		req.SetBasicAuth(u, p)
+	} else if bt, ok := s.Config["bearer_token"].(string); ok && bt != "" {
+		req.Header.Set("Authorization", "Bearer "+bt)
+	}
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", "OpenDuty-Agent/1")
 	}
@@ -62,6 +70,18 @@ func runHTTP(ctx context.Context, s Spec) Result {
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) > maxRedirects {
 				return http.ErrUseLastResponse
+			}
+			// Go forwards custom headers across hosts (it only drops Authorization and
+			// Cookie). A credential must never follow a redirect to another host.
+			if r.URL.Host != via[0].URL.Host {
+				r.Header.Del("Authorization")
+				if names, ok := s.Config["secret_headers"].([]any); ok {
+					for _, n := range names {
+						if name, ok := n.(string); ok {
+							r.Header.Del(name)
+						}
+					}
+				}
 			}
 			return nil
 		},

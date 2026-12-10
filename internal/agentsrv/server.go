@@ -34,7 +34,9 @@ type Server struct {
 	agentpb.UnimplementedAgentServer
 	Store  *tenancy.Store
 	Raiser core.Raiser
-	Log    *slog.Logger
+	// Secrets decrypts check credentials for the agents that run those checks. Nil: none are sent.
+	Secrets *checks.Box
+	Log     *slog.Logger
 	// PollEvery is how often an open stream re-checks assignments and revocation.
 	PollEvery time.Duration
 }
@@ -150,7 +152,7 @@ func (s *Server) Connect(stream grpc.BidiStreamingServer[agentpb.AgentMessage, a
 		var specs []checks.Spec
 		var ver string
 		if err := s.Store.InTenant(ctx, orgID, "", func(tx tenancy.TenantTx) (e error) {
-			specs, ver, e = checks.AssignmentsFor(ctx, tx, agentID)
+			specs, ver, e = checks.AssignmentsForBox(ctx, tx, agentID, s.Secrets)
 			return
 		}); err != nil {
 			return err

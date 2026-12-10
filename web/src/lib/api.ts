@@ -167,6 +167,10 @@ export interface Check {
   confirm_quorum: number;
   interval_seconds: number;
   assigned_agents: number;
+  timeout_seconds: number;
+  config?: Record<string, unknown>;
+  /** Which credentials are set. Values are never returned by the server. */
+  secrets?: { basic_auth?: boolean; bearer_token?: boolean; header_names?: string[]; error?: string };
   quorum_suggestion?: string;
 }
 

@@ -21,6 +21,7 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/agents/enrolments", s.with(tenancy.ActionManage, s.createEnrolment))
 	mux.HandleFunc("POST /api/v1/agents/{id}/revoke", s.with(tenancy.ActionManage, s.revokeAgent))
 	mux.HandleFunc("GET /api/v1/checks", s.with(tenancy.ActionRead, s.listChecks))
+	mux.HandleFunc("PATCH /api/v1/checks/{id}", s.with(tenancy.ActionManage, s.updateCheck))
 	mux.HandleFunc("GET /api/v1/checks/{id}/history", s.with(tenancy.ActionRead, s.checkHistory))
 	mux.HandleFunc("POST /api/v1/checks", s.with(tenancy.ActionManage, s.createCheck))
 	mux.HandleFunc("POST /api/v1/checks/{id}/baseline", s.with(tenancy.ActionManage, s.acceptBaseline))
@@ -114,6 +115,9 @@ type checkIn struct {
 	ConfirmWindowSeconds  int               `json:"confirm_window_seconds"`
 	RecoveryQuorum        *int              `json:"recovery_quorum"`
 	RecoveryWindowSeconds int               `json:"recovery_window_seconds"`
+	// Secrets are credentials (basic auth, bearer token, secret headers). Stored
+	// encrypted, never returned.
+	Secrets *checks.Secrets `json:"secrets"`
 }
 
 func validateTarget(kind, target string) error {
@@ -122,6 +126,9 @@ func validateTarget(kind, target string) error {
 		u, err := url.Parse(target)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("http target must be an http(s) URL")
+		}
+		if u.User != nil {
+			return fmt.Errorf("do not put credentials in the URL: use secrets.basic_auth, which is stored encrypted")
 		}
 	case "tcp", "tls":
 		if _, _, err := net.SplitHostPort(target); err != nil {
@@ -160,6 +167,12 @@ func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 	if in.Config == nil {
 		in.Config = map[string]any{}
 	}
+	if err := checks.ValidateConfig(in.Kind, in.Config); err != nil {
+		return nil, 0, bad(err.Error())
+	}
+	if err := s.validateSecrets(in.Kind, in.Secrets); err != nil {
+		return nil, 0, err
+	}
 	sel, _ := json.Marshal(in.AgentSelector)
 	cfg, _ := json.Marshal(in.Config)
 	// confirm_quorum is an explicit integer. If omitted, default by how many
@@ -192,12 +205,92 @@ func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 		tx.OrgID(), in.ServiceID, in.Name, in.Kind, in.Target, in.IntervalSeconds, in.TimeoutSeconds, cfg, sel, cq, in.ConfirmWindowSeconds, rq, in.RecoveryWindowSeconds).Scan(&id); err != nil {
 		return nil, 0, bad("could not create check (duplicate name, unknown service, timeout must be below the interval, or a value out of range)")
 	}
+	if in.Secrets != nil && !in.Secrets.Empty() {
+		blob, err := s.Secrets.Seal(id, *in.Secrets)
+		if err != nil {
+			return nil, 0, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE check_def SET secret_enc = $2 WHERE id = $1::uuid`, id, blob); err != nil {
+			return nil, 0, err
+		}
+	}
 	return map[string]any{"id": id, "confirm_quorum": cq, "matching_agents": matching}, http.StatusCreated, checks.Reconcile(ctx, tx)
+}
+
+func (s *Server) validateSecrets(kind string, sec *checks.Secrets) error {
+	if sec == nil || sec.Empty() {
+		return nil
+	}
+	if kind != "http" {
+		return bad("credentials are only supported on http checks")
+	}
+	if s.Secrets == nil {
+		return bad("credentials are not enabled on this server: set OPENDUTY_SECRETS_KEY (or OPENDUTY_SIGNING_SECRET)")
+	}
+	if err := sec.Validate(); err != nil {
+		return bad(err.Error())
+	}
+	return nil
+}
+
+// updateCheck changes a check's name, timing, options or credentials. Options
+// are replaced as a whole when given. Credentials are kept unless "secrets" is
+// sent (replace) or "clear_secrets" is true. Agents pick the change up through
+// the check's version.
+func (s *Server) updateCheck(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	id := r.PathValue("id")
+	var in struct {
+		Name            *string         `json:"name"`
+		IntervalSeconds *int            `json:"interval_seconds"`
+		TimeoutSeconds  *int            `json:"timeout_seconds"`
+		Config          map[string]any  `json:"config"`
+		Secrets         *checks.Secrets `json:"secrets"`
+		ClearSecrets    bool            `json:"clear_secrets"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		return nil, 0, bad("invalid body")
+	}
+	var kind string
+	if err := tx.QueryRow(ctx, `SELECT kind FROM check_def WHERE id = $1::uuid`, id).Scan(&kind); err != nil {
+		return nil, 0, notFound("check not found")
+	}
+	if in.Config != nil {
+		if err := checks.ValidateConfig(kind, in.Config); err != nil {
+			return nil, 0, bad(err.Error())
+		}
+	}
+	if err := s.validateSecrets(kind, in.Secrets); err != nil {
+		return nil, 0, err
+	}
+	cfg := []byte(nil)
+	if in.Config != nil {
+		cfg, _ = json.Marshal(in.Config)
+	}
+	var blob []byte
+	switch {
+	case in.ClearSecrets:
+		blob = []byte{}
+	case in.Secrets != nil && !in.Secrets.Empty():
+		b, err := s.Secrets.Seal(id, *in.Secrets)
+		if err != nil {
+			return nil, 0, err
+		}
+		blob = b
+	}
+	if _, err := tx.Exec(ctx, `UPDATE check_def SET
+	      name = coalesce($2, name), interval_seconds = coalesce($3, interval_seconds), timeout_seconds = coalesce($4, timeout_seconds),
+	      config_json = coalesce($5::jsonb, config_json),
+	      secret_enc = CASE WHEN $6::bytea IS NULL THEN secret_enc WHEN length($6::bytea) = 0 THEN NULL ELSE $6::bytea END,
+	      version = version + 1
+	    WHERE id = $1::uuid`, id, in.Name, in.IntervalSeconds, in.TimeoutSeconds, cfg, blob); err != nil {
+		return nil, 0, bad("could not update check (duplicate name, or timeout must be below the interval)")
+	}
+	return map[string]string{"status": "updated"}, http.StatusOK, nil
 }
 
 func (s *Server) listChecks(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
 	rows, err := tx.Query(ctx, `SELECT c.id::text, c.name, c.kind, c.target, c.state, c.confirm_quorum, c.interval_seconds,
-	      (SELECT count(*) FROM agent_assignment x WHERE x.check_id = c.id) FROM check_def c ORDER BY c.name`)
+	      (SELECT count(*) FROM agent_assignment x WHERE x.check_id = c.id), c.config_json, c.secret_enc, c.timeout_seconds FROM check_def c ORDER BY c.name`)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -205,12 +298,22 @@ func (s *Server) listChecks(ctx context.Context, tx tenancy.TenantTx, _ string, 
 	out := []map[string]any{}
 	for rows.Next() {
 		var id, name, kind, target, state string
-		var cq, iv, n int
-		if err := rows.Scan(&id, &name, &kind, &target, &state, &cq, &iv, &n); err != nil {
+		var cq, iv, n, to int
+		var cfg json.RawMessage
+		var enc []byte
+		if err := rows.Scan(&id, &name, &kind, &target, &state, &cq, &iv, &n, &cfg, &enc, &to); err != nil {
 			return nil, 0, err
 		}
 		m := map[string]any{"id": id, "name": name, "kind": kind, "target": target, "state": state, "confirm_quorum": cq,
-			"interval_seconds": iv, "assigned_agents": n}
+			"interval_seconds": iv, "assigned_agents": n, "timeout_seconds": to, "config": cfg}
+		// Which credentials are set, by kind and header name. Values are never returned.
+		if len(enc) > 0 {
+			if sec, err := s.Secrets.Open(id, enc); err == nil {
+				m["secrets"] = sec.Summary()
+			} else {
+				m["secrets"] = map[string]any{"error": "unreadable with the current key"}
+			}
+		}
 		if cq == 1 && n >= 2 {
 			// A nudge only: we never rewrite the integer on the user's behalf.
 			m["quorum_suggestion"] = "this check runs on 2 or more agents; consider confirm_quorum = 2 to avoid paging on a single vantage point's failure"

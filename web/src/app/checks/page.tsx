@@ -4,23 +4,20 @@ import { Plus, Radar } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import useSWR from "swr";
-import { Badge, Button, Card, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, Table, Td } from "@/components/ui";
+import { Badge, Button, Card, EmptyState, ErrorNote, Modal, PageHeader, Spinner, Table, Td } from "@/components/ui";
+import { CheckForm } from "@/components/check-form";
 import type { Tone } from "@/components/ui";
-import { api, fetcher } from "@/lib/api";
+import { fetcher } from "@/lib/api";
 import type { Check, Service } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
 const stateTone: Record<string, Tone> = { up: "green", down: "red", unknown: "slate" };
-const placeholder = { http: "https://example.com/health", tcp: "db.example.com:5432", tls: "example.com:443", dns: "example.com" };
 
 export default function Checks() {
   const { me } = useAuth();
   const { data, error, mutate } = useSWR<{ checks: Check[] }>("/checks", fetcher, { refreshInterval: 10000 });
   const { data: svc } = useSWR<{ services: Service[] }>("/services", fetcher);
   const [open, setOpen] = useState(false);
-  const [f, setF] = useState({ name: "", kind: "http" as Check["kind"], target: "", service: "", interval: "60" });
-  const [err, setErr] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
 
   return (
     <>
@@ -43,23 +40,7 @@ export default function Checks() {
         )}
       </Card>
       <Modal open={open} onClose={() => setOpen(false)} title="New check">
-        <form className="space-y-4" onSubmit={async (e) => {
-          e.preventDefault(); setBusy(true); setErr(null);
-          try {
-            await api("POST", "/checks", { name: f.name, kind: f.kind, target: f.target, service_id: f.service || svc?.services[0]?.id, interval_seconds: Number(f.interval) });
-            setOpen(false); setF({ ...f, name: "", target: "" }); mutate();
-          } catch (x) { setErr(x); } finally { setBusy(false); }
-        }}>
-          {err !== null && <ErrorNote error={err} />}
-          <Field label="Name">{(id) => <Input id={id} required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />}</Field>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Type">{(id) => <Select id={id} value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value as Check["kind"] })}><option value="http">HTTP(S)</option><option value="tcp">TCP</option><option value="tls">TLS certificate</option><option value="dns">DNS</option></Select>}</Field>
-            <Field label="Every (seconds)">{(id) => <Input id={id} type="number" min={10} value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })} />}</Field>
-          </div>
-          <Field label="Target">{(id) => <Input id={id} required placeholder={placeholder[f.kind]} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />}</Field>
-          <Field label="Service" hint="Incidents from this check open on this service.">{(id) => <Select id={id} value={f.service || svc?.services[0]?.id || ""} onChange={(e) => setF({ ...f, service: e.target.value })}>{(svc?.services ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>}</Field>
-          <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button><Button type="submit" loading={busy}>Create</Button></div>
-        </form>
+        <CheckForm services={svc?.services ?? []} onCancel={() => setOpen(false)} onDone={() => { setOpen(false); mutate(); }} />
       </Modal>
     </>
   );

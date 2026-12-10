@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -51,7 +52,15 @@ func Reconcile(ctx context.Context, tx tenancy.TenantTx) error {
 // AssignmentsFor returns the full current set for an agent and a version
 // fingerprint that changes whenever the set or any check in it changes.
 func AssignmentsFor(ctx context.Context, tx tenancy.TenantTx, agentID string) ([]Spec, string, error) {
-	rows, err := tx.Query(ctx, `SELECT c.id::text, c.kind, c.target, c.interval_seconds, c.timeout_seconds, c.config_json::text, c.version
+	return AssignmentsForBox(ctx, tx, agentID, nil)
+}
+
+// AssignmentsForBox is AssignmentsFor with check credentials decrypted and merged
+// into each check's config: an agent needs them to probe. A check whose secrets
+// cannot be opened is sent without them (it will fail visibly, e.g. with a 401)
+// rather than failing the whole set.
+func AssignmentsForBox(ctx context.Context, tx tenancy.TenantTx, agentID string, box *Box) ([]Spec, string, error) {
+	rows, err := tx.Query(ctx, `SELECT c.id::text, c.kind, c.target, c.interval_seconds, c.timeout_seconds, c.config_json::text, c.version, c.secret_enc
 	    FROM agent_assignment x JOIN check_def c ON c.id = x.check_id WHERE x.agent_id = $1::uuid AND c.enabled ORDER BY c.id`, agentID)
 	if err != nil {
 		return nil, "", err
@@ -61,8 +70,21 @@ func AssignmentsFor(ctx context.Context, tx tenancy.TenantTx, agentID string) ([
 	h := sha256.New()
 	for rows.Next() {
 		var s Spec
-		if err := rows.Scan(&s.ID, &s.Kind, &s.Target, &s.IntervalSeconds, &s.TimeoutSeconds, &s.ConfigJSON, &s.Version); err != nil {
+		var enc []byte
+		if err := rows.Scan(&s.ID, &s.Kind, &s.Target, &s.IntervalSeconds, &s.TimeoutSeconds, &s.ConfigJSON, &s.Version, &enc); err != nil {
 			return nil, "", err
+		}
+		if len(enc) > 0 {
+			if sec, err := box.Open(s.ID, enc); err != nil {
+				slog.Default().Error("check secrets could not be opened; sending the check without them", "check", s.ID, "err", err)
+			} else {
+				var cfg map[string]any
+				if json.Unmarshal([]byte(s.ConfigJSON), &cfg) == nil {
+					if b, err := json.Marshal(sec.Merge(cfg)); err == nil {
+						s.ConfigJSON = string(b)
+					}
+				}
+			}
 		}
 		fmt.Fprintf(h, "%s:%d;", s.ID, s.Version)
 		out = append(out, s)

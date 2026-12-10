@@ -92,3 +92,25 @@ upgrade, and refuses ones older than that. The agents page in the web UI
 (`/agents`) shows liveness, protocol lag and clock skew per agent.
 
 See also [capacity](check-capacity.md).
+
+## Check options and credentials
+
+HTTP checks take assertions and credentials (create or edit a check in the UI, or `POST`/`PATCH /api/v1/checks`).
+
+- **Assertions** (`config`): `method`, `expect_status` (list), `keyword`, `keyword_absent`, `json_path` with
+  `json_equals`, `follow_redirects`, plain `headers`. Unknown keys are rejected rather than ignored, so a typo
+  cannot leave a check passing without the assertion you meant.
+- **Credentials** (`secrets`): `basic_auth`, `bearer_token` and `headers` for anything that looks like a
+  credential (`Authorization`, `X-Api-Key`, `Cookie`…). Putting those under `config.headers`, or a
+  `user:pass@` in the URL, is refused.
+
+How credentials are handled:
+- Stored **encrypted** (AES-256-GCM, bound to the check) with `OPENDUTY_SECRETS_KEY` (32 bytes, base64), or a key
+  derived from `OPENDUTY_SIGNING_SECRET` if that is not set. With neither, credentials are refused. **Changing that
+  key makes existing credentials unreadable**; those checks are then sent without them and fail visibly until re-entered.
+- **Never returned** by the API or shown in the UI: only which kinds are set, and header names.
+- Sent to the agents that run the check, because an agent needs them to probe. Scope the check's `agent_selector`
+  to agents you trust. An agent keeps its assignments, credentials included, in its state directory (mode 0600) so it
+  can keep checking while core is unreachable.
+- Never followed to another host: on a redirect to a different host, `Authorization` and every secret header are dropped.
+- Not written to audit logs, results or evidence.

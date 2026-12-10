@@ -1,0 +1,187 @@
+"use client";
+
+import { useState } from "react";
+import { Button, ErrorNote, Field, Input, Select } from "@/components/ui";
+import { api } from "@/lib/api";
+import type { Check, Service } from "@/lib/api";
+
+type Row = { name: string; value: string };
+// Header names that look like credentials are stored encrypted and never shown
+// again; the server enforces the same rule, this just routes them correctly.
+const sensitive = /(auth|token|secret|key|password|cookie|session|credential)/i;
+
+const placeholder = { http: "https://example.com/health", tcp: "db.example.com:5432", tls: "example.com:443", dns: "example.com" };
+
+interface Props {
+  services: Service[];
+  existing?: Check; // edit mode
+  onDone: () => void;
+  onCancel: () => void;
+}
+
+export function CheckForm({ services, existing, onDone, onCancel }: Props) {
+  const cfg = (existing?.config ?? {}) as Record<string, unknown>;
+  const [f, setF] = useState({
+    name: existing?.name ?? "", kind: (existing?.kind ?? "http") as Check["kind"], target: existing?.target ?? "",
+    service: "", interval: String(existing?.interval_seconds ?? 60),
+    method: String(cfg.method ?? "GET"), expect: Array.isArray(cfg.expect_status) ? (cfg.expect_status as number[]).join(", ") : "",
+    keyword: String(cfg.keyword ?? ""), keywordAbsent: String(cfg.keyword_absent ?? ""),
+    jsonPath: String(cfg.json_path ?? ""), jsonEquals: cfg.json_equals === undefined ? "" : String(cfg.json_equals),
+    follow: cfg.follow_redirects !== false,
+  });
+  const [rows, setRows] = useState<Row[]>(
+    Object.entries((cfg.headers ?? {}) as Record<string, string>).map(([name, value]) => ({ name, value })),
+  );
+  const hasCreds = !!(existing?.secrets && (existing.secrets.basic_auth || existing.secrets.bearer_token || (existing.secrets.header_names?.length ?? 0) > 0));
+  const [replaceCreds, setReplaceCreds] = useState(!existing || !hasCreds);
+  const [clearCreds, setClearCreds] = useState(false);
+  const [auth, setAuth] = useState<"none" | "basic" | "bearer">("none");
+  const [cred, setCred] = useState({ user: "", pass: "", token: "" });
+  const [secretRows, setSecretRows] = useState<Row[]>([]);
+  const [err, setErr] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const http = f.kind === "http";
+
+  function build() {
+    const config: Record<string, unknown> = {};
+    if (http) {
+      if (f.method !== "GET") config.method = f.method;
+      const codes = f.expect.split(",").map((s) => s.trim()).filter(Boolean).map(Number);
+      if (codes.some((n) => !Number.isInteger(n))) throw new Error("Expected status codes must be numbers like 200, 204");
+      if (codes.length) config.expect_status = codes;
+      if (f.keyword) config.keyword = f.keyword;
+      if (f.keywordAbsent) config.keyword_absent = f.keywordAbsent;
+      if (f.jsonPath) {
+        config.json_path = f.jsonPath;
+        if (f.jsonEquals !== "") config.json_equals = f.jsonEquals;
+      } else if (f.jsonEquals !== "") throw new Error("A JSON value to compare needs a JSON path");
+      if (!f.follow) config.follow_redirects = false;
+    }
+    // Plain headers vs credentials: route by name.
+    const plain: Record<string, string> = {};
+    const secretHeaders: Record<string, string> = {};
+    for (const r of [...rows, ...secretRows].filter((r) => r.name.trim())) {
+      (sensitive.test(r.name) ? secretHeaders : plain)[r.name.trim()] = r.value;
+    }
+    if (http && Object.keys(plain).length) config.headers = plain;
+    return { config, secretHeaders };
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr(null);
+    try {
+      const { config, secretHeaders } = build();
+      const secrets: Record<string, unknown> = {};
+      if (http && replaceCreds) {
+        if (auth === "basic") secrets.basic_auth = { username: cred.user, password: cred.pass };
+        if (auth === "bearer") secrets.bearer_token = cred.token;
+        if (Object.keys(secretHeaders).length) secrets.headers = secretHeaders;
+      }
+      const body: Record<string, unknown> = { name: f.name, interval_seconds: Number(f.interval), config };
+      if (Object.keys(secrets).length) body.secrets = secrets;
+      if (existing) {
+        if (clearCreds) body.clear_secrets = true;
+        await api("PATCH", `/checks/${existing.id}`, body);
+      } else {
+        await api("POST", "/checks", { ...body, kind: f.kind, target: f.target, service_id: f.service || services[0]?.id });
+      }
+      onDone();
+    } catch (x) {
+      setErr(x);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const rowEditor = (list: Row[], set: (r: Row[]) => void, valueType = "text") => (
+    <div className="space-y-2">
+      {list.map((r, i) => (
+        <div key={i} className="grid grid-cols-[1fr_1fr_auto] gap-2">
+          <Input aria-label="Header name" placeholder="Header" value={r.name} onChange={(e) => set(list.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
+          <Input aria-label="Header value" type={valueType} autoComplete="off" placeholder="Value" value={r.value} onChange={(e) => set(list.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))} />
+          <Button type="button" variant="ghost" size="sm" aria-label="Remove header" onClick={() => set(list.filter((_, j) => j !== i))}>✕</Button>
+        </div>
+      ))}
+      <Button type="button" variant="ghost" size="sm" onClick={() => set([...list, { name: "", value: "" }])}>+ Add header</Button>
+    </div>
+  );
+
+  return (
+    <form className="space-y-4" onSubmit={submit}>
+      {err !== null && <ErrorNote error={err} />}
+      <Field label="Name">{(id) => <Input id={id} required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />}</Field>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Type">{(id) => <Select id={id} disabled={!!existing} value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value as Check["kind"] })}><option value="http">HTTP(S)</option><option value="tcp">TCP</option><option value="tls">TLS certificate</option><option value="dns">DNS</option></Select>}</Field>
+        <Field label="Every (seconds)">{(id) => <Input id={id} type="number" min={10} value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })} />}</Field>
+      </div>
+      <Field label="Target" hint={existing ? "The target cannot be changed; create a new check instead." : http ? "Do not put credentials in the URL; use Authentication below." : undefined}>
+        {(id) => <Input id={id} required disabled={!!existing} placeholder={placeholder[f.kind]} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />}
+      </Field>
+      {!existing && (
+        <Field label="Service" hint="Incidents from this check open on this service.">{(id) => <Select id={id} value={f.service || services[0]?.id || ""} onChange={(e) => setF({ ...f, service: e.target.value })}>{services.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>}</Field>
+      )}
+
+      {http && (
+        <>
+          <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+            <legend className="px-1 text-xs font-medium text-slate-500">What counts as healthy</legend>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Method">{(id) => <Select id={id} value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })}>{["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].map((m) => <option key={m}>{m}</option>)}</Select>}</Field>
+              <Field label="Status codes" hint="Blank = any 2xx/3xx.">{(id) => <Input id={id} placeholder="200, 204" value={f.expect} onChange={(e) => setF({ ...f, expect: e.target.value })} />}</Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Body contains">{(id) => <Input id={id} value={f.keyword} onChange={(e) => setF({ ...f, keyword: e.target.value })} />}</Field>
+              <Field label="Body must not contain">{(id) => <Input id={id} value={f.keywordAbsent} onChange={(e) => setF({ ...f, keywordAbsent: e.target.value })} />}</Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="JSON path" hint="e.g. $.status">{(id) => <Input id={id} placeholder="$.status" value={f.jsonPath} onChange={(e) => setF({ ...f, jsonPath: e.target.value })} />}</Field>
+              <Field label="…equals">{(id) => <Input id={id} placeholder="ok" value={f.jsonEquals} onChange={(e) => setF({ ...f, jsonEquals: e.target.value })} />}</Field>
+            </div>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.follow} onChange={(e) => setF({ ...f, follow: e.target.checked })} /> Follow redirects</label>
+          </fieldset>
+
+          <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+            <legend className="px-1 text-xs font-medium text-slate-500">Request headers</legend>
+            {rowEditor(rows, setRows)}
+            <p className="text-xs text-slate-500">Names that look like credentials (Authorization, X-Api-Key, Cookie…) are not allowed here; add them under Authentication.</p>
+          </fieldset>
+
+          <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+            <legend className="px-1 text-xs font-medium text-slate-500">Authentication</legend>
+            {existing && hasCreds && !replaceCreds ? (
+              <div className="space-y-2 text-sm">
+                <p>Credentials are set{existing.secrets?.basic_auth ? " (basic auth)" : existing.secrets?.bearer_token ? " (bearer token)" : ""}
+                  {(existing.secrets?.header_names?.length ?? 0) > 0 && <> and headers <span className="font-mono">{existing.secrets!.header_names!.join(", ")}</span></>}. They are stored encrypted and cannot be shown again.</p>
+                {clearCreds ? <p className="text-amber-600">They will be removed when you save.</p> : (
+                  <div className="flex gap-2">
+                    <Button type="button" variant="secondary" size="sm" onClick={() => setReplaceCreds(true)}>Replace…</Button>
+                    <Button type="button" variant="ghost" size="sm" onClick={() => setClearCreds(true)}>Remove</Button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <Field label="Method">{(id) => <Select id={id} value={auth} onChange={(e) => setAuth(e.target.value as typeof auth)}><option value="none">None</option><option value="basic">Basic auth</option><option value="bearer">Bearer token</option></Select>}</Field>
+                {auth === "basic" && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="Username">{(id) => <Input id={id} autoComplete="off" value={cred.user} onChange={(e) => setCred({ ...cred, user: e.target.value })} />}</Field>
+                    <Field label="Password">{(id) => <Input id={id} type="password" autoComplete="new-password" value={cred.pass} onChange={(e) => setCred({ ...cred, pass: e.target.value })} />}</Field>
+                  </div>
+                )}
+                {auth === "bearer" && <Field label="Token">{(id) => <Input id={id} type="password" autoComplete="new-password" value={cred.token} onChange={(e) => setCred({ ...cred, token: e.target.value })} />}</Field>}
+                <div>
+                  <p className="mb-1 text-sm font-medium">Secret headers</p>
+                  {rowEditor(secretRows, setSecretRows, "password")}
+                </div>
+                <p className="text-xs text-slate-500">Stored encrypted and never shown again. They are sent to every agent that runs this check, so scope the check to agents you trust.</p>
+              </>
+            )}
+          </fieldset>
+        </>
+      )}
+      <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button><Button type="submit" loading={busy}>{existing ? "Save" : "Create"}</Button></div>
+    </form>
+  );
+}

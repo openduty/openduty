@@ -1,0 +1,122 @@
+package checks
+
+import (
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+)
+
+// allowedConfig lists the non-secret options each check kind understands. An
+// unknown key is rejected rather than silently ignored, so a typo like
+// "keywrod" cannot leave a check passing without the assertion you meant.
+var allowedConfig = map[string][]string{
+	"http": {"method", "headers", "body", "expect_status", "keyword", "keyword_absent", "json_path", "json_equals", "follow_redirects", "insecure_skip_verify"},
+	"tcp":  {},
+	"tls":  {"server_name", "ca_pem", "insecure_skip_verify"},
+	"dns":  {"record", "resolvers", "baseline"},
+}
+
+var sensitiveHeader = regexp.MustCompile(`(?i)(auth|token|secret|key|password|cookie|session|credential)`)
+
+// IsSensitiveHeader reports header names that must go in secrets, not config.
+func IsSensitiveHeader(name string) bool { return sensitiveHeader.MatchString(name) }
+
+var methods = map[string]bool{"GET": true, "HEAD": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "OPTIONS": true}
+
+// ValidateConfig checks the shape and bounds of a check's non-secret config.
+func ValidateConfig(kind string, cfg map[string]any) error {
+	allowed := map[string]bool{}
+	for _, k := range allowedConfig[kind] {
+		allowed[k] = true
+	}
+	for k := range cfg {
+		if !allowed[k] {
+			return fmt.Errorf("config.%s is not an option for %s checks", k, kind)
+		}
+	}
+	str := func(k string, max int) error {
+		if v, ok := cfg[k]; ok {
+			s, isStr := v.(string)
+			if !isStr || len(s) > max {
+				return fmt.Errorf("config.%s must be text of at most %d bytes", k, max)
+			}
+		}
+		return nil
+	}
+	boolean := func(k string) error {
+		if v, ok := cfg[k]; ok {
+			if _, isB := v.(bool); !isB {
+				return fmt.Errorf("config.%s must be true or false", k)
+			}
+		}
+		return nil
+	}
+	for _, f := range []error{str("keyword", 512), str("keyword_absent", 512), str("json_path", 256), str("body", 8192),
+		str("server_name", 253), str("ca_pem", 32768), str("record", 16), str("baseline", 4096),
+		boolean("follow_redirects"), boolean("insecure_skip_verify")} {
+		if f != nil {
+			return f
+		}
+	}
+	if m, ok := cfg["method"].(string); ok && !methods[strings.ToUpper(m)] {
+		return fmt.Errorf("config.method must be one of GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
+	}
+	if v, ok := cfg["method"]; ok {
+		if _, isStr := v.(string); !isStr {
+			return fmt.Errorf("config.method must be text")
+		}
+	}
+	if v, ok := cfg["expect_status"]; ok {
+		list, isList := v.([]any)
+		if !isList || len(list) == 0 || len(list) > 20 {
+			return fmt.Errorf("config.expect_status must be a list of 1-20 HTTP status codes")
+		}
+		for _, x := range list {
+			n, isNum := x.(float64)
+			if !isNum || n < 100 || n > 599 || n != float64(int(n)) {
+				return fmt.Errorf("config.expect_status has %v, which is not an HTTP status code", x)
+			}
+		}
+	}
+	if _, ok := cfg["json_equals"]; ok {
+		if _, has := cfg["json_path"]; !has {
+			return fmt.Errorf("config.json_equals needs config.json_path")
+		}
+		switch cfg["json_equals"].(type) {
+		case string, float64, bool:
+		default:
+			return fmt.Errorf("config.json_equals must be a string, number or true/false")
+		}
+	}
+	if v, ok := cfg["headers"]; ok {
+		h, isMap := v.(map[string]any)
+		if !isMap || len(h) > 20 {
+			return fmt.Errorf("config.headers must be an object of at most 20 headers")
+		}
+		for name, val := range h {
+			s, isStr := val.(string)
+			if !headerName.MatchString(name) || !isStr || len(s) > 2048 || strings.ContainsAny(s, "\r\n") {
+				return fmt.Errorf("config.headers[%q] is invalid", name)
+			}
+			if IsSensitiveHeader(name) {
+				return fmt.Errorf("header %q looks like a credential: put it under secrets.headers so it is stored encrypted and never shown", name)
+			}
+			if http.CanonicalHeaderKey(name) == "Host" {
+				return fmt.Errorf("the Host header cannot be set")
+			}
+		}
+	}
+	if rs, ok := cfg["resolvers"]; ok {
+		list, isList := rs.([]any)
+		if !isList || len(list) > 5 {
+			return fmt.Errorf("config.resolvers must be a list of at most 5 host:port strings")
+		}
+		for _, x := range list {
+			if s, isStr := x.(string); !isStr || len(s) > 255 {
+				return fmt.Errorf("config.resolvers has an invalid entry")
+			}
+		}
+	}
+	return nil
+}

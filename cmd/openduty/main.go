@@ -177,7 +177,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			return fmt.Errorf("agent listener: %w", err)
 		}
 		gs := grpc.NewServer(grpc.MaxRecvMsgSize(8 << 20))
-		agentpb.RegisterAgentServer(gs, &agentsrv.Server{Store: store, Raiser: engine.Raiser(), Log: log})
+		agentpb.RegisterAgentServer(gs, &agentsrv.Server{Store: store, Raiser: engine.Raiser(), Log: log, Secrets: secretsBox(log)})
 		go func() { <-ctx.Done(); gs.GracefulStop() }()
 		go func() {
 			log.Info("agent gRPC listening", "addr", addr)
@@ -212,7 +212,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			log.Warn("OPENDUTY_SIGNING_SECRET is not set; using a random per-process secret (ack links will not survive restarts)")
 		}
 		apiSrv := &api.Server{Store: store, Engine: engine, Signer: ackurl.Signer{Secret: []byte(secret)}, Log: log,
-			BaseURL:     env("OPENDUTY_BASE_URL", "http://localhost:8080"),
+			BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"), Secrets: secretsBox(log),
 			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TwilioAuthToken: os.Getenv("OPENDUTY_TWILIO_AUTH_TOKEN"), TelegramSecret: os.Getenv("OPENDUTY_TELEGRAM_WEBHOOK_SECRET")}
 		if gs := os.Getenv("OPENDUTY_GITHUB_WEBHOOK_SECRET"); gs != "" {
 			apiSrv.GitHub = &github.Handler{Store: store, Engine: engine, Secret: gs}
@@ -368,3 +368,18 @@ func githubClient() github.API {
 
 // SystemOrgID owns system-wide timers (maintenance, rollups).
 const SystemOrgID = "00000000-0000-0000-0000-000000000000"
+
+// secretsBox builds the key used to encrypt check credentials: OPENDUTY_SECRETS_KEY
+// if set, else derived from OPENDUTY_SIGNING_SECRET. With neither, credentials on
+// checks are refused (never stored in the clear).
+func secretsBox(log *slog.Logger) *checks.Box {
+	b, err := checks.BoxFromEnv(os.Getenv("OPENDUTY_SECRETS_KEY"), os.Getenv("OPENDUTY_SIGNING_SECRET"))
+	if err != nil {
+		log.Error("check secrets disabled", "err", err)
+		return nil
+	}
+	if b == nil {
+		log.Warn("check credentials are disabled: set OPENDUTY_SECRETS_KEY or OPENDUTY_SIGNING_SECRET")
+	}
+	return b
+}

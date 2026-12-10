@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math/big"
@@ -237,5 +238,70 @@ func TestDNSNormalizedAnswerSetAndDriftAgainstBaseline(t *testing.T) {
 	}
 	if r := run("dns", "svc.test", time.Second, map[string]any{"resolvers": []any{srv}, "record": "SOA"}); r.OK || !strings.Contains(r.Error, "unsupported") {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// ---- credentials ----
+
+func TestHTTPCredentialsAreSentAndNeverFollowRedirectsToAnotherHost(t *testing.T) {
+	var gotAuth, gotKey string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth, gotKey = r.Header.Get("Authorization"), r.Header.Get("X-Api-Key")
+		w.WriteHeader(200)
+	}))
+	defer other.Close()
+	var firstAuth, firstUser, firstKey string
+	var firstBasicOK bool
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstAuth, firstKey = r.Header.Get("Authorization"), r.Header.Get("X-Api-Key")
+		firstUser, _, firstBasicOK = r.BasicAuth()
+		if r.URL.Path == "/hop" {
+			// 127.0.0.1 vs localhost: a different host name, same machine.
+			http.Redirect(w, r, strings.Replace(other.URL, "127.0.0.1", "localhost", 1), http.StatusFound)
+			return
+		}
+		w.WriteHeader(200)
+	}))
+	defer origin.Close()
+	run := func(path string, cfg map[string]any) Result {
+		return Run(context.Background(), Spec{Kind: "http", Target: origin.URL + path, Timeout: 3 * time.Second, Config: cfg})
+	}
+	if r := run("/", map[string]any{"bearer_token": "tok-1"}); !r.OK || firstAuth != "Bearer tok-1" {
+		t.Fatalf("%+v auth=%q", r, firstAuth)
+	}
+	if r := run("/", map[string]any{"basic_auth": map[string]any{"username": "u", "password": "p"}}); !r.OK || !firstBasicOK || firstUser != "u" {
+		t.Fatalf("%+v", r)
+	}
+	cfg := map[string]any{"bearer_token": "tok-1", "headers": map[string]any{"X-Api-Key": "k-9"}, "secret_headers": []any{"X-Api-Key"}}
+	if r := run("/", cfg); !r.OK || firstKey != "k-9" {
+		t.Fatalf("%+v key=%q", r, firstKey)
+	}
+	// Followed to another host: neither credential may arrive.
+	if r := run("/hop", cfg); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	if gotAuth != "" || gotKey != "" {
+		t.Fatalf("credentials leaked across hosts: auth=%q key=%q", gotAuth, gotKey)
+	}
+}
+
+func TestHTTPFailureTextNeverContainsTheCredential(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) }))
+	defer srv.Close()
+	for _, cfg := range []map[string]any{
+		{"bearer_token": "SECRET-TOKEN-VALUE"},
+		{"basic_auth": map[string]any{"username": "u", "password": "SECRET-TOKEN-VALUE"}},
+		{"headers": map[string]any{"X-Api-Key": "SECRET-TOKEN-VALUE"}, "keyword": "never-there"},
+	} {
+		r := Run(context.Background(), Spec{Kind: "http", Target: srv.URL, Timeout: 3 * time.Second, Config: cfg})
+		detail, _ := json.Marshal(r.Detail)
+		if r.OK || strings.Contains(r.Error, "SECRET-TOKEN-VALUE") || strings.Contains(string(detail), "SECRET-TOKEN-VALUE") {
+			t.Fatalf("%+v %s", r, detail)
+		}
+	}
+	// A refused connection's error includes the URL: it must not include credentials either.
+	r := Run(context.Background(), Spec{Kind: "http", Target: "http://127.0.0.1:1/", Timeout: time.Second, Config: map[string]any{"bearer_token": "SECRET-TOKEN-VALUE"}})
+	if strings.Contains(r.Error, "SECRET-TOKEN-VALUE") {
+		t.Fatalf("%s", r.Error)
 	}
 }

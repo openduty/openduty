@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/openduty/openduty/internal/ackurl"
+	"github.com/openduty/openduty/internal/checks"
 	"github.com/openduty/openduty/internal/github"
 	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/tenancy"
@@ -33,6 +34,8 @@ type Server struct {
 	Push *relay.Client
 	// TwilioAuthToken verifies inbound SMS/voice webhooks (Twilio-compatible providers).
 	TwilioAuthToken string
+	// Secrets encrypts check credentials (nil: checks cannot carry credentials).
+	Secrets *checks.Box
 
 	BaseURL        string
 	SessionTTL     time.Duration   // default 7 days

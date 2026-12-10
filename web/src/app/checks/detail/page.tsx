@@ -7,7 +7,9 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import useSWR from "swr";
 import { HistoryChart } from "@/components/history-chart";
-import { Card, CardHeader, EmptyState, ErrorNote, PageHeader, Spinner, Table, Td } from "@/components/ui";
+import { Button, Card, CardHeader, EmptyState, ErrorNote, Modal, PageHeader, Spinner, Table, Td } from "@/components/ui";
+import { CheckForm } from "@/components/check-form";
+import { useAuth } from "@/lib/auth";
 import { fetcher } from "@/lib/api";
 import type { Check, CheckHistory } from "@/lib/api";
 import { dur, fullTime, timeAgo } from "@/lib/format";
@@ -19,7 +21,9 @@ function Detail() {
   const id = useSearchParams().get("id") ?? "";
   const [range, setRange] = useState<CheckHistory["range"]>("24h");
   const { data, error } = useSWR<CheckHistory>(id ? `/checks/${id}/history?range=${range}` : null, fetcher, { refreshInterval: 30000, keepPreviousData: true });
-  const { data: list } = useSWR<{ checks: Check[] }>("/checks", fetcher);
+  const { data: list, mutate: refresh } = useSWR<{ checks: Check[] }>("/checks", fetcher);
+  const { me } = useAuth();
+  const [editing, setEditing] = useState(false);
   const check = list?.checks.find((c) => c.id === id);
 
   if (!id) return <ErrorNote error="No check selected." />;
@@ -34,7 +38,13 @@ function Detail() {
       <PageHeader
         title={check?.name ?? "Check"}
         description={check && <span className="font-mono text-xs">{check.kind.toUpperCase()} {check.target}</span>}
+        actions={me.can.manage && check ? <Button variant="secondary" onClick={() => setEditing(true)}>Edit</Button> : undefined}
       />
+      {check && (
+        <Modal open={editing} onClose={() => setEditing(false)} title="Edit check">
+          <CheckForm services={[]} existing={check} onCancel={() => setEditing(false)} onDone={() => { setEditing(false); refresh(); }} />
+        </Modal>
+      )}
 
       <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
         {ranges.map((r) => {
