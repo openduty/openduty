@@ -1,0 +1,64 @@
+# Postgres is NOT part of this chart. Provision it (and run deploy/bootstrap.sql
+# once to create the owner, app and claim roles), then put the connection URLs in
+# a Secret and name it below. Nothing secret lives in values.
+image:
+  registry: ghcr.io/openduty
+  tag: ""            # default: the chart's appVersion
+  pullPolicy: IfNotPresent
+
+# A pre-existing Secret holding:
+#   database-url, claim-database-url, owner-database-url, signing-secret
+# optional: admin-email, admin-password (first boot only), metrics-token,
+#           twilio-account-sid, twilio-auth-token, llm-api-key
+existingSecret: ""
+
+baseURL: "https://openduty.example.com"
+
+# Run migrations as a Helm hook, so the long-running pods never hold the owner URL.
+migrate:
+  enabled: true
+
+core:            # roles api,web: stateless, scale freely behind the Service
+  replicas: 2
+  resources: {}
+timer:           # role timer: run at least two so one can fail
+  replicas: 2
+  resources: {}
+notify:          # competing delivery workers
+  replicas: 2
+  resources: {}
+
+# Extra environment for the core and notify pods (OPENDUTY_TWILIO_*, OPENDUTY_LLM_*, ...).
+extraEnv: []
+# - name: OPENDUTY_LLM_ENABLED
+#   value: "true"
+
+ingress:
+  enabled: false
+  className: ""
+  host: openduty.example.com
+  tlsSecretName: ""
+  annotations: {}
+
+agent:
+  enabled: false
+  # The agent protocol is gRPC on the core Service port 9090. Remote agents must
+  # reach it over TLS; this chart's in-cluster agent uses the private network.
+  server: ""               # host:port; default is the in-cluster core Service
+  insecure: true           # in-cluster only. Set false and give a TLS endpoint for anything else.
+  enrolmentTokenSecret: "" # Secret with key "token" (single use; the identity then lives in the PVC)
+  persistence: { size: 100Mi }
+  resources: {}
+
+relay:
+  enabled: false
+  persistence: { size: 100Mi }
+  # Secret holding fcm-service-account.json and/or apns.p8, with the APNs ids in env.
+  credentialsSecret: ""
+  env: []
+  resources: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  seccompProfile: { type: RuntimeDefault }

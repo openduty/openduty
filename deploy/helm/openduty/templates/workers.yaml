@@ -1,0 +1,55 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-timer
+  labels: {{ include "openduty.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.timer.replicas }}
+  selector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, openduty/component: timer } }
+  template:
+    metadata:
+      labels:
+        {{- include "openduty.labels" . | nindent 8 }}
+        openduty/component: timer
+    spec:
+      securityContext: {{ toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: openduty
+          image: {{ include "openduty.image" (list . "openduty") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["--role=timer"]
+          env:
+{{ include "openduty.commonEnv" . | indent 12 }}
+          securityContext: {{ include "openduty.containerSecurity" . | nindent 12 }}
+          resources: {{ toYaml .Values.timer.resources | nindent 12 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: {{ .Release.Name }}-timer }
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, openduty/component: timer } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-notify
+  labels: {{ include "openduty.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.notify.replicas }}
+  selector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, openduty/component: notify } }
+  template:
+    metadata:
+      labels:
+        {{- include "openduty.labels" . | nindent 8 }}
+        openduty/component: notify
+    spec:
+      securityContext: {{ toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: openduty-notify
+          image: {{ include "openduty.image" (list . "openduty-notify") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+{{ include "openduty.commonEnv" . | indent 12 }}
+          securityContext: {{ include "openduty.containerSecurity" . | nindent 12 }}
+          resources: {{ toYaml .Values.notify.resources | nindent 12 }}

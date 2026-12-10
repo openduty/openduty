@@ -79,6 +79,14 @@ var rules = []rule{
 		forbid: []string{"internal/notify", "internal/api"},
 	},
 	{
+		// There is no agent auto-update, and no way to push code to an agent: it
+		// can neither spawn processes nor load plugins, so a compromised core
+		// cannot turn the fleet into a remote-execution channel.
+		why:    "the agent must not be able to run other programs or load code (no auto-update, no plugins)",
+		from:   "cmd/openduty-agent",
+		forbid: []string{"os/exec", "plugin", "debug/elf", "internal/relay", "internal/twilio"},
+	},
+	{
 		why:    "notify must not link the DNS/check stack or the incident engine",
 		from:   "cmd/openduty-notify",
 		forbid: []string{"internal/check", "internal/incident", "github.com/miekg/dns"},

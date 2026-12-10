@@ -46,6 +46,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		os.Exit(runMigrate())
+	}
 	if len(os.Args) > 2 && os.Args[1] == "push" && os.Args[2] == "register" {
 		os.Exit(runPushRegister(os.Args[3:]))
 	}

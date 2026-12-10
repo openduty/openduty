@@ -1,0 +1,61 @@
+# Install and releases
+
+Four artifacts, each its own binary and OCI image: `openduty` (API, web UI,
+timers), `openduty-notify` (delivery workers), `openduty-agent` (checks from a
+vantage point) and `openduty-relay` (optional push relay). Only core and notify
+touch Postgres.
+
+## Pick a path
+
+| You have | Use |
+|---|---|
+| One machine | `docker compose up` (see the README); or the systemd units in `deploy/systemd` |
+| Kubernetes | the Helm chart in `deploy/helm/openduty` |
+| A remote site to check from | `openduty-agent` alone: `deploy/systemd/openduty-agent.service`, or the `agent` Helm/compose option |
+
+Postgres is not bundled in the chart. Create the three roles with
+`deploy/bootstrap.sql` once, then run `openduty migrate` (the chart does this as
+a pre-install/upgrade hook; the systemd set does it with `openduty-migrate.service`).
+That keeps the owner credential out of the long-running processes.
+
+```sh
+helm install od deploy/helm/openduty --set existingSecret=od-secrets --set baseURL=https://od.example.com
+```
+
+The Secret holds `database-url`, `claim-database-url`, `owner-database-url`,
+`signing-secret` (and optionally `admin-email`/`admin-password` for the first
+boot, `metrics-token`, `twilio-*`, `llm-api-key`).
+
+## Verifying a release
+
+Release binaries, container images and the Helm chart are signed with
+keyless [cosign](https://docs.sigstore.dev) (the signing identity is the release
+workflow). Each binary ships with a `.sigstore.json` bundle and a `SHA256SUMS` file.
+
+```sh
+cosign verify-blob --bundle openduty_v1.0.0_linux_amd64.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/<owner>/<repo>/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com openduty_v1.0.0_linux_amd64
+cosign verify ghcr.io/<owner>/openduty:v1.0.0 --certificate-identity-regexp ... --certificate-oidc-issuer ...
+```
+
+Images are multi-arch (amd64, arm64), distroless, non-root, and carry a
+provenance attestation and SBOM. CI runs `govulncheck` against each artifact's
+linked binary separately.
+
+## Agents are never updated remotely
+
+There is no auto-update, and no channel through which core can push code to an
+agent: the agent cannot spawn processes or load plugins, and a test
+(`internal/archtest`) fails the build if it ever could. Upgrade an agent by
+replacing its binary or image. Core accepts agents up to two protocol minor
+versions old, and the agents page shows who is behind.
+
+## What has and has not been run
+
+The Helm chart passes `helm lint` and renders. The GitHub Actions workflows pass
+`actionlint`. **They have not been executed**: nothing here has been pushed, so
+the CI job, the release job, cosign signing, the registry pushes and
+`govulncheck` have not run, and the systemd units have not been through
+`systemd-analyze verify`. Expect to fix small things the first time they run, and
+pin the third-party actions by commit SHA if your policy requires it.

@@ -1,0 +1,35 @@
+[Unit]
+Description=OpenDuty database migrations (run before the core starts)
+After=network-online.target
+Wants=network-online.target
+Before=openduty.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=openduty
+Group=openduty
+# Holds OPENDUTY_OWNER_DATABASE_URL. Readable only by root and the openduty user;
+# the long-running services below never see it.
+EnvironmentFile=/etc/openduty/migrate.env
+ExecStart=/usr/local/bin/openduty migrate
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

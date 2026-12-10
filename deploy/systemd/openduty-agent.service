@@ -1,0 +1,39 @@
+[Unit]
+Description=OpenDuty check agent (outbound-only vantage point)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# A separate unprivileged user: the agent holds no database credentials and listens on no port.
+User=openduty-agent
+Group=openduty-agent
+# OPENDUTY_SERVER=core.example.com:9090. On the first start add OPENDUTY_ENROL_TOKEN
+# (single use); afterwards the identity is kept in the state directory and the token can be removed.
+EnvironmentFile=/etc/openduty/agent.env
+StateDirectory=openduty-agent
+Environment=OPENDUTY_STATE_DIR=/var/lib/openduty-agent
+ExecStart=/usr/local/bin/openduty-agent
+Restart=always
+RestartSec=2
+# The agent never updates itself. Upgrade it by replacing the binary and restarting this unit.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

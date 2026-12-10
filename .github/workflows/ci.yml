@@ -1,0 +1,65 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -mod=readonly
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: openduty
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Create the database roles
+        run: |
+          PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d openduty -v ON_ERROR_STOP=1 \
+            -v owner_pw=ownerpw -v app_pw=apppw -v claim_pw=claimpw -f deploy/bootstrap.sql
+      - run: go vet ./...
+      - name: Test (race detector, real Postgres)
+        env:
+          OPENDUTY_TEST_OWNER_URL: postgres://openduty_owner:ownerpw@127.0.0.1:5432/openduty
+          OPENDUTY_TEST_APP_URL: postgres://openduty_app:apppw@127.0.0.1:5432/openduty
+          OPENDUTY_TEST_CLAIM_URL: postgres://openduty_claim:claimpw@127.0.0.1:5432/openduty
+        run: go test -race -count=1 -p 1 ./...
+
+  vulncheck:
+    # One scan per release artifact, against the linked binary, so a
+    # vulnerability in code an artifact does not contain cannot fail another.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        artifact: [openduty, openduty-notify, openduty-agent, openduty-relay]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -trimpath -o "bin/${{ matrix.artifact }}" "./cmd/${{ matrix.artifact }}"
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - run: govulncheck -mode=binary "bin/${{ matrix.artifact }}"
+
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: helm lint deploy/helm/openduty --set existingSecret=ci
+      - run: helm template ci deploy/helm/openduty --set existingSecret=ci --set agent.enabled=true --set agent.enrolmentTokenSecret=ci --set relay.enabled=true > /dev/null

@@ -1,0 +1,37 @@
+[Unit]
+Description=OpenDuty core (API, web UI, timers)
+After=network-online.target openduty-migrate.service
+Wants=network-online.target openduty-migrate.service
+
+[Service]
+Type=simple
+User=openduty
+Group=openduty
+# OPENDUTY_DATABASE_URL, OPENDUTY_CLAIM_DATABASE_URL, OPENDUTY_SIGNING_SECRET,
+# OPENDUTY_BASE_URL, ... (see README). Use --role=api,web or --role=timer to split roles
+# across units for a multi-replica install.
+EnvironmentFile=/etc/openduty/openduty.env
+ExecStart=/usr/local/bin/openduty
+Restart=always
+RestartSec=2
+TimeoutStopSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

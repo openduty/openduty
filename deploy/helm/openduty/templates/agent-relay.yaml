@@ -1,0 +1,93 @@
+{{- if .Values.agent.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-agent
+  labels: {{ include "openduty.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ .Release.Name }}-agent
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, openduty/component: agent } }
+  template:
+    metadata:
+      labels:
+        {{- include "openduty.labels" . | nindent 8 }}
+        openduty/component: agent
+    spec:
+      securityContext: {{ toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: openduty-agent
+          image: {{ include "openduty.image" (list . "openduty-agent") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - { name: OPENDUTY_SERVER, value: {{ default (printf "%s-core:9090" .Release.Name) .Values.agent.server | quote }} }
+            - { name: OPENDUTY_STATE_DIR, value: /data }
+            - { name: OPENDUTY_INSECURE, value: {{ .Values.agent.insecure | quote }} }
+{{ include "openduty.secretEnv" (list "OPENDUTY_ENROL_TOKEN" "token" (required "agent.enrolmentTokenSecret is required" .Values.agent.enrolmentTokenSecret) true) | indent 12 }}
+          volumeMounts: [{ name: data, mountPath: /data }]
+          securityContext: {{ include "openduty.containerSecurity" . | nindent 12 }}
+          resources: {{ toYaml .Values.agent.resources | nindent 12 }}
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: {{ .Values.agent.persistence.size }} } }
+{{- end }}
+{{- if .Values.relay.enabled }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-relay
+  labels: {{ include "openduty.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ .Release.Name }}-relay
+  replicas: 1   # the relay keeps its state in a file: one replica
+  selector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, openduty/component: relay } }
+  template:
+    metadata:
+      labels:
+        {{- include "openduty.labels" . | nindent 8 }}
+        openduty/component: relay
+    spec:
+      securityContext: {{ toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: openduty-relay
+          image: {{ include "openduty.image" (list . "openduty-relay") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - { name: OPENDUTY_RELAY_STATE, value: /data/relay.json }
+            {{- if .Values.relay.credentialsSecret }}
+            - { name: OPENDUTY_RELAY_FCM_SERVICE_ACCOUNT_FILE, value: /creds/fcm-service-account.json }
+            - { name: OPENDUTY_RELAY_APNS_KEY_FILE, value: /creds/apns.p8 }
+            {{- end }}
+            {{- with .Values.relay.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports: [{ name: http, containerPort: 8090 }]
+          readinessProbe: { httpGet: { path: /healthz, port: http } }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            {{- if .Values.relay.credentialsSecret }}
+            - { name: creds, mountPath: /creds, readOnly: true }
+            {{- end }}
+          securityContext: {{ include "openduty.containerSecurity" . | nindent 12 }}
+          resources: {{ toYaml .Values.relay.resources | nindent 12 }}
+      {{- if .Values.relay.credentialsSecret }}
+      volumes:
+        - name: creds
+          secret: { secretName: {{ .Values.relay.credentialsSecret }}, optional: true }
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: {{ .Values.relay.persistence.size }} } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: {{ .Release.Name }}-relay }
+spec:
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, openduty/component: relay }
+  ports: [{ name: http, port: 8090, targetPort: http }]
+{{- end }}

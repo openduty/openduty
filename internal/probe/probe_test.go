@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -209,8 +210,9 @@ func dnsServer(t *testing.T, answers func(name string) []net.IP) string {
 }
 
 func TestDNSNormalizedAnswerSetAndDriftAgainstBaseline(t *testing.T) {
+	var mu sync.Mutex
 	cur := []net.IP{net.ParseIP("10.0.0.2"), net.ParseIP("10.0.0.1")}
-	srv := dnsServer(t, func(string) []net.IP { return cur })
+	srv := dnsServer(t, func(string) []net.IP { mu.Lock(); defer mu.Unlock(); return append([]net.IP(nil), cur...) })
 	cfg := map[string]any{"resolvers": []any{srv}}
 	r := run("dns", "svc.test", 3*time.Second, cfg)
 	if !r.OK || r.Detail["answers"] != "10.0.0.1,10.0.0.2" {
@@ -220,7 +222,9 @@ func TestDNSNormalizedAnswerSetAndDriftAgainstBaseline(t *testing.T) {
 	if r := run("dns", "svc.test", 3*time.Second, base); !r.OK {
 		t.Fatalf("baseline match should pass (order must not matter): %+v", r)
 	}
+	mu.Lock()
 	cur = []net.IP{net.ParseIP("10.0.0.1"), net.ParseIP("10.9.9.9")} // hijack / drift
+	mu.Unlock()
 	r = run("dns", "svc.test", 3*time.Second, base)
 	if r.OK || !strings.Contains(r.Error, "answer set changed") || r.Detail["answers"] != "10.0.0.1,10.9.9.9" {
 		t.Fatalf("drift not detected: %+v", r)

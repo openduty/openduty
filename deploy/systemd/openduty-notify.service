@@ -1,0 +1,34 @@
+[Unit]
+Description=OpenDuty notification delivery worker
+After=network-online.target openduty.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=openduty
+Group=openduty
+EnvironmentFile=/etc/openduty/openduty.env
+ExecStart=/usr/local/bin/openduty-notify
+Restart=always
+RestartSec=2
+TimeoutStopSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

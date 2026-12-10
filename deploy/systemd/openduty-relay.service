@@ -1,0 +1,37 @@
+[Unit]
+Description=OpenDuty push relay (APNs/FCM)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=openduty-relay
+Group=openduty-relay
+# OPENDUTY_RELAY_FCM_SERVICE_ACCOUNT_FILE, OPENDUTY_RELAY_APNS_KEY_FILE/_KEY_ID/_TEAM_ID/_TOPIC.
+# Put TLS in front (a reverse proxy); the relay speaks plain HTTP.
+EnvironmentFile=-/etc/openduty/relay.env
+StateDirectory=openduty-relay
+Environment=OPENDUTY_RELAY_STATE=/var/lib/openduty-relay/relay.json
+ExecStart=/usr/local/bin/openduty-relay
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
