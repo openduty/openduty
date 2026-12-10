@@ -272,6 +272,12 @@ func (s *Server) listServices(ctx context.Context, tx tenancy.TenantTx, _ string
 	return map[string]any{"services": out}, http.StatusOK, rows.Err()
 }
 
+// MintServiceToken creates an ingest token for a service and returns it once;
+// only its hash is stored.
+func MintServiceToken(ctx context.Context, tx tenancy.TenantTx, serviceID string) (string, error) {
+	return mintServiceToken(ctx, tx, serviceID)
+}
+
 func mintServiceToken(ctx context.Context, tx tenancy.TenantTx, serviceID string) (string, error) {
 	tok := newToken("odk_")
 	_, err := tx.Exec(ctx, `INSERT INTO service_token (org_id, service_id, token_hash) VALUES ($1::uuid, $2::uuid, $3)`,
