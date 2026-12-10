@@ -306,7 +306,7 @@ func (p Pushover) Send(ctx context.Context, d Delivery) (string, error) {
 	}
 	m := d.Message
 	form := url.Values{"token": {p.Token}, "user": {d.Address}, "title": {m.Title}, "message": {m.Body},
-		"url": {m.ViewURL}, "url_title": {"Open incident"}}
+		"url": {m.ViewURL}, "url_title": {linkTitle(m)}}
 	if m.Urgency == "high" {
 		// Emergency priority: repeats until acknowledged in the app, i.e. wakes people up.
 		form.Set("priority", "2")
@@ -385,4 +385,12 @@ func (p Push) Send(ctx context.Context, d Delivery) (string, error) {
 		return "", Permanent{fmt.Errorf("push device is no longer registered")}
 	}
 	return "", err
+}
+
+// linkTitle labels the link in a message: an incident, or the on-call page for a reminder.
+func linkTitle(m Message) string {
+	if m.IncidentID == "" {
+		return "Open OpenDuty"
+	}
+	return "Open incident"
 }

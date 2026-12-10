@@ -3,7 +3,7 @@
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
-import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, PageHeader, Select, Spinner, useToast } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, CopyField, EmptyState, ErrorNote, Field, Input, PageHeader, Select, Spinner, useToast } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
 import type { ContactMethod, NotificationRule } from "@/lib/api";
 import { dur } from "@/lib/format";
@@ -84,7 +84,93 @@ export default function Settings() {
             <Button type="submit" size="sm" disabled={methods.length === 0}>Add rule</Button>
           </form>
         </Card>
+        <ReminderCard methods={methods} />
+        <CalendarCard />
       </div>
     </>
+  );
+}
+
+// Kinds a reminder can go by: plain text that reads well without an incident behind it.
+const reminderKinds = ["email", "sms", "ntfy", "pushover", "telegram", "slack_dm"];
+const leadOptions = [[15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"], [120, "2 hours"], [240, "4 hours"], [720, "12 hours"], [1440, "1 day"]] as const;
+
+function ReminderCard({ methods }: { methods: ContactMethod[] }) {
+  const toast = useToast();
+  const { data, mutate } = useSWR<{ enabled: boolean; minutes_before?: number; contact_method_id?: string; kind?: string }>("/me/shift-reminder", fetcher);
+  const usable = methods.filter((m) => reminderKinds.includes(m.kind));
+  const [mins, setMins] = useState<number | null>(null);
+  const [method, setMethod] = useState("");
+  const [err, setErr] = useState<unknown>(null);
+  const curMins = mins ?? data?.minutes_before ?? 60;
+  const curMethod = method || data?.contact_method_id || usable[0]?.id || "";
+  const lead = leadOptions.some(([m]) => m === curMins) ? leadOptions : [...leadOptions, [curMins, `${curMins} minutes`] as const];
+  return (
+    <Card>
+      <CardHeader title="Shift reminders" subtitle="A message shortly before your on-call shift begins." />
+      <form className="space-y-3 p-4" onSubmit={async (e) => {
+        e.preventDefault(); setErr(null);
+        try { await api("PUT", "/me/shift-reminder", { minutes_before: curMins, contact_method_id: curMethod }); setMins(null); setMethod(""); mutate(); toast("Reminder saved"); } catch (x) { setErr(x); }
+      }}>
+        {err !== null && <ErrorNote error={err} />}
+        {!data ? <Spinner /> : usable.length === 0 ? (
+          <p className="text-sm text-slate-600 dark:text-slate-400">Add an email, SMS, ntfy, Pushover, Telegram or Slack contact method first. Phone calls and app pushes are kept for pages.</p>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Remind me">{(id) => <Select id={id} value={curMins} onChange={(e) => setMins(Number(e.target.value))}>{lead.map(([m, l]) => <option key={m} value={m}>{l} before</option>)}</Select>}</Field>
+              <Field label="By">{(id) => <Select id={id} value={curMethod} onChange={(e) => setMethod(e.target.value)}>{usable.map((m) => <option key={m.id} value={m.id}>{m.kind} {m.address}</option>)}</Select>}</Field>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button type="submit" size="sm">{data.enabled ? "Update" : "Turn on"}</Button>
+              {data.enabled && <Button type="button" size="sm" variant="ghost" onClick={async () => { try { await api("DELETE", "/me/shift-reminder"); mutate(); toast("Reminders turned off"); } catch (x) { setErr(x); } }}>Turn off</Button>}
+              {data.enabled && <Badge tone="green">On</Badge>}
+            </div>
+          </>
+        )}
+      </form>
+    </Card>
+  );
+}
+
+// A secret address for subscribing to your on-call shifts from a calendar app. Only a hash is kept,
+// so the address is shown once, when it is made.
+function CalendarCard() {
+  const toast = useToast();
+  const { data, mutate } = useSWR<{ enabled: boolean; created_at: string | null }>("/me/ical", fetcher);
+  const [url, setUrl] = useState<string | null>(null);
+  const [err, setErr] = useState<unknown>(null);
+  async function make() {
+    if (data?.enabled && !confirm("This replaces your current calendar address. Calendars subscribed to the old one will stop updating.")) return;
+    setErr(null);
+    try { const r = await api<{ url: string }>("POST", "/me/ical"); setUrl(r.url); mutate(); } catch (x) { setErr(x); }
+  }
+  async function revoke() {
+    if (!confirm("Stop sharing your calendar? Calendars subscribed to it will stop updating.")) return;
+    try { await api("DELETE", "/me/ical"); setUrl(null); mutate(); toast("Calendar address revoked"); } catch (x) { setErr(x); }
+  }
+  return (
+    <Card>
+      <CardHeader title="Calendar" subtitle="See your on-call shifts in Google Calendar, Apple Calendar or Outlook." />
+      <div className="space-y-3 p-4 text-sm">
+        {err !== null && <ErrorNote error={err} />}
+        {url && (
+          <div className="space-y-2">
+            <p className="text-slate-600 dark:text-slate-400">Copy this address now. It is not shown again, and anyone who has it can see your shifts.</p>
+            <CopyField value={url} />
+          </div>
+        )}
+        {!data ? <Spinner /> : (
+          <>
+            {data.enabled && !url && <p className="text-slate-600 dark:text-slate-400">A calendar address is active. It cannot be shown again; make a new one if you lost it.</p>}
+            {!data.enabled && <p className="text-slate-600 dark:text-slate-400">No calendar address yet.</p>}
+            <div className="flex gap-2">
+              <Button size="sm" onClick={make}>{data.enabled ? "Make a new address" : "Make calendar address"}</Button>
+              {data.enabled && <Button size="sm" variant="ghost" onClick={revoke}>Revoke</Button>}
+            </div>
+          </>
+        )}
+      </div>
+    </Card>
   );
 }

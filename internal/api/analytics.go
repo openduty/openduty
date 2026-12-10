@@ -234,7 +234,7 @@ func (s *Server) peopleLoad(ctx context.Context, tx tenancy.TenantTx, from, to, 
 	  SELECT DISTINCT ON (n.user_id, n.incident_id) n.user_id::text,
 	         extract(hour FROM coalesce(n.delivered_at, n.created_at) AT TIME ZONE coalesce(z.name, 'UTC'))::int
 	    FROM notification n JOIN app_user u ON u.id = n.user_id LEFT JOIN tz z ON z.name = u.timezone
-	   WHERE n.state = 'sent' AND coalesce(n.delivered_at, n.created_at) >= $1 AND coalesce(n.delivered_at, n.created_at) < $2
+	   WHERE n.purpose = 'incident' AND n.state = 'sent' AND coalesce(n.delivered_at, n.created_at) >= $1 AND coalesce(n.delivered_at, n.created_at) < $2
 	   ORDER BY n.user_id, n.incident_id, coalesce(n.delivered_at, n.created_at)`, from, to)
 	if err != nil {
 		return nil, err

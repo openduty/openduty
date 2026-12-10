@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -196,4 +197,18 @@ func Segments(ctx context.Context, tx tenancy.TenantTx, scheduleID string, from,
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+// ReminderKind is the system timer that queues shift reminders.
+const ReminderKind = "shift_reminders"
+
+// ReminderHandler queues due shift reminders every minute.
+func ReminderHandler(st *tenancy.Store) timerq.Handler {
+	return func(ctx context.Context, h timerq.Handle) (timerq.Outcome, error) {
+		// A failed run must not end the job: log it and try again next minute (the work is idempotent).
+		if _, err := st.EnqueueShiftReminders(ctx); err != nil {
+			slog.Error("queue shift reminders", "err", err)
+		}
+		return timerq.RescheduleAfter(time.Minute), nil
+	}
 }

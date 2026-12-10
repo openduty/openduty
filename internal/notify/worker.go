@@ -56,8 +56,8 @@ func Claim(ctx context.Context, pool *pgxpool.Pool, workerID string, limit int, 
 		      AND (claimed_until IS NULL OR claimed_until < now()) AND attempts < max_attempts
 		    ORDER BY send_after LIMIT $3
 		    FOR UPDATE SKIP LOCKED)
-		RETURNING id::text, org_id::text, incident_id::text, user_id::text, contact_method_id::text,
-		          kind, urgency, step_index, attempts, lease_token::text`, workerID, lease.Seconds(), limit)
+		RETURNING id::text, org_id::text, coalesce(incident_id::text, ''), user_id::text, contact_method_id::text,
+		          kind, urgency, step_index, attempts, lease_token::text, purpose, coalesce(message, '')`, workerID, lease.Seconds(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +65,7 @@ func Claim(ctx context.Context, pool *pgxpool.Pool, workerID string, limit int, 
 	var out []Notification
 	for rows.Next() {
 		var n Notification
-		if err := rows.Scan(&n.ID, &n.OrgID, &n.IncidentID, &n.UserID, &n.ContactMethodID, &n.Kind, &n.Urgency, &n.StepIndex, &n.Attempts, &n.LeaseToken); err != nil {
+		if err := rows.Scan(&n.ID, &n.OrgID, &n.IncidentID, &n.UserID, &n.ContactMethodID, &n.Kind, &n.Urgency, &n.StepIndex, &n.Attempts, &n.LeaseToken, &n.Purpose, &n.Message); err != nil {
 			return nil, err
 		}
 		out = append(out, n)
@@ -131,6 +131,9 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 		if state != "pending" { // cancelled by an ack/resolve after we claimed it
 			p.skip = true
 			return nil
+		}
+		if n.Purpose == PurposeShiftReminder {
+			return w.prepareReminder(ctx, tx, n, &p)
 		}
 		if err := tx.QueryRow(ctx, `SELECT title, state FROM incident WHERE id = $1::uuid`, n.IncidentID).Scan(&title, &incState); err != nil {
 			return err
@@ -200,6 +203,9 @@ func (w *Worker) finish(ctx context.Context, n Notification, ref string, sendErr
 			if tag.RowsAffected() == 0 {
 				return nil // cancelled while sending; the page already went out, nothing to record
 			}
+			if n.IncidentID == "" {
+				return nil
+			}
 			return event(ctx, tx, n, "notification_sent", map[string]any{"kind": n.Kind, "step": n.StepIndex, "user": n.UserID})
 		}
 		var perm Permanent
@@ -218,6 +224,9 @@ func (w *Worker) finish(ctx context.Context, n Notification, ref string, sendErr
 			                            WHERE id = $1::uuid AND lease_token = $2::uuid AND state = 'pending'`, n.ID, n.LeaseToken, msg); err != nil {
 				return err
 			}
+			if n.IncidentID == "" {
+				return nil
+			}
 			return event(ctx, tx, n, "notification_failed", map[string]any{"kind": n.Kind, "step": n.StepIndex, "user": n.UserID, "error": msg, "attempts": n.Attempts})
 		}
 		// Retry with exponential backoff (5s, 10s, 20s, ... capped at 5 minutes).
@@ -232,6 +241,30 @@ func (w *Worker) finish(ctx context.Context, n Notification, ref string, sendErr
 	if sendErr != nil {
 		w.Log.Warn("notification send failed", "id", n.ID, "kind", n.Kind, "attempt", n.Attempts, "err", sendErr)
 	}
+}
+
+// PurposeShiftReminder marks a notification that tells someone their on-call shift is about to start.
+const PurposeShiftReminder = "shift_reminder"
+
+// reminderKinds are the channels a reminder may use: plain text that makes sense without an incident,
+// an acknowledge link or a ringing phone. Pages that want a keypress or a push token are left out.
+var reminderKinds = map[string]bool{"email": true, "sms": true, "ntfy": true, "pushover": true, "telegram": true, "slack_dm": true}
+
+func (w *Worker) prepareReminder(ctx context.Context, tx tenancy.TenantTx, n Notification, p *prepared) error {
+	if !reminderKinds[n.Kind] {
+		p.failed = "shift reminders cannot be sent over " + n.Kind
+		return nil
+	}
+	_, addr, ok, err := tx.ResolveAddress(ctx, n.UserID, n.ContactMethodID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		p.failed = "contact method is no longer reachable for this organisation"
+		return nil
+	}
+	p.d = Delivery{Notification: n, Address: addr, Message: w.Cfg.ReminderMessage(n)}
+	return nil
 }
 
 func event(ctx context.Context, tx tenancy.TenantTx, n Notification, kind string, detail any) error {

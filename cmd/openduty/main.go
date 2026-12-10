@@ -35,6 +35,7 @@ import (
 	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/investigate"
 	"github.com/openduty/openduty/internal/notify"
+	"github.com/openduty/openduty/internal/schedule"
 	"github.com/openduty/openduty/internal/selfmon"
 	"github.com/openduty/openduty/internal/status"
 	"github.com/openduty/openduty/internal/tenancy"
@@ -167,6 +168,12 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			return err
 		}); err != nil {
 			return fmt.Errorf("arm check maintenance: %w", err)
+		}
+		if err := store.InTenant(ctx, SystemOrgID, "", func(tx tenancy.TenantTx) error {
+			_, err := timerq.Schedule(ctx, tx, timerq.Spec{Kind: schedule.ReminderKind, DedupeKey: schedule.ReminderKind, Delay: time.Minute})
+			return err
+		}); err != nil {
+			return fmt.Errorf("arm shift reminders: %w", err)
 		}
 		go func() { errc <- w.Run(ctx) }()
 	}
@@ -312,6 +319,7 @@ func env(k, def string) string {
 func handlers(engine *incident.Engine, store *tenancy.Store) map[string]timerq.Handler {
 	h := engine.Handlers()
 	h[checks.TimerMaintenance] = checks.MaintenanceHandler(store)
+	h[schedule.ReminderKind] = schedule.ReminderHandler(store)
 	h[heartbeat.TimerKind] = heartbeat.Handler(engine)
 	h[heartbeat.OverrunTimerKind] = heartbeat.OverrunHandler(engine)
 	h[investigate.TimerEvidenceExpiry] = investigate.ExpireHandler

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,8 +20,10 @@ import (
 // Notification is a claimed queue row.
 type Notification struct {
 	ID, OrgID, IncidentID, UserID, ContactMethodID, Kind, Urgency string
-	StepIndex, Attempts                                           int
-	LeaseToken                                                    string
+	// Purpose is "incident" (a page) or "shift_reminder"; a reminder has no incident and carries its own Message.
+	Purpose, Message    string
+	StepIndex, Attempts int
+	LeaseToken          string
 }
 
 // Message is what a human sees. It carries no more than the incident needs.
@@ -76,6 +79,13 @@ func (c Config) linkTTL() time.Duration {
 }
 
 // BuildMessage assembles the message and its signed action links.
+// ReminderMessage is the text of a shift reminder: low urgency (so nothing rings or repeats), no
+// incident and no acknowledge links, with a link to the on-call page.
+func (c Config) ReminderMessage(n Notification) Message {
+	return Message{Title: "On-call shift starting soon", Body: n.Message, Urgency: "low",
+		ViewURL: strings.TrimRight(c.BaseURL, "/") + "/app/oncall/"}
+}
+
 func (c Config) BuildMessage(n Notification, title string, now time.Time) Message {
 	tok := func(a ackurl.Action) string {
 		return c.Signer.Sign(ackurl.Claims{OrgID: n.OrgID, IncidentID: n.IncidentID, UserID: n.UserID, Action: a, Expires: now.Add(c.linkTTL())})

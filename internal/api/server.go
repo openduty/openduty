@@ -106,6 +106,8 @@ func (s *Server) Handler() http.Handler {
 	s.alertRuleRoutes(mux)
 	s.analyticsRoutes(mux)
 	s.onCallRoutes(mux)
+	s.icalRoutes(mux)
+	s.reminderRoutes(mux)
 	if s.Extra != nil {
 		s.Extra(mux)
 	}
