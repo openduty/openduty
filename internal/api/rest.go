@@ -498,6 +498,14 @@ func (s *Server) addOverride(ctx context.Context, tx tenancy.TenantTx, _ string,
 	if err := decodeBody(r, &in); err != nil || in.UserID == "" || !in.End.After(in.Start) {
 		return nil, 0, bad("user_id, starts_at and ends_at (after starts_at) are required")
 	}
+	if !in.End.After(time.Now()) {
+		return nil, 0, bad("ends_at is in the past")
+	}
+	if ok, err := isMember(ctx, tx, in.UserID); err != nil {
+		return nil, 0, bad("user_id is not valid")
+	} else if !ok {
+		return nil, 0, bad("user_id is not a member of this organization")
+	}
 	if err := schedule.AddOverride(ctx, tx, r.PathValue("id"), in.UserID, in.Start, in.End, time.Now()); err != nil {
 		return nil, 0, bad("could not add override")
 	}

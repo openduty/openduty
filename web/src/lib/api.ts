@@ -167,6 +167,14 @@ export interface Schedule {
   timezone: string;
 }
 
+export type Shift = { user_id: string; user_name: string; starts_at: string; ends_at: string; source: "layer" | "override" };
+export type Override = { id: string; user_id: string; user_name: string; starts_at: string; ends_at: string };
+export type Swap = {
+  id: string; schedule_id: string; schedule: string; from_user_id: string; from_name: string; to_user_id: string; to_name: string;
+  starts_at: string; ends_at: string; note: string; state: "pending" | "accepted" | "declined" | "cancelled"; expired: boolean;
+  direction: "incoming" | "outgoing"; created_at: string; decided_at: string | null;
+};
+
 export interface Member {
   id: string;
   name: string;

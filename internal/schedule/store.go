@@ -177,3 +177,23 @@ func HorizonAlarms(ctx context.Context, tx tenancy.TenantTx) ([]string, error) {
 	}
 	return out, rows.Err()
 }
+
+// Segments returns the materialized shifts of one schedule that overlap [from, to), in time order.
+func Segments(ctx context.Context, tx tenancy.TenantTx, scheduleID string, from, to time.Time) ([]Segment, error) {
+	rows, err := tx.Query(ctx, `SELECT user_id::text, starts_at_utc, ends_at_utc, source FROM shift
+	                             WHERE schedule_id = $1::uuid AND ends_at_utc > $2 AND starts_at_utc < $3
+	                             ORDER BY starts_at_utc, ends_at_utc LIMIT 20000`, scheduleID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Segment
+	for rows.Next() {
+		var s Segment
+		if err := rows.Scan(&s.UserID, &s.Start, &s.End, &s.Source); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
