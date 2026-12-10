@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,8 @@ import (
 const MaxBody = 1 << 20
 
 // runHTTP: config keys method, headers, body, expect_status (list), keyword,
-// keyword_absent, json_path, json_equals, follow_redirects (default true),
+// keyword_absent, body_regex, json_path, json_equals, json_min, json_max,
+// expect_headers, max_response_ms, follow_redirects (default true),
 // insecure_skip_verify.
 func runHTTP(ctx context.Context, s Spec) Result {
 	method := strings.ToUpper(cfgString(s.Config, "method", "GET"))
@@ -113,6 +115,12 @@ func runHTTP(ctx context.Context, s Spec) Result {
 		r.Error = fmt.Sprintf("unexpected status %d", resp.StatusCode)
 		return r
 	}
+	for name, want := range stringMap(s.Config["expect_headers"]) {
+		if got := resp.Header.Get(name); !strings.Contains(strings.ToLower(got), strings.ToLower(want)) {
+			r.Error = fmt.Sprintf("header %s is %q, expected it to contain %q", http.CanonicalHeaderKey(name), got, want)
+			return r
+		}
+	}
 	if kw := cfgString(s.Config, "keyword", ""); kw != "" && !strings.Contains(string(data), kw) {
 		r.Error = "keyword not found in response"
 		return r
@@ -120,6 +128,18 @@ func runHTTP(ctx context.Context, s Spec) Result {
 	if kw := cfgString(s.Config, "keyword_absent", ""); kw != "" && strings.Contains(string(data), kw) {
 		r.Error = "forbidden keyword present in response"
 		return r
+	}
+	if pat := cfgString(s.Config, "body_regex", ""); pat != "" {
+		// Go's regexp is RE2: linear time, so a bad pattern cannot hang the agent.
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			r.Error = "body_regex is not a valid pattern"
+			return r
+		}
+		if !re.Match(data) {
+			r.Error = "body does not match body_regex"
+			return r
+		}
 	}
 	if p := cfgString(s.Config, "json_path", ""); p != "" {
 		var doc any
@@ -136,9 +156,49 @@ func runHTTP(ctx context.Context, s Spec) Result {
 			r.Error = fmt.Sprintf("json_path %s is %v, expected %v", p, v, want)
 			return r
 		}
+		for _, bound := range []struct {
+			key string
+			bad func(v, limit float64) bool
+			msg string
+		}{
+			{"json_min", func(v, l float64) bool { return v < l }, "below the minimum"},
+			{"json_max", func(v, l float64) bool { return v > l }, "above the maximum"},
+		} {
+			limit, has := s.Config[bound.key].(float64)
+			if !has {
+				continue
+			}
+			n, isNum := v.(float64)
+			if !isNum {
+				r.Error = fmt.Sprintf("json_path %s is %v, which is not a number", p, v)
+				return r
+			}
+			if bound.bad(n, limit) {
+				r.Error = fmt.Sprintf("json_path %s is %v, %s %v", p, v, bound.msg, limit)
+				return r
+			}
+		}
+	}
+	if max, has := s.Config["max_response_ms"].(float64); has && total > time.Duration(max*float64(time.Millisecond)) {
+		r.Error = fmt.Sprintf("response took %dms, slower than the %dms limit", r.LatencyMS, int(max))
+		return r
 	}
 	r.OK = true
 	return r
+}
+
+func stringMap(v any) map[string]string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := map[string]string{}
+	for k, x := range m {
+		if sv, ok := x.(string); ok {
+			out[k] = sv
+		}
+	}
+	return out
 }
 
 func cfgBool(c map[string]any, k string) bool { v, _ := c[k].(bool); return v }

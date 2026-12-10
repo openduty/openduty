@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Button, ErrorNote, Field, Input, Select } from "@/components/ui";
+import { Button, ErrorNote, Field, Input, Select, Textarea } from "@/components/ui";
 import { api } from "@/lib/api";
 import type { Check, Service } from "@/lib/api";
 
@@ -28,6 +28,10 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
     keyword: String(cfg.keyword ?? ""), keywordAbsent: String(cfg.keyword_absent ?? ""),
     jsonPath: String(cfg.json_path ?? ""), jsonEquals: cfg.json_equals === undefined ? "" : String(cfg.json_equals),
     follow: cfg.follow_redirects !== false,
+    bodyRegex: String(cfg.body_regex ?? ""),
+    jsonMin: cfg.json_min === undefined ? "" : String(cfg.json_min), jsonMax: cfg.json_max === undefined ? "" : String(cfg.json_max),
+    maxMs: cfg.max_response_ms === undefined ? "" : String(cfg.max_response_ms),
+    expectHeaders: Object.entries((cfg.expect_headers ?? {}) as Record<string, string>).map(([k, v]) => `${k}: ${v}`).join("\n"),
   });
   const [rows, setRows] = useState<Row[]>(
     Object.entries((cfg.headers ?? {}) as Record<string, string>).map(([name, value]) => ({ name, value })),
@@ -55,6 +59,25 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
         config.json_path = f.jsonPath;
         if (f.jsonEquals !== "") config.json_equals = f.jsonEquals;
       } else if (f.jsonEquals !== "") throw new Error("A JSON value to compare needs a JSON path");
+      if (f.bodyRegex) config.body_regex = f.bodyRegex;
+      for (const [key, label, value] of [["json_min", "JSON minimum", f.jsonMin], ["json_max", "JSON maximum", f.jsonMax]] as const) {
+        if (value === "") continue;
+        if (!f.jsonPath) throw new Error(`${label} needs a JSON path`);
+        if (!Number.isFinite(Number(value))) throw new Error(`${label} must be a number`);
+        config[key] = Number(value);
+      }
+      if (f.maxMs !== "") {
+        const ms = Number(f.maxMs);
+        if (!Number.isInteger(ms) || ms < 1 || ms > 60000) throw new Error("Slowest acceptable response must be a whole number of milliseconds, 1 to 60000");
+        config.max_response_ms = ms;
+      }
+      const eh: Record<string, string> = {};
+      for (const line of f.expectHeaders.split("\n").map((l) => l.trim()).filter(Boolean)) {
+        const i = line.indexOf(":");
+        if (i < 1 || !line.slice(i + 1).trim()) throw new Error(`Expected header "${line}" should look like Name: text`);
+        eh[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+      }
+      if (Object.keys(eh).length) config.expect_headers = eh;
       if (!f.follow) config.follow_redirects = false;
     }
     // Plain headers vs credentials: route by name.
@@ -139,6 +162,15 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
               <Field label="JSON path" hint="e.g. $.status">{(id) => <Input id={id} placeholder="$.status" value={f.jsonPath} onChange={(e) => setF({ ...f, jsonPath: e.target.value })} />}</Field>
               <Field label="…equals">{(id) => <Input id={id} placeholder="ok" value={f.jsonEquals} onChange={(e) => setF({ ...f, jsonEquals: e.target.value })} />}</Field>
             </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="…at least" hint="Needs a JSON path.">{(id) => <Input id={id} inputMode="decimal" value={f.jsonMin} onChange={(e) => setF({ ...f, jsonMin: e.target.value })} />}</Field>
+              <Field label="…at most">{(id) => <Input id={id} inputMode="decimal" value={f.jsonMax} onChange={(e) => setF({ ...f, jsonMax: e.target.value })} />}</Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Body matches pattern" hint="Regular expression (RE2).">{(id) => <Input id={id} className="font-mono" placeholder="build-\\d+" value={f.bodyRegex} onChange={(e) => setF({ ...f, bodyRegex: e.target.value })} />}</Field>
+              <Field label="Slowest acceptable response (ms)" hint="Slower than this counts as down.">{(id) => <Input id={id} inputMode="numeric" placeholder="2000" value={f.maxMs} onChange={(e) => setF({ ...f, maxMs: e.target.value })} />}</Field>
+            </div>
+            <Field label="Response headers must contain" hint="One per line, as Name: text.">{(id) => <Textarea id={id} rows={2} className="font-mono" placeholder="Content-Type: json" value={f.expectHeaders} onChange={(e) => setF({ ...f, expectHeaders: e.target.value })} />}</Field>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.follow} onChange={(e) => setF({ ...f, follow: e.target.checked })} /> Follow redirects</label>
           </fieldset>
 

@@ -11,7 +11,7 @@ import (
 // unknown key is rejected rather than silently ignored, so a typo like
 // "keywrod" cannot leave a check passing without the assertion you meant.
 var allowedConfig = map[string][]string{
-	"http": {"method", "headers", "body", "expect_status", "keyword", "keyword_absent", "json_path", "json_equals", "follow_redirects", "insecure_skip_verify"},
+	"http": {"method", "headers", "body", "expect_status", "keyword", "keyword_absent", "body_regex", "json_path", "json_equals", "json_min", "json_max", "expect_headers", "max_response_ms", "follow_redirects", "insecure_skip_verify"},
 	"tcp":  {},
 	"tls":  {"server_name", "ca_pem", "insecure_skip_verify"},
 	"dns":  {"record", "resolvers", "baseline"},
@@ -52,7 +52,7 @@ func ValidateConfig(kind string, cfg map[string]any) error {
 		}
 		return nil
 	}
-	for _, f := range []error{str("keyword", 512), str("keyword_absent", 512), str("json_path", 256), str("body", 8192),
+	for _, f := range []error{str("keyword", 512), str("keyword_absent", 512), str("body_regex", 512), str("json_path", 256), str("body", 8192),
 		str("server_name", 253), str("ca_pem", 32768), str("record", 16), str("baseline", 4096),
 		boolean("follow_redirects"), boolean("insecure_skip_verify")} {
 		if f != nil {
@@ -87,6 +87,38 @@ func ValidateConfig(kind string, cfg map[string]any) error {
 		case string, float64, bool:
 		default:
 			return fmt.Errorf("config.json_equals must be a string, number or true/false")
+		}
+	}
+	if v, ok := cfg["body_regex"].(string); ok && v != "" {
+		if _, err := regexp.Compile(v); err != nil {
+			return fmt.Errorf("config.body_regex is not a valid pattern: %v", err)
+		}
+	}
+	for _, k := range []string{"json_min", "json_max"} {
+		if v, ok := cfg[k]; ok {
+			if _, isNum := v.(float64); !isNum {
+				return fmt.Errorf("config.%s must be a number", k)
+			}
+			if _, has := cfg["json_path"]; !has {
+				return fmt.Errorf("config.%s needs config.json_path", k)
+			}
+		}
+	}
+	if v, ok := cfg["max_response_ms"]; ok {
+		n, isNum := v.(float64)
+		if !isNum || n < 1 || n > 60000 || n != float64(int(n)) {
+			return fmt.Errorf("config.max_response_ms must be a whole number of milliseconds from 1 to 60000")
+		}
+	}
+	if v, ok := cfg["expect_headers"]; ok {
+		h, isMap := v.(map[string]any)
+		if !isMap || len(h) == 0 || len(h) > 10 {
+			return fmt.Errorf("config.expect_headers must be an object of 1-10 header names and the text each must contain")
+		}
+		for name, val := range h {
+			if s, isStr := val.(string); !headerName.MatchString(name) || !isStr || s == "" || len(s) > 512 {
+				return fmt.Errorf("config.expect_headers[%q] is invalid", name)
+			}
 		}
 	}
 	if v, ok := cfg["headers"]; ok {

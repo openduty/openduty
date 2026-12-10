@@ -504,3 +504,36 @@ func TestMaintenanceRollsUpDropsAndIsIdempotent(t *testing.T) {
 		t.Fatal("rollup lost agent_id")
 	}
 }
+
+func TestValidateConfigNewAssertions(t *testing.T) {
+	good := []map[string]any{
+		{"body_regex": `v\d+`},
+		{"json_path": "$.a", "json_min": 1.0, "json_max": 9.0},
+		{"max_response_ms": 1500.0},
+		{"expect_headers": map[string]any{"Content-Type": "json"}},
+	}
+	for _, c := range good {
+		if err := ValidateConfig("http", c); err != nil {
+			t.Errorf("%v: %v", c, err)
+		}
+	}
+	bad := map[string]map[string]any{
+		"invalid regex":     {"body_regex": `(`},
+		"min needs path":    {"json_min": 1.0},
+		"min not a number":  {"json_path": "$.a", "json_min": "x"},
+		"zero ms":           {"max_response_ms": 0.0},
+		"too many ms":       {"max_response_ms": 600000.0},
+		"fractional ms":     {"max_response_ms": 1.5},
+		"empty header map":  {"expect_headers": map[string]any{}},
+		"header wants text": {"expect_headers": map[string]any{"X-A": 3.0}},
+		"header empty text": {"expect_headers": map[string]any{"X-A": ""}},
+	}
+	for name, c := range bad {
+		if err := ValidateConfig("http", c); err == nil {
+			t.Errorf("%s should be rejected", name)
+		}
+	}
+	if err := ValidateConfig("tcp", map[string]any{"max_response_ms": 100.0}); err == nil {
+		t.Error("tcp checks have no response-time assertion; an unknown option must be rejected")
+	}
+}

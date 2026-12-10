@@ -305,3 +305,47 @@ func TestHTTPFailureTextNeverContainsTheCredential(t *testing.T) {
 		t.Fatalf("%s", r.Error)
 	}
 }
+
+func TestHTTPAssertionsRegexNumbersHeadersAndSpeed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Region", "eu-west-1")
+		if r.URL.Path == "/slow" {
+			time.Sleep(250 * time.Millisecond)
+		}
+		w.Write([]byte(`{"queue":{"depth":42},"name":"build-7","ok":"yes"}`))
+	}))
+	defer srv.Close()
+	d := 3 * time.Second
+	cases := []struct {
+		name    string
+		path    string
+		cfg     map[string]any
+		wantOK  bool
+		wantErr string
+	}{
+		{"regex match", "/", map[string]any{"body_regex": `build-\d+`}, true, ""},
+		{"regex miss", "/", map[string]any{"body_regex": `deploy-\d+`}, false, "body_regex"},
+		{"min ok", "/", map[string]any{"json_path": "$.queue.depth", "json_min": 10.0}, true, ""},
+		{"min breached", "/", map[string]any{"json_path": "$.queue.depth", "json_min": 50.0}, false, "below the minimum"},
+		{"max ok", "/", map[string]any{"json_path": "$.queue.depth", "json_max": 100.0}, true, ""},
+		{"max breached", "/", map[string]any{"json_path": "$.queue.depth", "json_max": 40.0}, false, "above the maximum"},
+		{"bound on a string", "/", map[string]any{"json_path": "$.name", "json_max": 1.0}, false, "not a number"},
+		{"boundary is inclusive", "/", map[string]any{"json_path": "$.queue.depth", "json_min": 42.0, "json_max": 42.0}, true, ""},
+		{"header ok, case-insensitive", "/", map[string]any{"expect_headers": map[string]any{"x-region": "EU-WEST"}}, true, ""},
+		{"header wrong", "/", map[string]any{"expect_headers": map[string]any{"X-Region": "us-"}}, false, "X-Region"},
+		{"header missing", "/", map[string]any{"expect_headers": map[string]any{"X-Nope": "a"}}, false, "X-Nope"},
+		{"fast enough", "/", map[string]any{"max_response_ms": 5000.0}, true, ""},
+		{"too slow", "/slow", map[string]any{"max_response_ms": 100.0}, false, "slower than"},
+	}
+	for _, c := range cases {
+		r := run("http", srv.URL+c.path, d, c.cfg)
+		if r.OK != c.wantOK || (c.wantErr != "" && !strings.Contains(r.Error, c.wantErr)) {
+			t.Errorf("%s: ok=%v err=%q", c.name, r.OK, r.Error)
+		}
+	}
+	// A slow response that passes every content assertion is still a failure when the limit is set,
+	// but is healthy without one.
+	if r := run("http", srv.URL+"/slow", d, nil); !r.OK {
+		t.Fatalf("no limit should pass: %+v", r)
+	}
+}
