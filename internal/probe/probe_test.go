@@ -102,7 +102,7 @@ func TestTCP(t *testing.T) {
 	if r := run("tcp", addr, time.Second, nil); r.OK || r.Error == "" {
 		t.Fatalf("closed port reported up: %+v", r)
 	}
-	if r := run("icmp", "x", time.Second, nil); r.OK || !strings.Contains(r.Error, "unknown check kind") {
+	if r := run("ftp", "x", time.Second, nil); r.OK || !strings.Contains(r.Error, "unknown check kind") {
 		t.Fatalf("%+v", r)
 	}
 }

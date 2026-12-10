@@ -134,12 +134,20 @@ func validateTarget(kind, target string) error {
 		if _, _, err := net.SplitHostPort(target); err != nil {
 			return fmt.Errorf("%s target must be host:port", kind)
 		}
-	case "dns":
-		if strings.TrimSpace(target) == "" || strings.ContainsAny(target, " /") {
-			return fmt.Errorf("dns target must be a hostname")
+	case "smtp", "grpc", "postgres", "redis":
+		if h, p, err := net.SplitHostPort(target); err != nil || h == "" || p == "" {
+			return fmt.Errorf("%s target must be host:port", kind)
+		}
+	case "dns", "icmp", "domain":
+		// A bare hostname. ICMP also takes an IP literal, which may contain colons (IPv6).
+		if kind == "icmp" && net.ParseIP(target) != nil {
+			return nil
+		}
+		if strings.TrimSpace(target) == "" || strings.ContainsAny(target, " /:") {
+			return fmt.Errorf("%s target must be a hostname without a port or path", kind)
 		}
 	default:
-		return fmt.Errorf("kind must be http, tcp, tls or dns (ICMP ping is intentionally unsupported; use a tcp check)")
+		return fmt.Errorf("kind must be one of %s", strings.Join(checks.Kinds, ", "))
 	}
 	return nil
 }
@@ -154,6 +162,12 @@ func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 	}
 	if in.IntervalSeconds == 0 {
 		in.IntervalSeconds = 60
+		if in.Kind == "domain" {
+			in.IntervalSeconds = 86400
+		}
+	}
+	if min := checks.MinInterval(in.Kind); in.IntervalSeconds < min {
+		return nil, 0, bad(fmt.Sprintf("%s checks must run at most every %d seconds (the registry would rate limit more often)", in.Kind, min))
 	}
 	if in.TimeoutSeconds == 0 {
 		in.TimeoutSeconds = 10
@@ -258,6 +272,9 @@ func (s *Server) updateCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 		if err := checks.ValidateConfig(kind, in.Config); err != nil {
 			return nil, 0, bad(err.Error())
 		}
+	}
+	if in.IntervalSeconds != nil && *in.IntervalSeconds < checks.MinInterval(kind) {
+		return nil, 0, bad(fmt.Sprintf("%s checks must run at most every %d seconds", kind, checks.MinInterval(kind)))
 	}
 	if err := s.validateSecrets(kind, in.Secrets); err != nil {
 		return nil, 0, err

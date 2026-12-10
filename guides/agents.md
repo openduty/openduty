@@ -1,12 +1,26 @@
 # Check agents
 
-`openduty-agent` runs checks (HTTP, TCP, TLS, DNS) from wherever you put it and
+`openduty-agent` runs checks (HTTP, TCP, TLS, DNS, ping, SMTP, gRPC health, PostgreSQL,
+Redis and domain expiry) from wherever you put it and
 reports to core. Several agents in different places give you independent
 vantage points, so one network's bad day does not page you.
 
-What it does **not** do: listen on a port, hold database credentials, or run
-ICMP ping (it would need raw-socket privilege; use a TCP check against the port
-you care about instead).
+What it does **not** do: listen on a port, hold database credentials, or use raw
+sockets or any Linux capability. Ping uses the kernel's unprivileged ICMP sockets
+only. On Linux, the agent's group must be inside `net.ipv4.ping_group_range`
+(`sysctl net.ipv4.ping_group_range`); if it is not, a ping check fails with a message
+saying so, and a TCP check against a port you care about is the alternative.
+
+### The other check kinds
+
+| Kind | Target | What it proves |
+|---|---|---|
+| `icmp` | `host` or IP, no port | Echo replies. Options: `count` (1-10, default 3), `max_loss_percent` (default 50), `max_rtt_ms`. |
+| `smtp` | `host:port` | The server greets and answers `EHLO`. Options: `starttls` (require an upgrade), `tls` (implicit TLS). It never sends mail. |
+| `grpc` | `host:port` | `grpc.health.v1` reports `SERVING`. Options: `service`, `tls`. |
+| `postgres` | `host:port` | The process speaks the PostgreSQL protocol. No login or credentials. Option: `require_tls`. |
+| `redis` | `host:port` | Answers `PING`. A password-protected server still counts as up. Option: `tls`. |
+| `domain` | bare domain | Registration expiry, read from RDAP. Option: `warn_days` (default 30). Runs at most hourly. |
 
 ## 1. Mint an enrolment token
 

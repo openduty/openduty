@@ -57,6 +57,18 @@ func Run(ctx context.Context, s Spec) Result {
 		r = runTLS(ctx, s)
 	case "dns":
 		r = runDNS(ctx, s)
+	case "icmp":
+		r = runICMP(ctx, s)
+	case "smtp":
+		r = runSMTP(ctx, s)
+	case "grpc":
+		r = runGRPC(ctx, s)
+	case "postgres":
+		r = runPostgres(ctx, s)
+	case "redis":
+		r = runRedis(ctx, s)
+	case "domain":
+		r = runDomain(ctx, s)
 	default:
 		r = Result{Error: fmt.Sprintf("unknown check kind %q", s.Kind)}
 	}

@@ -537,3 +537,44 @@ func TestValidateConfigNewAssertions(t *testing.T) {
 		t.Error("tcp checks have no response-time assertion; an unknown option must be rejected")
 	}
 }
+
+func TestValidateConfigNewKinds(t *testing.T) {
+	good := map[string]map[string]any{
+		"icmp":     {"count": 5.0, "max_loss_percent": 0.0, "max_rtt_ms": 200.0},
+		"smtp":     {"starttls": true, "server_name": "mail.example.com"},
+		"grpc":     {"service": "billing.v1.Billing", "tls": true},
+		"postgres": {"require_tls": true},
+		"redis":    {"tls": true},
+		"domain":   {"warn_days": 45.0, "rdap_base": "https://rdap.example/domain/"},
+	}
+	for kind, cfg := range good {
+		if err := ValidateConfig(kind, cfg); err != nil {
+			t.Errorf("%s: %v", kind, err)
+		}
+	}
+	bad := []struct {
+		name string
+		kind string
+		cfg  map[string]any
+	}{
+		{"count zero", "icmp", map[string]any{"count": 0.0}},
+		{"count eleven", "icmp", map[string]any{"count": 11.0}},
+		{"loss over 100", "icmp", map[string]any{"max_loss_percent": 101.0}},
+		{"loss fractional", "icmp", map[string]any{"max_loss_percent": 12.5}},
+		{"tls and starttls", "smtp", map[string]any{"tls": true, "starttls": true}},
+		{"tls as text", "redis", map[string]any{"tls": "yes"}},
+		{"warn days zero", "domain", map[string]any{"warn_days": 0.0}},
+		{"warn days too long", "domain", map[string]any{"warn_days": 400.0}},
+		{"rdap not a URL", "domain", map[string]any{"rdap_base": "file:///etc/passwd"}},
+		{"icmp has no keyword", "icmp", map[string]any{"keyword": "x"}},
+		{"postgres has no tls key", "postgres", map[string]any{"tls": true}},
+	}
+	for _, c := range bad {
+		if err := ValidateConfig(c.kind, c.cfg); err == nil {
+			t.Errorf("%s should be rejected", c.name)
+		}
+	}
+	if MinInterval("domain") != 3600 || MinInterval("http") != 10 {
+		t.Error("interval floors")
+	}
+}

@@ -10,7 +10,33 @@ type Row = { name: string; value: string };
 // again; the server enforces the same rule, this just routes them correctly.
 const sensitive = /(auth|token|secret|key|password|cookie|session|credential)/i;
 
-const placeholder = { http: "https://example.com/health", tcp: "db.example.com:5432", tls: "example.com:443", dns: "example.com" };
+const placeholder: Record<Check["kind"], string> = {
+  http: "https://example.com/health", tcp: "db.example.com:5432", tls: "example.com:443", dns: "example.com",
+  icmp: "db.internal", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com",
+};
+const kindLabels: Record<Check["kind"], string> = {
+  http: "HTTP(S)", tcp: "TCP", tls: "TLS certificate", dns: "DNS", icmp: "Ping (ICMP)", smtp: "SMTP mail server", grpc: "gRPC health",
+  postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry",
+};
+const kindHelp: Partial<Record<Check["kind"], string>> = {
+  icmp: "A hostname or IP, with no port. Needs the agent host to allow unprivileged ping; the agent never uses raw sockets.",
+  smtp: "Connects, reads the greeting and says EHLO. It never sends mail.",
+  grpc: "Calls the standard grpc.health.v1 Health/Check.",
+  postgres: "Checks the server speaks the PostgreSQL protocol. No login is used, so no credentials are stored.",
+  redis: "Sends PING. A password-protected server still counts as up.",
+  domain: "The bare domain name. Registration expiry is read from the registry (RDAP), at most hourly.",
+};
+// Config keys each kind's fields own. Anything else already stored on a check
+// (for example a DNS baseline) is preserved when the check is edited.
+const managedKeys: Record<string, string[]> = {
+  http: ["method", "expect_status", "keyword", "keyword_absent", "json_path", "json_equals", "json_min", "json_max", "body_regex", "max_response_ms", "expect_headers", "follow_redirects", "headers"],
+  icmp: ["count", "max_loss_percent", "max_rtt_ms"],
+  smtp: ["tls", "starttls"],
+  grpc: ["service", "tls"],
+  postgres: ["require_tls"],
+  redis: ["tls"],
+  domain: ["warn_days"],
+};
 
 interface Props {
   services: Service[];
@@ -31,6 +57,10 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
     bodyRegex: String(cfg.body_regex ?? ""),
     jsonMin: cfg.json_min === undefined ? "" : String(cfg.json_min), jsonMax: cfg.json_max === undefined ? "" : String(cfg.json_max),
     maxMs: cfg.max_response_ms === undefined ? "" : String(cfg.max_response_ms),
+    count: String(cfg.count ?? ""), maxLoss: cfg.max_loss_percent === undefined ? "" : String(cfg.max_loss_percent), maxRtt: cfg.max_rtt_ms === undefined ? "" : String(cfg.max_rtt_ms),
+    smtpMode: cfg.tls === true ? "tls" : cfg.starttls === true ? "starttls" : "none",
+    tls: cfg.tls === true, requireTls: cfg.require_tls === true,
+    service_name: String(cfg.service ?? ""), warnDays: cfg.warn_days === undefined ? "" : String(cfg.warn_days),
     expectHeaders: Object.entries((cfg.expect_headers ?? {}) as Record<string, string>).map(([k, v]) => `${k}: ${v}`).join("\n"),
   });
   const [rows, setRows] = useState<Row[]>(
@@ -47,7 +77,30 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
   const http = f.kind === "http";
 
   function build() {
-    const config: Record<string, unknown> = {};
+    const config: Record<string, unknown> = { ...cfg };
+    for (const k of managedKeys[f.kind] ?? []) delete config[k];
+    const whole = (label: string, v: string, lo: number, hi: number) => {
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < lo || n > hi) throw new Error(`${label} must be a whole number from ${lo} to ${hi}`);
+      return n;
+    };
+    if (f.kind === "icmp") {
+      if (f.count !== "") config.count = whole("Packets per probe", f.count, 1, 10);
+      if (f.maxLoss !== "") config.max_loss_percent = whole("Allowed packet loss", f.maxLoss, 0, 100);
+      if (f.maxRtt !== "") config.max_rtt_ms = whole("Slowest average round trip", f.maxRtt, 1, 60000);
+    } else if (f.kind === "smtp") {
+      if (f.smtpMode === "tls") config.tls = true;
+      if (f.smtpMode === "starttls") config.starttls = true;
+    } else if (f.kind === "grpc") {
+      if (f.service_name) config.service = f.service_name;
+      if (f.tls) config.tls = true;
+    } else if (f.kind === "postgres") {
+      if (f.requireTls) config.require_tls = true;
+    } else if (f.kind === "redis") {
+      if (f.tls) config.tls = true;
+    } else if (f.kind === "domain") {
+      if (f.warnDays !== "") config.warn_days = whole("Warning period", f.warnDays, 1, 365);
+    }
     if (http) {
       if (f.method !== "GET") config.method = f.method;
       const codes = f.expect.split(",").map((s) => s.trim()).filter(Boolean).map(Number);
@@ -136,14 +189,40 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
       {err !== null && <ErrorNote error={err} />}
       <Field label="Name">{(id) => <Input id={id} required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />}</Field>
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Type">{(id) => <Select id={id} disabled={!!existing} value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value as Check["kind"] })}><option value="http">HTTP(S)</option><option value="tcp">TCP</option><option value="tls">TLS certificate</option><option value="dns">DNS</option></Select>}</Field>
-        <Field label="Every (seconds)">{(id) => <Input id={id} type="number" min={10} value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })} />}</Field>
+        <Field label="Type">{(id) => <Select id={id} disabled={!!existing} value={f.kind} onChange={(e) => { const kind = e.target.value as Check["kind"]; setF({ ...f, kind, interval: kind === "domain" ? "86400" : f.kind === "domain" ? "60" : f.interval }); }}>{(Object.keys(kindLabels) as Check["kind"][]).map((k) => <option key={k} value={k}>{kindLabels[k]}</option>)}</Select>}</Field>
+        <Field label="Every (seconds)">{(id) => <Input id={id} type="number" min={f.kind === "domain" ? 3600 : 10} value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })} />}</Field>
       </div>
-      <Field label="Target" hint={existing ? "The target cannot be changed; create a new check instead." : http ? "Do not put credentials in the URL; use Authentication below." : undefined}>
+      <Field label="Target" hint={existing ? "The target cannot be changed; create a new check instead." : http ? "Do not put credentials in the URL; use Authentication below." : kindHelp[f.kind]}>
         {(id) => <Input id={id} required disabled={!!existing} placeholder={placeholder[f.kind]} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />}
       </Field>
       {!existing && (
         <Field label="Service" hint="Incidents from this check open on this service.">{(id) => <Select id={id} value={f.service || services[0]?.id || ""} onChange={(e) => setF({ ...f, service: e.target.value })}>{services.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>}</Field>
+      )}
+
+      {f.kind === "icmp" && (
+        <div className="grid grid-cols-3 gap-3">
+          <Field label="Packets per probe" hint="1–10, default 3.">{(id) => <Input id={id} inputMode="numeric" placeholder="3" value={f.count} onChange={(e) => setF({ ...f, count: e.target.value })} />}</Field>
+          <Field label="Allowed loss (%)" hint="Default 50.">{(id) => <Input id={id} inputMode="numeric" placeholder="50" value={f.maxLoss} onChange={(e) => setF({ ...f, maxLoss: e.target.value })} />}</Field>
+          <Field label="Slowest average (ms)">{(id) => <Input id={id} inputMode="numeric" value={f.maxRtt} onChange={(e) => setF({ ...f, maxRtt: e.target.value })} />}</Field>
+        </div>
+      )}
+      {f.kind === "smtp" && (
+        <Field label="Encryption">{(id) => <Select id={id} value={f.smtpMode} onChange={(e) => setF({ ...f, smtpMode: e.target.value })}><option value="none">None (plain port 25)</option><option value="starttls">Require STARTTLS (port 587)</option><option value="tls">Implicit TLS (port 465)</option></Select>}</Field>
+      )}
+      {f.kind === "grpc" && (
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Health service name" hint="Blank = the server as a whole.">{(id) => <Input id={id} value={f.service_name} onChange={(e) => setF({ ...f, service_name: e.target.value })} />}</Field>
+          <label className="flex items-center gap-2 self-end pb-2 text-sm"><input type="checkbox" checked={f.tls} onChange={(e) => setF({ ...f, tls: e.target.checked })} /> Use TLS</label>
+        </div>
+      )}
+      {f.kind === "postgres" && (
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.requireTls} onChange={(e) => setF({ ...f, requireTls: e.target.checked })} /> Fail when the server does not offer TLS</label>
+      )}
+      {f.kind === "redis" && (
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.tls} onChange={(e) => setF({ ...f, tls: e.target.checked })} /> Use TLS</label>
+      )}
+      {f.kind === "domain" && (
+        <Field label="Warn when fewer than (days) remain" hint="Default 30.">{(id) => <Input id={id} inputMode="numeric" placeholder="30" value={f.warnDays} onChange={(e) => setF({ ...f, warnDays: e.target.value })} />}</Field>
       )}
 
       {http && (

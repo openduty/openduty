@@ -36,8 +36,8 @@ func TestCheckValidationAndQuorumDefaults(t *testing.T) {
 		}
 		return out
 	}
-	// Validation: ICMP is intentionally absent, targets are checked per kind.
-	e.call("POST", "/api/v1/checks", e.token, base(map[string]any{"kind": "icmp", "target": "1.1.1.1"}), 400, nil)
+	// Validation: unknown kinds are refused, targets are checked per kind.
+	e.call("POST", "/api/v1/checks", e.token, base(map[string]any{"kind": "ftp", "target": "x.test:21"}), 400, nil)
 	e.call("POST", "/api/v1/checks", e.token, base(map[string]any{"target": "ftp://x"}), 400, nil)
 	e.call("POST", "/api/v1/checks", e.token, base(map[string]any{"kind": "tcp", "target": "no-port"}), 400, nil)
 	e.call("POST", "/api/v1/checks", e.token, base(map[string]any{"timeout_seconds": 90, "interval_seconds": 60}), 400, nil)
@@ -215,4 +215,78 @@ func TestMeAndMembersEndpoints(t *testing.T) {
 		t.Fatalf("%+v", m)
 	}
 	e.call("GET", "/api/v1/me", "", nil, 401, nil)
+}
+
+func TestNewCheckKindsValidateTargetsConfigAndInterval(t *testing.T) {
+	e := newEnv(t)
+	mk := func(kind, target string, extra map[string]any) map[string]any {
+		out := map[string]any{"service_id": e.svc, "name": uniq("k"), "kind": kind, "target": target}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+	post := func(want int, body map[string]any) { e.call("POST", "/api/v1/checks", e.token, body, want, nil) }
+
+	// Valid targets, one per kind.
+	for _, c := range []struct{ kind, target string }{
+		{"icmp", "db.internal"}, {"icmp", "10.0.0.7"}, {"icmp", "2001:db8::1"},
+		{"smtp", "mail.example.com:25"}, {"grpc", "api.internal:50051"},
+		{"postgres", "db.internal:5432"}, {"redis", "cache.internal:6379"},
+	} {
+		post(201, mk(c.kind, c.target, nil))
+	}
+	post(201, mk("domain", "example.com", nil))
+
+	// Targets that do not fit their kind.
+	post(400, mk("icmp", "db.internal:80", nil))     // no port on a ping
+	post(400, mk("icmp", "http://db.internal", nil)) // no URL
+	post(400, mk("smtp", "mail.example.com", nil))   // needs host:port
+	post(400, mk("redis", ":6379", nil))             // empty host
+	post(400, mk("postgres", "db.internal:", nil))   // empty port
+	post(400, mk("domain", "https://example.com", nil))
+	post(400, mk("domain", "example.com:443", nil))
+
+	// Options belong to their kind: an unknown or misplaced one is refused.
+	post(400, mk("icmp", "db.internal", map[string]any{"config": map[string]any{"keyword": "x"}}))
+	post(400, mk("redis", "cache.internal:6379", map[string]any{"config": map[string]any{"max_loss_percent": 10}}))
+	post(400, mk("icmp", "db.internal", map[string]any{"config": map[string]any{"count": 99}}))
+	post(400, mk("smtp", "mail.example.com:25", map[string]any{"config": map[string]any{"tls": true, "starttls": true}}))
+	post(201, mk("icmp", "db.internal", map[string]any{"config": map[string]any{"count": 5, "max_loss_percent": 20, "max_rtt_ms": 150}}))
+	post(201, mk("smtp", "mail.example.com:587", map[string]any{"config": map[string]any{"starttls": true}}))
+
+	// Domain checks read a public registry, so they cannot run more than hourly.
+	post(400, mk("domain", "example.org", map[string]any{"interval_seconds": 60}))
+	post(201, mk("domain", "example.net", map[string]any{"interval_seconds": 3600}))
+	var def struct {
+		ID       string
+		Interval int `json:"interval_seconds"`
+	}
+	e.call("POST", "/api/v1/checks", e.token, mk("domain", "example.io", nil), 201, &def)
+	if def.ID == "" {
+		t.Fatal("no id")
+	}
+	var list struct {
+		Checks []struct {
+			ID       string `json:"id"`
+			Kind     string `json:"kind"`
+			Interval int    `json:"interval_seconds"`
+		} `json:"checks"`
+	}
+	e.call("GET", "/api/v1/checks", e.token, nil, 200, &list)
+	found := false
+	for _, c := range list.Checks {
+		if c.ID == def.ID {
+			found = true
+			if c.Interval != 86400 {
+				t.Fatalf("a domain check with no interval should default to daily, got %d", c.Interval)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("created domain check not listed")
+	}
+	// The same floor applies when editing.
+	e.call("PATCH", "/api/v1/checks/"+def.ID, e.token, map[string]any{"interval_seconds": 30}, 400, nil)
+	e.call("PATCH", "/api/v1/checks/"+def.ID, e.token, map[string]any{"interval_seconds": 7200}, 200, nil)
 }

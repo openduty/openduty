@@ -3,6 +3,7 @@ package checks
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -15,6 +16,25 @@ var allowedConfig = map[string][]string{
 	"tcp":  {},
 	"tls":  {"server_name", "ca_pem", "insecure_skip_verify"},
 	"dns":  {"record", "resolvers", "baseline"},
+
+	"icmp":     {"count", "max_loss_percent", "max_rtt_ms"},
+	"smtp":     {"tls", "starttls", "server_name", "insecure_skip_verify"},
+	"grpc":     {"service", "tls", "server_name", "insecure_skip_verify"},
+	"postgres": {"require_tls"},
+	"redis":    {"tls", "server_name", "insecure_skip_verify"},
+	"domain":   {"warn_days", "rdap_base"},
+}
+
+// Kinds lists every check kind, in the order the UI offers them.
+var Kinds = []string{"http", "tcp", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain"}
+
+// MinInterval is the shortest allowed interval, in seconds. Domain expiry is
+// read from a public registry service, so it is limited to hourly.
+func MinInterval(kind string) int {
+	if kind == "domain" {
+		return 3600
+	}
+	return 10
 }
 
 var sensitiveHeader = regexp.MustCompile(`(?i)(auth|token|secret|key|password|cookie|session|credential)`)
@@ -54,7 +74,7 @@ func ValidateConfig(kind string, cfg map[string]any) error {
 	}
 	for _, f := range []error{str("keyword", 512), str("keyword_absent", 512), str("body_regex", 512), str("json_path", 256), str("body", 8192),
 		str("server_name", 253), str("ca_pem", 32768), str("record", 16), str("baseline", 4096),
-		boolean("follow_redirects"), boolean("insecure_skip_verify")} {
+		boolean("follow_redirects"), boolean("insecure_skip_verify"), boolean("tls"), boolean("starttls"), boolean("require_tls"), str("service", 256), str("rdap_base", 512)} {
 		if f != nil {
 			return f
 		}
@@ -87,6 +107,28 @@ func ValidateConfig(kind string, cfg map[string]any) error {
 		case string, float64, bool:
 		default:
 			return fmt.Errorf("config.json_equals must be a string, number or true/false")
+		}
+	}
+	whole := func(k string, lo, hi int) error {
+		if v, ok := cfg[k]; ok {
+			n, isNum := v.(float64)
+			if !isNum || n < float64(lo) || n > float64(hi) || n != float64(int(n)) {
+				return fmt.Errorf("config.%s must be a whole number from %d to %d", k, lo, hi)
+			}
+		}
+		return nil
+	}
+	for _, f := range []error{whole("count", 1, 10), whole("max_loss_percent", 0, 100), whole("max_rtt_ms", 1, 60000), whole("warn_days", 1, 365)} {
+		if f != nil {
+			return f
+		}
+	}
+	if cfg["tls"] == true && cfg["starttls"] == true {
+		return fmt.Errorf("config.tls and config.starttls cannot both be set: tls is for implicit TLS ports, starttls upgrades a plain connection")
+	}
+	if v, ok := cfg["rdap_base"].(string); ok && v != "" {
+		if u, err := url.Parse(v); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("config.rdap_base must be an http(s) URL")
 		}
 	}
 	if v, ok := cfg["body_regex"].(string); ok && v != "" {
