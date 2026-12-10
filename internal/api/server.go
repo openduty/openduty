@@ -82,6 +82,7 @@ func (s *Server) Handler() http.Handler {
 	s.githubRoutes(mux)
 	s.statusRoutes(mux)
 	s.agentRoutes(mux)
+	s.contactRoutes(mux)
 	if s.Extra != nil {
 		s.Extra(mux)
 	}

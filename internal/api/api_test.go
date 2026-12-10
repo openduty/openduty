@@ -46,6 +46,8 @@ type env struct {
 	policy string
 	email  string
 	fake   *fake
+	// orgHeader makes call() send X-OpenDuty-Org (for multi-org users).
+	orgHeader bool
 }
 
 func uniq(p string) string { return fmt.Sprintf("%s-%d", p, time.Now().UnixNano()) }
@@ -139,6 +141,9 @@ func (e *env) call(method, path, bearerTok string, body any, wantStatus int, out
 		rd = bytes.NewReader(j)
 	}
 	req, _ := http.NewRequest(method, e.srv.URL+path, rd)
+	if e.orgHeader && bearerTok != "" {
+		req.Header.Set("X-OpenDuty-Org", e.org) // users who belong to more than one org must say which
+	}
 	if bearerTok != "" {
 		req.Header.Set("Authorization", "Bearer "+bearerTok)
 	}
