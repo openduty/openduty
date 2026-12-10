@@ -2,16 +2,44 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/*
+ * Console look: flat, near-black, monochrome. Existing pages use the slate
+ * scale, so remapping it to neutral greys restyles all of them at once. No
+ * remote fonts: the monospace used for titles and identifiers is the system's.
+ */
 @theme {
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --color-brand-50: #eef2ff;
-  --color-brand-100: #e0e7ff;
-  --color-brand-500: #6366f1;
-  --color-brand-600: #4f46e5;
-  --color-brand-700: #4338ca;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --color-slate-50: #fafafa;
+  --color-slate-100: #f4f4f5;
+  --color-slate-200: #e4e4e7;
+  --color-slate-300: #d4d4d8;
+  --color-slate-400: #a1a1aa;
+  --color-slate-500: #8b8b94;
+  --color-slate-600: #5b5b63;
+  --color-slate-700: #3a3a40;
+  --color-slate-800: #232326;
+  --color-slate-900: #101011;
+  --color-slate-950: #09090a;
+
+  /* The one accent: the wordmark and links. Everything else is monochrome. */
+  --color-brand-50: #eef3ff;
+  --color-brand-100: #dbe6ff;
+  --color-brand-500: #3d6bff;
+  --color-brand-600: #2f5cff;
+  --color-brand-700: #2347d6;
+
+  /* Small radii and no shadows: panels are defined by 1px borders. */
+  --radius-md: 0.25rem;
+  --radius-lg: 0.3125rem;
+  --radius-xl: 0.375rem;
+  --radius-2xl: 0.5rem;
+  --shadow-sm: none;
+  --shadow-md: none;
 }
 
 html { color-scheme: light dark; }
 body { @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100; }
 :focus-visible { @apply outline-2 outline-offset-2 outline-brand-500; }
+::selection { background: color-mix(in srgb, var(--color-brand-500) 35%, transparent); }

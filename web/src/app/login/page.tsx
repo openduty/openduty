@@ -1,6 +1,5 @@
 "use client";
 
-import { Activity } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Suspense, useState } from "react";
 import { Button, ErrorNote, Field, Input } from "@/components/ui";
@@ -31,10 +30,10 @@ function LoginForm() {
 
   return (
     <div className="flex min-h-screen items-center justify-center px-4">
-      <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center gap-2">
-          <Activity className="h-6 w-6 text-brand-600" aria-hidden />
-          <h1 className="text-xl font-semibold tracking-tight">Sign in to OpenDuty</h1>
+      <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-md border border-slate-200 bg-white p-8 dark:border-slate-800 dark:bg-slate-950">
+        <div>
+          <p aria-hidden className="font-mono text-3xl font-black tracking-tight text-brand-600 dark:text-brand-500">OPENDUTY</p>
+          <h1 className="mt-2 text-sm text-slate-500 dark:text-slate-400">Sign in to continue</h1>
         </div>
         {err !== null && <ErrorNote error={err} />}
         <Field label="Email">{(id) => <Input id={id} type="email" autoComplete="username" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>

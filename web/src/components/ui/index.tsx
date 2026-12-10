@@ -1,18 +1,18 @@
 "use client";
 
 import clsx from "clsx";
-import { Loader2, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Loader2, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 
 // ---- Button ----
 type Variant = "primary" | "secondary" | "danger" | "ghost";
 const variants: Record<Variant, string> = {
-  primary: "bg-brand-600 text-white hover:bg-brand-700 disabled:bg-brand-600/50",
+  primary: "border border-slate-900 bg-slate-900 text-white hover:bg-slate-700 dark:border-slate-100 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-slate-300",
   secondary:
-    "border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800",
-  danger: "bg-red-600 text-white hover:bg-red-700 disabled:bg-red-600/50",
-  ghost: "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800",
+    "border border-slate-300 bg-transparent text-slate-900 hover:bg-slate-100 dark:border-slate-800 dark:text-slate-100 dark:hover:bg-slate-900",
+  danger: "border border-red-700 bg-red-700 text-white hover:bg-red-800 disabled:bg-red-700/50",
+  ghost: "border border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-900",
 };
 
 export function Button({
@@ -29,7 +29,7 @@ export function Button({
       {...rest}
       disabled={disabled || loading}
       className={clsx(
-        "inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-70",
+        "inline-flex items-center justify-center gap-2 rounded-md font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60",
         size === "sm" ? "px-2.5 py-1.5 text-xs" : "px-3.5 py-2 text-sm",
         variants[variant],
         className,
@@ -44,16 +44,16 @@ export function Button({
 // ---- Badge ----
 export type Tone = "red" | "amber" | "green" | "blue" | "slate" | "violet";
 const tones: Record<Tone, string> = {
-  red: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300",
-  amber: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
-  green: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300",
-  blue: "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300",
-  slate: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300",
-  violet: "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-300",
+  red: "bg-red-50 text-red-700 ring-red-200 dark:bg-red-950/60 dark:text-red-300 dark:ring-red-900",
+  amber: "bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-900",
+  green: "bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-900",
+  blue: "bg-sky-50 text-sky-700 ring-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:ring-sky-900",
+  slate: "bg-slate-100 text-slate-800 ring-slate-200 dark:bg-slate-800 dark:text-slate-100 dark:ring-slate-700",
+  violet: "bg-violet-50 text-violet-700 ring-violet-200 dark:bg-violet-950/60 dark:text-violet-300 dark:ring-violet-900",
 };
 export function Badge({ tone = "slate", children, className }: { tone?: Tone; children: ReactNode; className?: string }) {
   return (
-    <span className={clsx("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium", tones[tone], className)}>
+    <span className={clsx("inline-flex items-center gap-1 rounded-sm px-2 py-0.5 text-xs font-medium ring-1 ring-inset", tones[tone], className)}>
       {children}
     </span>
   );
@@ -62,7 +62,7 @@ export function Badge({ tone = "slate", children, className }: { tone?: Tone; ch
 // ---- Card / layout ----
 export function Card({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={clsx("rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900", className)}>
+    <div className={clsx("rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950", className)}>
       {children}
     </div>
   );
@@ -72,7 +72,7 @@ export function CardHeader({ title, action, subtitle }: { title: ReactNode; acti
   return (
     <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
       <div>
-        <h2 className="text-sm font-semibold">{title}</h2>
+        <h2 className="font-mono text-sm font-semibold">{title}</h2>
         {subtitle && <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>}
       </div>
       {action}
@@ -82,10 +82,10 @@ export function CardHeader({ title, action, subtitle }: { title: ReactNode; acti
 
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
   return (
-    <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
+    <div className="mb-8 flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{title}</h1>
-        {description && <p className="mt-1 max-w-2xl text-sm text-slate-500 dark:text-slate-400">{description}</p>}
+        <h1 className="font-mono text-2xl font-bold tracking-tight sm:text-3xl">{title}</h1>
+        {description && <p className="mt-2 max-w-2xl text-sm text-slate-500 dark:text-slate-400">{description}</p>}
       </div>
       {actions && <div className="flex items-center gap-2">{actions}</div>}
     </div>
@@ -113,7 +113,7 @@ export function Spinner({ label = "Loading" }: { label?: string }) {
 export function ErrorNote({ error }: { error: unknown }) {
   const msg = error instanceof Error ? error.message : String(error);
   return (
-    <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+    <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
       {msg}
     </div>
   );
@@ -124,27 +124,27 @@ export function Table({ head, children }: { head: ReactNode[]; children: ReactNo
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
-        <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
+        <thead className="border-b border-slate-200 text-sm text-slate-900 dark:border-slate-800 dark:text-slate-100">
           <tr>
             {head.map((h, i) => (
-              <th key={i} className="px-4 py-2.5 font-medium">
+              <th key={i} className="px-4 py-4 font-medium">
                 {h}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">{children}</tbody>
+        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">{children}</tbody>
       </table>
     </div>
   );
 }
 export const Td = ({ children, className }: { children?: ReactNode; className?: string }) => (
-  <td className={clsx("px-4 py-3 align-middle", className)}>{children}</td>
+  <td className={clsx("px-4 py-3.5 align-middle", className)}>{children}</td>
 );
 
 // ---- Form controls ----
 const control =
-  "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/30 dark:border-slate-700 dark:bg-slate-900";
+  "w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm placeholder:text-slate-400 focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:focus:border-slate-500";
 
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: (id: string) => ReactNode }) {
   const id = useId();
@@ -176,12 +176,12 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
       ref={ref}
       onClose={onClose}
       onClick={(e) => e.target === ref.current && onClose()}
-      className="m-auto max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-950/50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+      className="m-auto max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-md border border-slate-200 bg-white p-0 text-slate-900 backdrop:bg-black/70 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100"
     >
       {open && (
         <div>
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3 dark:border-slate-800">
-            <h2 className="font-semibold">{title}</h2>
+            <h2 className="font-mono font-semibold">{title}</h2>
             <button onClick={onClose} aria-label="Close" className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">
               <X className="h-4 w-4" />
             </button>
@@ -208,15 +208,18 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div aria-live="polite" className="fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2">
+      <div aria-live="polite" className="fixed left-1/2 top-4 z-50 flex w-full max-w-sm -translate-x-1/2 flex-col gap-2 px-4">
         {items.map((t) => (
           <div
             key={t.id}
             className={clsx(
-              "rounded-lg px-4 py-3 text-sm text-white shadow-lg",
-              t.tone === "ok" ? "bg-slate-800 dark:bg-slate-700" : "bg-red-600",
+              "flex items-center gap-3 rounded-md border px-4 py-3 text-sm",
+              t.tone === "ok"
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                : "border-red-300 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-300",
             )}
           >
+            {t.tone === "ok" ? <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden /> : <AlertCircle className="h-4 w-4 shrink-0" aria-hidden />}
             {t.text}
           </div>
         ))}
@@ -230,7 +233,7 @@ export function CopyField({ value }: { value: string }) {
   const [done, setDone] = useState(false);
   return (
     <div className="flex items-center gap-2">
-      <code className="min-w-0 flex-1 break-all rounded-lg bg-slate-100 px-3 py-2 font-mono text-xs dark:bg-slate-800">{value}</code>
+      <code className="min-w-0 flex-1 break-all rounded-md border border-slate-200 bg-slate-100 px-3 py-2 font-mono text-xs dark:border-slate-800 dark:bg-slate-900">{value}</code>
       <Button
         variant="secondary"
         size="sm"

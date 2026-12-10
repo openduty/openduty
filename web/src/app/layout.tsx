@@ -6,8 +6,8 @@ export const metadata: Metadata = {
   description: "On-call and incident response",
 };
 
-// Applied before paint so a dark-mode user never sees a white flash.
-const themeScript = `try{var t=localStorage.getItem("od.theme");if(t==="dark"||(!t&&matchMedia("(prefers-color-scheme: dark)").matches))document.documentElement.classList.add("dark")}catch(e){}`;
+// Applied before paint so there is no flash. Dark is the default; only an explicit choice of light turns it off.
+const themeScript = `try{var t=localStorage.getItem("od.theme");if(t!=="light")document.documentElement.classList.add("dark")}catch(e){}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
