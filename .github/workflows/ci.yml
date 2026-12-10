@@ -80,7 +80,8 @@ jobs:
           sudo cp deploy/systemd/*.service /etc/systemd/system/
           fail=0
           for u in deploy/systemd/*.service; do
-            out=$(systemd-analyze verify "/etc/systemd/system/$(basename "$u")" 2>&1) || true
+            # The runner image's own units emit warnings too; only ours count.
+            out=$(systemd-analyze verify "/etc/systemd/system/$(basename "$u")" 2>&1 | grep "/etc/systemd/system/openduty" || true)
             if [ -n "$out" ]; then echo "$u:"; echo "$out"; fail=1; fi
           done
           exit $fail
