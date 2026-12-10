@@ -69,6 +69,8 @@ func Run(ctx context.Context, s Spec) Result {
 		r = runRedis(ctx, s)
 	case "domain":
 		r = runDomain(ctx, s)
+	case "host":
+		r = runHost(ctx, s)
 	default:
 		r = Result{Error: fmt.Sprintf("unknown check kind %q", s.Kind)}
 	}

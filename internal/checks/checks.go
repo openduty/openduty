@@ -37,14 +37,20 @@ type Spec struct {
 // Reconcile materializes agent_assignment for the org from each check's label
 // selector over agent labels. A single-agent install is the degenerate case:
 // an empty selector matches every agent.
+//
+// A check is only assigned to an agent whose protocol minor is at least
+// MinProtocol(kind): an older agent does not know newer kinds and would report
+// them as failing.
 func Reconcile(ctx context.Context, tx tenancy.TenantTx) error {
 	if _, err := tx.Exec(ctx, `INSERT INTO agent_assignment (org_id, check_id, agent_id)
 	    SELECT c.org_id, c.id, a.id FROM check_def c JOIN agent a ON a.org_id = c.org_id AND a.state = 'active' AND a.labels @> c.agent_selector_json
+	       AND a.protocol_minor >= `+minProtocolSQL+`
 	     WHERE c.enabled ON CONFLICT DO NOTHING`); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `DELETE FROM agent_assignment x WHERE NOT EXISTS (
 	    SELECT 1 FROM check_def c JOIN agent a ON a.id = x.agent_id AND a.org_id = c.org_id AND a.state = 'active'
+	       AND a.protocol_minor >= `+minProtocolSQL+`
 	     WHERE c.id = x.check_id AND c.enabled AND a.labels @> c.agent_selector_json)`)
 	return err
 }

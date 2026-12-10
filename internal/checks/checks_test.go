@@ -578,3 +578,26 @@ func TestValidateConfigNewKinds(t *testing.T) {
 		t.Error("interval floors")
 	}
 }
+
+func TestMinProtocolSQLAgreesWithMinProtocol(t *testing.T) {
+	// The SQL used by Reconcile is generated from MinProtocol; spell out what it must say so a
+	// change to one that is not reflected in the other cannot slip through.
+	for _, k := range Kinds {
+		want := MinProtocol(k)
+		if k == "http" || k == "tcp" || k == "tls" || k == "dns" {
+			if want != 0 {
+				t.Errorf("%s predates versioning and must be runnable by any accepted agent, got %d", k, want)
+			}
+			if strings.Contains(minProtocolSQL, "'"+k+"'") {
+				t.Errorf("%s should fall through to the default in the SQL", k)
+			}
+			continue
+		}
+		if want != 2 || !strings.Contains(minProtocolSQL, "WHEN '"+k+"' THEN 2") {
+			t.Errorf("%s: MinProtocol=%d, sql=%s", k, want, minProtocolSQL)
+		}
+	}
+	if !strings.HasSuffix(minProtocolSQL, "ELSE 0 END)") {
+		t.Errorf("fallback: %s", minProtocolSQL)
+	}
+}

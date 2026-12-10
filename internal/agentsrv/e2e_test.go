@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -483,4 +484,88 @@ func TestAgentSpreadEvidenceShowsWhichVantagePointsFail(t *testing.T) {
 	if !strings.Contains(body, "failing from vp-0") || !strings.Contains(body, "passing from vp-1") || !strings.Contains(body, "connection refused") {
 		t.Fatalf("spread evidence: %s", body)
 	}
+}
+
+func TestUpgradedAgentPicksUpChecksOfNewKindsWhenItReconnects(t *testing.T) {
+	e := setup(t)
+	// A fake Redis that answers PING.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); buf := make([]byte, 64); c.Read(buf); fmt.Fprint(c, "+PONG\r\n") }()
+		}
+	}()
+
+	dir := t.TempDir()
+	r := e.startAgent(dir, `{}`, nil, nil)
+	r.cancel()
+	<-r.done
+	// Pretend this agent registered before it was upgraded: core last saw minor 1.
+	e.tx(func(ctx context.Context, tx tenancy.TenantTx) error {
+		_, err := tx.Exec(ctx, `UPDATE agent SET protocol_minor = 1`)
+		return err
+	})
+	c := e.addCheck("cache", "redis", l.Addr().String(), `{}`, 1)
+	if n := e.q(`SELECT count(*) FROM agent_assignment WHERE check_id = $1::uuid`, c); n != 0 {
+		t.Fatalf("a minor-1 agent must not be assigned a redis check, has %d", n)
+	}
+	// The upgraded binary (it speaks minor 2) reconnects with the same identity.
+	e.startAgent(dir, `{}`, nil, nil)
+	eventually(t, 10*time.Second, "the reconnected agent is assigned and runs the new kind", func() bool {
+		return e.q(`SELECT count(*) FROM check_result WHERE check_id = $1::uuid AND ok AND NOT replayed`, c) >= 1
+	})
+	if e.q(`SELECT protocol_minor FROM agent LIMIT 1`) != 2 {
+		t.Fatal("core should now record minor 2")
+	}
+}
+
+func TestHostDiskCheckRunsOnARealAgentAndBreachBecomesAnIncident(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("disk checks need Linux or macOS")
+	}
+	e := setup(t)
+	// The harness's agent is enrolled with an empty selector match; label it so the
+	// check can name it, like a real host check does.
+	r := e.startAgent(t.TempDir(), `{"host":"box1"}`, nil, nil)
+	_ = r
+	cfgOK := `{"max_percent": 100}`
+	okCheck := e.addHostCheck("disk fine", "disk:"+t.TempDir(), cfgOK, `{"host":"box1"}`)
+	badCheck := e.addHostCheck("disk tiny limit", "disk:"+t.TempDir(), `{"max_percent": 1}`, `{"host":"box1"}`)
+
+	eventually(t, 15*time.Second, "the in-limit check reports OK with a reading", func() bool {
+		return e.q(`SELECT count(*) FROM check_result WHERE check_id = $1::uuid AND ok AND NOT replayed AND detail_json ? 'percent'`, okCheck) >= 1
+	})
+	eventually(t, 15*time.Second, "the over-limit check is down and has opened an incident", func() bool {
+		return e.q(`SELECT count(*) FROM check_def WHERE id = $1::uuid AND state = 'down'`, badCheck) == 1 && e.openIncidents() == 1
+	})
+	if e.q(`SELECT count(*) FROM check_def WHERE id = $1::uuid AND state = 'down'`, okCheck) != 0 {
+		t.Fatal("the in-limit check must stay healthy")
+	}
+	var msg string
+	e.tx(func(ctx context.Context, tx tenancy.TenantTx) error {
+		return tx.QueryRow(ctx, `SELECT error FROM check_result WHERE check_id = $1::uuid AND NOT ok ORDER BY ts DESC LIMIT 1`, badCheck).Scan(&msg)
+	})
+	if !strings.Contains(msg, "above the 1% limit") {
+		t.Fatalf("the failure should say what was measured: %q", msg)
+	}
+}
+
+func (e *env) addHostCheck(name, target, cfg, selector string) string {
+	var id string
+	e.tx(func(ctx context.Context, tx tenancy.TenantTx) error {
+		if err := tx.QueryRow(ctx, `INSERT INTO check_def (org_id, service_id, name, kind, target, interval_seconds, timeout_seconds, config_json, agent_selector_json, confirm_quorum)
+		    VALUES ($1::uuid,$2::uuid,$3,'host',$4,60,10,$5::jsonb,$6::jsonb,1) RETURNING id::text`, e.org, e.svc, name, target, cfg, selector).Scan(&id); err != nil {
+			return err
+		}
+		return checks.Reconcile(ctx, tx)
+	})
+	return id
 }

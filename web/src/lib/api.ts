@@ -167,7 +167,7 @@ export interface Agent {
 export interface Check {
   id: string;
   name: string;
-  kind: "http" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain";
+  kind: "http" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host";
   target: string;
   state: string;
   confirm_quorum: number;

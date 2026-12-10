@@ -26,7 +26,7 @@ import (
 
 // Protocol versions. Core accepts agents up to two minors behind.
 const (
-	CurrentMinor = 1
+	CurrentMinor = 2
 	MaxLag       = 2
 )
 
@@ -198,6 +198,12 @@ func (s *Server) Connect(stream grpc.BidiStreamingServer[agentpb.AgentMessage, a
 				}
 				if int(h.ProtocolMinor) < CurrentMinor-MaxLag {
 					return status.Error(codes.FailedPrecondition, "agent protocol is too old; upgrade the agent")
+				}
+				// An upgraded agent may now be eligible for checks of kinds it could not
+				// run before, so recompute assignments before sending them.
+				if err := s.Store.InTenant(ctx, orgID, "", func(tx tenancy.TenantTx) error { return checks.Reconcile(ctx, tx) }); err != nil {
+					s.log().Error("reconcile on hello", "agent", agentID, "err", err)
+					return status.Error(codes.Internal, "internal error")
 				}
 				if err := pushAssignments(); err != nil {
 					return status.Error(codes.Internal, "internal error")

@@ -138,6 +138,14 @@ func validateTarget(kind, target string) error {
 		if h, p, err := net.SplitHostPort(target); err != nil || h == "" || p == "" {
 			return fmt.Errorf("%s target must be host:port", kind)
 		}
+	case "host":
+		metric, path, _ := strings.Cut(target, ":")
+		switch {
+		case (metric == "cpu" || metric == "memory") && !strings.Contains(target, ":"):
+		case metric == "disk" && strings.HasPrefix(path, "/") && len(path) <= 256 && !strings.ContainsRune(path, 0):
+		default:
+			return fmt.Errorf("host target must be cpu, memory or disk:/absolute/path")
+		}
 	case "dns", "icmp", "domain":
 		// A bare hostname. ICMP also takes an IP literal, which may contain colons (IPv6).
 		if kind == "icmp" && net.ParseIP(target) != nil {
@@ -192,12 +200,28 @@ func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 	// confirm_quorum is an explicit integer. If omitted, default by how many
 	// agents match today: 2 when there are at least two, else 1. It is never
 	// changed afterwards behind the user's back (see quorum_suggestion).
-	var matching int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM agent WHERE state = 'active' AND labels @> $1::jsonb`, sel).Scan(&matching); err != nil {
+	// Only agents new enough to run this kind count; older ones matching the labels
+	// are reported separately so the caller knows an upgrade is needed.
+	var matching, tooOld int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE protocol_minor >= $2), count(*) FILTER (WHERE protocol_minor < $2)
+	    FROM agent WHERE state = 'active' AND labels @> $1::jsonb`, sel, checks.MinProtocol(in.Kind)).Scan(&matching, &tooOld); err != nil {
 		return nil, 0, err
 	}
+	// A host check measures the one machine its labels select, so it needs a
+	// selector, and that selector must pick out exactly one agent: with several, one
+	// healthy host's OK result could resolve another's breach.
+	if in.Kind == "host" {
+		switch {
+		case len(in.AgentSelector) == 0:
+			return nil, 0, bad("a host check measures one machine: give agent_selector labels that select it")
+		case matching == 0 && tooOld > 0:
+			return nil, 0, bad("the agent that matches these labels is too old to run host checks; upgrade it")
+		case matching != 1:
+			return nil, 0, bad(fmt.Sprintf("agent_selector must select exactly one agent (it selects %d); give each host its own label, for example host=db1", matching))
+		}
+	}
 	cq := 1
-	if matching >= 2 {
+	if matching >= 2 { // never true for a host check: it matches exactly one agent
 		cq = 2
 	}
 	if in.ConfirmQuorum != nil {
@@ -228,7 +252,11 @@ func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 			return nil, 0, err
 		}
 	}
-	return map[string]any{"id": id, "confirm_quorum": cq, "matching_agents": matching}, http.StatusCreated, checks.Reconcile(ctx, tx)
+	out := map[string]any{"id": id, "confirm_quorum": cq, "matching_agents": matching}
+	if tooOld > 0 {
+		out["agents_needing_upgrade"] = tooOld
+	}
+	return out, http.StatusCreated, checks.Reconcile(ctx, tx)
 }
 
 func (s *Server) validateSecrets(kind string, sec *checks.Secrets) error {

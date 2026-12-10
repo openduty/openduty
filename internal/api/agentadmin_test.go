@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/openduty/openduty/internal/agentsrv"
+	"github.com/openduty/openduty/internal/checks"
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
@@ -180,7 +181,8 @@ func TestWebAgentsPanelShowsStaleSkewAndProtocolLag(t *testing.T) {
 	e.enrolAgent(map[string]string{"region": "<b>eu</b>"})
 	ctx := context.Background()
 	if err := e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
-		_, err := tx.Exec(ctx, `UPDATE agent SET last_seen_at = now() - interval '1 hour', clock_skew_ms = 9000, protocol_minor = 0`)
+		// One minor behind, whatever the current minor is.
+		_, err := tx.Exec(ctx, `UPDATE agent SET last_seen_at = now() - interval '1 hour', clock_skew_ms = 9000, protocol_minor = $1`, agentsrv.CurrentMinor-1)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -289,4 +291,180 @@ func TestNewCheckKindsValidateTargetsConfigAndInterval(t *testing.T) {
 	// The same floor applies when editing.
 	e.call("PATCH", "/api/v1/checks/"+def.ID, e.token, map[string]any{"interval_seconds": 30}, 400, nil)
 	e.call("PATCH", "/api/v1/checks/"+def.ID, e.token, map[string]any{"interval_seconds": 7200}, 200, nil)
+}
+
+// enrolAgentAt enrols an agent that reports the given protocol minor and returns its id.
+func (e *env) enrolAgentAt(labels map[string]string, minor int) string {
+	e.t.Helper()
+	var out struct {
+		Token string `json:"enrolment_token"`
+	}
+	e.call("POST", "/api/v1/agents/enrolments", e.token, map[string]any{"labels": labels}, 201, &out)
+	id, _, err := e.store.AgentEnrol(context.Background(), agentsrv.HashEnrolmentToken(out.Token), "a", []byte(uniq("s")), "1", minor)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
+func (e *env) assignedAgents(checkID string) map[string]bool {
+	e.t.Helper()
+	ctx := context.Background()
+	got := map[string]bool{}
+	if err := e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+		rows, err := tx.Query(ctx, `SELECT agent_id::text FROM agent_assignment WHERE check_id = $1::uuid`, checkID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			got[id] = true
+		}
+		return rows.Err()
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+	return got
+}
+
+func TestNewKindsAreOnlyAssignedToAgentsThatKnowThem(t *testing.T) {
+	e := newEnv(t)
+	zone := uniq("z")
+	old := e.enrolAgentAt(map[string]string{"zone": zone}, 1)
+	fresh := e.enrolAgentAt(map[string]string{"zone": zone}, 2)
+	sel := map[string]string{"zone": zone}
+	mk := func(kind, target string) (id string, resp struct {
+		ID       string `json:"id"`
+		Matching int    `json:"matching_agents"`
+		Upgrade  int    `json:"agents_needing_upgrade"`
+	}) {
+		e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": uniq("k"), "kind": kind, "target": target, "agent_selector": sel}, 201, &resp)
+		return resp.ID, resp
+	}
+
+	// An old kind still goes to both agents.
+	httpID, _ := mk("http", "https://example.com")
+	if got := e.assignedAgents(httpID); !got[old] || !got[fresh] {
+		t.Fatalf("http should reach both agents: %v", got)
+	}
+	// A newer kind reaches only the agent that speaks it, and the response says why one is missing.
+	redisID, r := mk("redis", "cache.internal:6379")
+	if got := e.assignedAgents(redisID); got[old] || !got[fresh] || len(got) != 1 {
+		t.Fatalf("redis must reach only the up-to-date agent: %v", got)
+	}
+	if r.Matching != 1 || r.Upgrade != 1 {
+		t.Fatalf("matching and upgrade counts: %+v", r)
+	}
+	// Upgrading the old agent and reconciling hands it the check.
+	if err := e.store.AgentTouch(context.Background(), old, "2", 2, 0); err != nil {
+		t.Fatal(err)
+	}
+	mk("tcp", "db.internal:5432") // any create reconciles
+	if got := e.assignedAgents(redisID); !got[old] || !got[fresh] {
+		t.Fatalf("after the upgrade both agents should have it: %v", got)
+	}
+	// And a downgrade takes it away again.
+	ctx := context.Background()
+	if err := e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+		if _, err := tx.Exec(ctx, `UPDATE agent SET protocol_minor = 1 WHERE id = $1::uuid`, old); err != nil {
+			return err
+		}
+		return checks.Reconcile(ctx, tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.assignedAgents(redisID); got[old] || !got[fresh] {
+		t.Fatalf("an agent that no longer qualifies loses the check: %v", got)
+	}
+}
+
+func TestHostChecksMeasureExactlyOneMachine(t *testing.T) {
+	e := newEnv(t)
+	label := uniq("h")
+	mk := func(want int, target string, sel map[string]string, extra map[string]any, out any) {
+		body := map[string]any{"service_id": e.svc, "name": uniq("host"), "kind": "host", "target": target}
+		if sel != nil {
+			body["agent_selector"] = sel
+		}
+		for k, v := range extra {
+			body[k] = v
+		}
+		e.call("POST", "/api/v1/checks", e.token, body, want, out)
+	}
+	one := e.enrolAgentAt(map[string]string{"host": label}, 2)
+	_ = one
+
+	// Targets.
+	for _, bad := range []string{"gpu", "cpu:", "cpu:0", "disk", "disk:", "disk:relative", "memory:/", ""} {
+		mk(400, bad, map[string]string{"host": label}, nil, nil)
+	}
+	// A selector is mandatory: with none, the check would run on every agent.
+	mk(400, "cpu", nil, nil, nil)
+	mk(400, "cpu", map[string]string{}, nil, nil)
+	// It must match an agent, and exactly one.
+	mk(400, "cpu", map[string]string{"host": "nobody-has-this"}, nil, nil)
+	// Valid, and the default quorum is 1.
+	var ok struct {
+		ID       string `json:"id"`
+		CQ       int    `json:"confirm_quorum"`
+		Matching int    `json:"matching_agents"`
+	}
+	mk(201, "disk:/var/lib", map[string]string{"host": label}, map[string]any{"config": map[string]any{"max_percent": 85}}, &ok)
+	if ok.CQ != 1 || ok.Matching != 1 {
+		t.Fatalf("%+v", ok)
+	}
+	mk(201, "memory", map[string]string{"host": label}, nil, nil)
+	mk(201, "cpu", map[string]string{"host": label}, map[string]any{"config": map[string]any{"max_percent": 95, "sample_ms": 2000}}, nil)
+
+	// Two agents with the same label make it ambiguous, and the error says why.
+	e.enrolAgentAt(map[string]string{"host": label}, 2)
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	mk(400, "cpu", map[string]string{"host": label}, nil, &errBody)
+	if !strings.Contains(errBody.Error, "exactly one agent") || !strings.Contains(errBody.Error, "selects 2") {
+		t.Fatalf("the error should explain the one-machine rule: %q", errBody.Error)
+	}
+
+	// An agent that is too old for the kind is named as the problem.
+	old := uniq("old")
+	e.enrolAgentAt(map[string]string{"host": old}, 1)
+	mk(400, "cpu", map[string]string{"host": old}, nil, &errBody)
+	if !strings.Contains(errBody.Error, "too old") {
+		t.Fatalf("%q", errBody.Error)
+	}
+
+	// Bad options.
+	mk(400, "cpu", map[string]string{"host": label + "x"}, map[string]any{"config": map[string]any{"max_percent": 150}}, nil)
+	mk(400, "cpu", map[string]string{"host": label + "x"}, map[string]any{"config": map[string]any{"sample_ms": 50}}, nil)
+	mk(400, "cpu", map[string]string{"host": label + "x"}, map[string]any{"config": map[string]any{"threshold": 80}}, nil)
+}
+
+// Agents that never stated a protocol minor are recorded as 0. Core has always accepted them,
+// and kinds that predate versioning must keep reaching them.
+func TestAgentsWithNoStatedProtocolStillGetTheOriginalKinds(t *testing.T) {
+	e := newEnv(t)
+	zone := uniq("z")
+	bare := e.enrolAgentAt(map[string]string{"zone": zone}, 0)
+	for _, kind := range []string{"http", "tcp", "tls", "dns"} {
+		target := map[string]string{"http": "https://example.com", "tcp": "db.internal:5432", "tls": "example.com:443", "dns": "example.com"}[kind]
+		var out struct {
+			ID string `json:"id"`
+		}
+		e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": uniq("k"), "kind": kind, "target": target, "agent_selector": map[string]string{"zone": zone}}, 201, &out)
+		if !e.assignedAgents(out.ID)[bare] {
+			t.Fatalf("a %s check must still reach an agent that reported no protocol minor", kind)
+		}
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": uniq("k"), "kind": "icmp", "target": "db.internal", "agent_selector": map[string]string{"zone": zone}}, 201, &out)
+	if e.assignedAgents(out.ID)[bare] {
+		t.Fatal("but a newer kind must not")
+	}
 }

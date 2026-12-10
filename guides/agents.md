@@ -21,6 +21,39 @@ saying so, and a TCP check against a port you care about is the alternative.
 | `postgres` | `host:port` | The process speaks the PostgreSQL protocol. No login or credentials. Option: `require_tls`. |
 | `redis` | `host:port` | Answers `PING`. A password-protected server still counts as up. Option: `tls`. |
 | `domain` | bare domain | Registration expiry, read from RDAP. Option: `warn_days` (default 30). Runs at most hourly. |
+| `host` | `cpu`, `memory` or `disk:/path` | Usage of the machine the agent runs on, against `max_percent` (default 90). CPU is sampled over `sample_ms` (default 1000). See below. |
+
+### Host checks
+
+A host check reads the agent's own machine, so it must name that machine. Enrol the
+agent on each host with a label of its own (`host=db1`), then create the check with
+`agent_selector: {"host": "db1"}`. The selector is required and must select exactly
+one agent; core refuses anything else, because with several agents one healthy
+machine's OK result could resolve another's breach. The quorum is always 1.
+
+```sh
+curl -X POST $OPENDUTY/api/v1/checks -H "Authorization: Bearer $TOKEN" -d '{
+  "service_id": "...", "name": "db1 disk", "kind": "host", "target": "disk:/var/lib/postgresql",
+  "agent_selector": {"host": "db1"}, "config": {"max_percent": 85}}'
+```
+
+- There is no metrics store. Each probe is one reading, compared with the limit and
+  recorded in the check's normal history. This is a threshold alert, not a graph.
+- `cpu` and `memory` read `/proc` and are **Linux only**. `disk` works on Linux and macOS.
+  Anywhere else the check fails with a message saying it is unsupported.
+- Memory is "used" as total minus `MemAvailable`, so cache does not count. Disk matches
+  `df`: used divided by used plus the space available to ordinary users.
+- Inside a container, `/proc` describes the host, not the container's own limits.
+- To page only on sustained load, lengthen the check's confirm window rather than the
+  interval.
+
+### Agent versions
+
+Kinds added after the first release (everything except `http`, `tcp`, `tls` and `dns`)
+need an agent that speaks protocol minor 2 or newer. Core assigns such a check only
+to agents that do, so an older agent never reports a kind it does not know as failing.
+The create response includes `agents_needing_upgrade` when a matching agent is too old,
+and the Agents page shows how far behind each agent is.
 
 ## 1. Mint an enrolment token
 

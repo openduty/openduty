@@ -12,11 +12,11 @@ const sensitive = /(auth|token|secret|key|password|cookie|session|credential)/i;
 
 const placeholder: Record<Check["kind"], string> = {
   http: "https://example.com/health", tcp: "db.example.com:5432", tls: "example.com:443", dns: "example.com",
-  icmp: "db.internal", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com",
+  icmp: "db.internal", host: "cpu", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com",
 };
 const kindLabels: Record<Check["kind"], string> = {
   http: "HTTP(S)", tcp: "TCP", tls: "TLS certificate", dns: "DNS", icmp: "Ping (ICMP)", smtp: "SMTP mail server", grpc: "gRPC health",
-  postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry",
+  postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry", host: "Host usage",
 };
 const kindHelp: Partial<Record<Check["kind"], string>> = {
   icmp: "A hostname or IP, with no port. Needs the agent host to allow unprivileged ping; the agent never uses raw sockets.",
@@ -25,6 +25,7 @@ const kindHelp: Partial<Record<Check["kind"], string>> = {
   postgres: "Checks the server speaks the PostgreSQL protocol. No login is used, so no credentials are stored.",
   redis: "Sends PING. A password-protected server still counts as up.",
   domain: "The bare domain name. Registration expiry is read from the registry (RDAP), at most hourly.",
+  host: "Usage of the machine an agent runs on. CPU and memory need a Linux agent; disk works on Linux and macOS.",
 };
 // Config keys each kind's fields own. Anything else already stored on a check
 // (for example a DNS baseline) is preserved when the check is edited.
@@ -36,6 +37,7 @@ const managedKeys: Record<string, string[]> = {
   postgres: ["require_tls"],
   redis: ["tls"],
   domain: ["warn_days"],
+  host: ["max_percent"],
 };
 
 interface Props {
@@ -60,6 +62,9 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
     count: String(cfg.count ?? ""), maxLoss: cfg.max_loss_percent === undefined ? "" : String(cfg.max_loss_percent), maxRtt: cfg.max_rtt_ms === undefined ? "" : String(cfg.max_rtt_ms),
     smtpMode: cfg.tls === true ? "tls" : cfg.starttls === true ? "starttls" : "none",
     tls: cfg.tls === true, requireTls: cfg.require_tls === true,
+    hostMetric: (existing?.kind === "host" ? String(existing.target).split(":")[0] : "cpu") as "cpu" | "memory" | "disk",
+    hostPath: existing?.kind === "host" && existing.target.startsWith("disk:") ? existing.target.slice(5) : "/",
+    maxPercent: cfg.max_percent === undefined ? "" : String(cfg.max_percent), agentLabels: "",
     service_name: String(cfg.service ?? ""), warnDays: cfg.warn_days === undefined ? "" : String(cfg.warn_days),
     expectHeaders: Object.entries((cfg.expect_headers ?? {}) as Record<string, string>).map(([k, v]) => `${k}: ${v}`).join("\n"),
   });
@@ -98,6 +103,8 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
       if (f.requireTls) config.require_tls = true;
     } else if (f.kind === "redis") {
       if (f.tls) config.tls = true;
+    } else if (f.kind === "host") {
+      if (f.maxPercent !== "") config.max_percent = whole("Alert above (%)", f.maxPercent, 1, 100);
     } else if (f.kind === "domain") {
       if (f.warnDays !== "") config.warn_days = whole("Warning period", f.warnDays, 1, 365);
     }
@@ -161,7 +168,21 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
         if (clearCreds) body.clear_secrets = true;
         await api("PATCH", `/checks/${existing.id}`, body);
       } else {
-        await api("POST", "/checks", { ...body, kind: f.kind, target: f.target, service_id: f.service || services[0]?.id });
+        let target = f.target;
+        const extra: Record<string, unknown> = {};
+        if (f.kind === "host") {
+          if (f.hostMetric === "disk" && !f.hostPath.startsWith("/")) throw new Error("Disk path must be absolute, like /var/lib");
+          target = f.hostMetric === "disk" ? `disk:${f.hostPath}` : f.hostMetric;
+          const sel: Record<string, string> = {};
+          for (const part of f.agentLabels.split(",").map((s) => s.trim()).filter(Boolean)) {
+            const i = part.indexOf("=");
+            if (i < 1 || i === part.length - 1) throw new Error(`Label "${part}" should look like key=value`);
+            sel[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+          }
+          if (Object.keys(sel).length === 0) throw new Error("Give the label that identifies the machine, for example host=db1");
+          extra.agent_selector = sel;
+        }
+        await api("POST", "/checks", { ...body, ...extra, kind: f.kind, target, service_id: f.service || services[0]?.id });
       }
       onDone();
     } catch (x) {
@@ -192,9 +213,20 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
         <Field label="Type">{(id) => <Select id={id} disabled={!!existing} value={f.kind} onChange={(e) => { const kind = e.target.value as Check["kind"]; setF({ ...f, kind, interval: kind === "domain" ? "86400" : f.kind === "domain" ? "60" : f.interval }); }}>{(Object.keys(kindLabels) as Check["kind"][]).map((k) => <option key={k} value={k}>{kindLabels[k]}</option>)}</Select>}</Field>
         <Field label="Every (seconds)">{(id) => <Input id={id} type="number" min={f.kind === "domain" ? 3600 : 10} value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })} />}</Field>
       </div>
+      {f.kind === "host" && !existing ? (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Measure">{(id) => <Select id={id} value={f.hostMetric} onChange={(e) => setF({ ...f, hostMetric: e.target.value as typeof f.hostMetric })}><option value="cpu">CPU</option><option value="memory">Memory</option><option value="disk">Disk</option></Select>}</Field>
+            {f.hostMetric === "disk" && <Field label="Path">{(id) => <Input id={id} className="font-mono" value={f.hostPath} onChange={(e) => setF({ ...f, hostPath: e.target.value })} />}</Field>}
+          </div>
+          <Field label="Machine (agent labels)" hint="Labels the agent was enrolled with, like host=db1. They must select exactly one agent, so give each machine its own label.">{(id) => <Input id={id} required className="font-mono" placeholder="host=db1" value={f.agentLabels} onChange={(e) => setF({ ...f, agentLabels: e.target.value })} />}</Field>
+          <p className="text-xs text-slate-500">{kindHelp.host}</p>
+        </div>
+      ) : (
       <Field label="Target" hint={existing ? "The target cannot be changed; create a new check instead." : http ? "Do not put credentials in the URL; use Authentication below." : kindHelp[f.kind]}>
         {(id) => <Input id={id} required disabled={!!existing} placeholder={placeholder[f.kind]} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />}
       </Field>
+      )}
       {!existing && (
         <Field label="Service" hint="Incidents from this check open on this service.">{(id) => <Select id={id} value={f.service || services[0]?.id || ""} onChange={(e) => setF({ ...f, service: e.target.value })}>{services.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>}</Field>
       )}
@@ -220,6 +252,9 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
       )}
       {f.kind === "redis" && (
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.tls} onChange={(e) => setF({ ...f, tls: e.target.checked })} /> Use TLS</label>
+      )}
+      {f.kind === "host" && (
+        <Field label="Alert above (% used)" hint="Default 90.">{(id) => <Input id={id} inputMode="numeric" placeholder="90" value={f.maxPercent} onChange={(e) => setF({ ...f, maxPercent: e.target.value })} />}</Field>
       )}
       {f.kind === "domain" && (
         <Field label="Warn when fewer than (days) remain" hint="Default 30.">{(id) => <Input id={id} inputMode="numeric" placeholder="30" value={f.warnDays} onChange={(e) => setF({ ...f, warnDays: e.target.value })} />}</Field>

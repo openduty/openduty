@@ -14,6 +14,8 @@ option go_package = "github.com/openduty/openduty/internal/agentpb";
 
 // Current protocol minor. Bump when adding anything.
 // minor 1: initial.
+// minor 2: check kinds icmp, smtp, grpc, postgres, redis, domain and host. An agent
+//          at minor 1 does not know them, so core never assigns it such a check.
 
 service Agent {
   // Enroll trades a single-use enrolment token for an agent identity and its
