@@ -60,3 +60,24 @@ func isSQLState(err error, code string) bool {
 	var pe *pgconn.PgError
 	return errors.As(err, &pe) && pe.Code == code
 }
+
+// SMSCandidate is an open incident that recently notified a phone number.
+type SMSCandidate struct{ OrgID, UserID, IncidentID string }
+
+// SMSCandidates resolves an inbound SMS/voice sender to the incidents it may act on.
+func (s *Store) SMSCandidates(ctx context.Context, phone string) ([]SMSCandidate, error) {
+	rows, err := s.pool.Query(ctx, `SELECT org_id::text, user_id::text, incident_id::text FROM sms_candidates($1)`, phone)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SMSCandidate
+	for rows.Next() {
+		var c SMSCandidate
+		if err := rows.Scan(&c.OrgID, &c.UserID, &c.IncidentID); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}

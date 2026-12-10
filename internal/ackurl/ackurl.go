@@ -106,3 +106,18 @@ func (s Signer) ShortVerify(tag string) (incidentID string, a Action, err error)
 	}
 	return f[1], Action(f[0]), nil
 }
+
+// smsAlphabet omits characters that are easy to confuse when typed from a phone screen.
+const smsAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+// SMSCode is a short per-incident code for SMS replies. It only disambiguates
+// between one person's open incidents; the sender's phone number is what
+// identifies them, so the code is not a credential.
+func (s Signer) SMSCode(incidentID string) string {
+	m := s.mac("sms|" + incidentID)
+	out := make([]byte, 4)
+	for i := range out {
+		out[i] = smsAlphabet[int(m[i])%len(smsAlphabet)]
+	}
+	return string(out)
+}

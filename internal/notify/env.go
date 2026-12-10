@@ -20,6 +20,11 @@ func FromEnv(cfg Config) map[string]Notifier {
 	if t := os.Getenv("OPENDUTY_PUSHOVER_APP_TOKEN"); t != "" {
 		add(Pushover{Cfg: cfg, Token: t})
 	}
+	if sid, tok := os.Getenv("OPENDUTY_TWILIO_ACCOUNT_SID"), os.Getenv("OPENDUTY_TWILIO_AUTH_TOKEN"); sid != "" && tok != "" {
+		api := TwilioAPI{Cfg: cfg, SID: sid, Token: tok, From: os.Getenv("OPENDUTY_TWILIO_FROM"), Base: os.Getenv("OPENDUTY_TWILIO_API_BASE")}
+		add(SMS{API: api})
+		add(Voice{API: api})
+	}
 	if a := os.Getenv("OPENDUTY_SMTP_ADDR"); a != "" {
 		add(SMTP{Addr: a, From: os.Getenv("OPENDUTY_SMTP_FROM"), Username: os.Getenv("OPENDUTY_SMTP_USER"), Password: os.Getenv("OPENDUTY_SMTP_PASSWORD")})
 	}

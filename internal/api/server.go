@@ -31,6 +31,8 @@ type Server struct {
 
 	// Push is the relay client (nil = push not configured).
 	Push *relay.Client
+	// TwilioAuthToken verifies inbound SMS/voice webhooks (Twilio-compatible providers).
+	TwilioAuthToken string
 
 	BaseURL        string
 	SessionTTL     time.Duration   // default 7 days
@@ -88,6 +90,7 @@ func (s *Server) Handler() http.Handler {
 	s.agentRoutes(mux)
 	s.contactRoutes(mux)
 	s.deviceRoutes(mux)
+	s.smsRoutes(mux)
 	if s.Extra != nil {
 		s.Extra(mux)
 	}
