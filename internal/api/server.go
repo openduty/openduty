@@ -92,6 +92,7 @@ func (s *Server) Handler() http.Handler {
 	s.deviceRoutes(mux)
 	s.smsRoutes(mux)
 	s.meRoutes(mux)
+	s.inboundRoutes(mux)
 	if s.Extra != nil {
 		s.Extra(mux)
 	}

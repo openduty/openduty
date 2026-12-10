@@ -91,3 +91,30 @@ same way against Meta's Cloud API or Twilio, or later as a built-in adapter.
 
 Vendor SDKs must not be linked into core; plain HTTP adapters are fine. An adapter that
 needs an SDK goes under `internal/notify/vendor` and is built into `openduty-notify` only.
+
+## Inbound: any JSON source, no code
+
+Point a system's webhook at `POST /api/v1/inbound/<name>` (token in `Authorization: Bearer …`, or
+`?token=…` for senders that can only set a URL) and describe its payload once:
+
+```json
+POST /api/v1/inbound-mappings
+{ "service_id": "…", "name": "uptime",
+  "config": {
+    "summary":  "{{$.monitor.name}} is {{$.monitor.status}}",
+    "dedup_key": "$.monitor.id",
+    "severity": "$.monitor.priority", "severity_map": {"P1": "critical", "P4": "info"},
+    "action": "$.event", "resolve_when": ["recovered", "up"], "ignore_when": ["test"] } }
+```
+
+- **Paths** are a small JSONPath subset: `$`, `.key`, `['odd key']`, `[0]`. No filters or wildcards, so
+  a mapping is data and cannot loop or run anything. A missing field is empty, not an error.
+- **`dedup_key`** is what makes repeats merge and a later "recovered" payload find its incident.
+  Without it every payload opens a new incident, so set it.
+- A payload that does not fit (empty summary, a resolve with no dedup key, invalid JSON) gets
+  **422 with the reason**, which is what you will see in the sender's webhook delivery log.
+- **Dry run first:** `POST /api/v1/inbound-mappings/test` with `{config, payload}` shows the title,
+  severity and action a sample would produce, and creates nothing.
+
+Each source's payload is its own: check the field names against a real delivery from that system
+before relying on a mapping.
