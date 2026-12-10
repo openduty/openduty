@@ -75,6 +75,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /webhooks/telegram", s.handleTelegram)
 	// REST
 	s.restRoutes(mux)
+	s.pingRoutes(mux)
 	if s.Extra != nil {
 		s.Extra(mux)
 	}

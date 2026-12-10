@@ -153,3 +153,22 @@ func (s *Store) IncidentOrg(ctx context.Context, incidentID string) (string, err
 	}
 	return *org, nil
 }
+
+// PingRecord is the outcome of the heartbeat hot-path statement.
+type PingRecord struct {
+	OrgID, HeartbeatID, ServiceID string
+	WasDown                       bool
+}
+
+// RecordPing applies a heartbeat ping (kind: success|start|fail) identified by
+// the SHA-256 of its token, in one statement and with no tenant context. ok is
+// false for an unknown token.
+func (s *Store) RecordPing(ctx context.Context, tokenHash []byte, kind string) (rec PingRecord, ok bool, err error) {
+	var dur *int64
+	err = s.pool.QueryRow(ctx, `SELECT org_id::text, heartbeat_id::text, service_id::text, was_down, duration_ms FROM record_ping($1, $2)`,
+		tokenHash, kind).Scan(&rec.OrgID, &rec.HeartbeatID, &rec.ServiceID, &rec.WasDown, &dur)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PingRecord{}, false, nil
+	}
+	return rec, err == nil, err
+}

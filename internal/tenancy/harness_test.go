@@ -42,6 +42,7 @@ var registry = map[string]probe{
 	"incident_event":      {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"notification":        {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"evidence":            {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"heartbeat":           {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"timer":               {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"notification_rule":   {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	// Global identity: userB belongs only to org B, so org A must not see them.

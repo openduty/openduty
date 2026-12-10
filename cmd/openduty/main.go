@@ -22,7 +22,9 @@ import (
 	"github.com/openduty/openduty/internal/api"
 	"github.com/openduty/openduty/internal/core"
 	"github.com/openduty/openduty/internal/db"
+	"github.com/openduty/openduty/internal/heartbeat"
 	"github.com/openduty/openduty/internal/incident"
+	"github.com/openduty/openduty/internal/investigate"
 	"github.com/openduty/openduty/internal/tenancy"
 	"github.com/openduty/openduty/internal/timerq"
 	"github.com/openduty/openduty/internal/version"
@@ -83,7 +85,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 	}
 	defer appPool.Close()
 	store := tenancy.NewStore(appPool)
-	engine := &incident.Engine{}
+	engine := &incident.Engine{Enrich: investigate.NewEnricher([]investigate.Investigator{investigate.History{}, investigate.Related{}})}
 
 	if id, err := store.EnsureDefaultOrg(ctx); err != nil {
 		return fmt.Errorf("default org: %w", err)
@@ -104,7 +106,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		defer claimPool.Close()
 		host, _ := os.Hostname()
 		w := &timerq.Worker{ID: fmt.Sprintf("%s-%d", host, os.Getpid()), Store: store, ClaimPool: claimPool,
-			Handlers:  map[string]timerq.Handler{}, // escalation etc. register here (M1)
+			Handlers:  handlers(engine),
 			ListenURL: os.Getenv("OPENDUTY_LISTEN_DATABASE_URL"), Log: log}
 		go func() { errc <- w.Run(ctx) }()
 	}
@@ -188,4 +190,12 @@ func env(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// handlers collects every timer handler core runs.
+func handlers(engine *incident.Engine) map[string]timerq.Handler {
+	h := engine.Handlers()
+	h[heartbeat.TimerKind] = heartbeat.Handler(engine)
+	h[investigate.TimerEvidenceExpiry] = investigate.ExpireHandler
+	return h
 }

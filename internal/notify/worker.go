@@ -153,7 +153,18 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 		if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
 			return err
 		}
-		p.d = Delivery{Notification: n, Address: addr, Message: w.Cfg.BuildMessage(n, title, now)}
+		msg := w.Cfg.BuildMessage(n, title, now)
+		// The first page goes out on facts alone; enrichment that has landed by
+		// the time a follow-up is sent joins it.
+		var summary string
+		if err := tx.QueryRow(ctx, `SELECT coalesce(detail_json->>'summary','') FROM incident_event
+		                             WHERE incident_id = $1::uuid AND kind = 'enrichment' ORDER BY ts DESC LIMIT 1`, n.IncidentID).Scan(&summary); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if summary != "" && n.StepIndex > 0 {
+			msg.Body += "\nContext: " + summary
+		}
+		p.d = Delivery{Notification: n, Address: addr, Message: msg}
 		return nil
 	})
 	if err != nil {

@@ -19,6 +19,7 @@ import (
 const (
 	TimerEscalate  = "escalate"
 	TimerAckExpire = "ack_expire"
+	TimerEnrich    = "enrich"
 )
 
 var (
@@ -31,6 +32,10 @@ type Engine struct {
 	AckTTL     time.Duration // default 30m
 	FlapMax    int           // opens within FlapWindow that mark a fingerprint flapping; default 5
 	FlapWindow time.Duration // default 1h
+	// Enrich, if set, runs asynchronously after an incident opens (collecting
+	// evidence). It is scheduled separately from escalation and can never delay
+	// or block a page.
+	Enrich timerq.Handler
 }
 
 // All scheduling uses the database clock (now() in SQL), never the app's, so
@@ -56,11 +61,15 @@ func (e *Engine) flapWindow() time.Duration {
 
 // Handlers returns the timer handlers to register on the timer worker.
 func (e *Engine) Handlers() map[string]timerq.Handler {
-	return map[string]timerq.Handler{
+	h := map[string]timerq.Handler{
 		TimerEscalate:           e.handleEscalate,
 		TimerAckExpire:          e.handleAckExpire,
 		schedule.RegenerateKind: schedule.RegenerateAllHandler,
 	}
+	if e.Enrich != nil {
+		h[TimerEnrich] = e.Enrich
+	}
+	return h
 }
 
 // AlertIn is one inbound event from any producer.
@@ -289,6 +298,12 @@ func (e *Engine) openIncident(ctx context.Context, tx tenancy.TenantTx, serviceI
 	}
 	if err := e.armFirstStep(ctx, tx, id, policyID, 0); err != nil {
 		return res, err
+	}
+	if e.Enrich != nil {
+		if _, err := timerq.Schedule(ctx, tx, timerq.Spec{Kind: TimerEnrich, SubjectID: id, Delay: time.Second,
+			MaxAttempts: 2, DedupeKey: "enrich:" + id}); err != nil {
+			return res, err
+		}
 	}
 	res.IncidentID, res.Status = id, "triggered"
 	return res, nil
