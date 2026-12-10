@@ -1,0 +1,102 @@
+"use client";
+
+import clsx from "clsx";
+import { ArrowLeft } from "lucide-react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
+import useSWR from "swr";
+import { HistoryChart } from "@/components/history-chart";
+import { Card, CardHeader, EmptyState, ErrorNote, PageHeader, Spinner, Table, Td } from "@/components/ui";
+import { fetcher } from "@/lib/api";
+import type { Check, CheckHistory } from "@/lib/api";
+import { dur, fullTime, timeAgo } from "@/lib/format";
+
+const ranges = ["24h", "7d", "30d"] as const;
+const windowSeconds = { "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400 };
+
+function Detail() {
+  const id = useSearchParams().get("id") ?? "";
+  const [range, setRange] = useState<CheckHistory["range"]>("24h");
+  const { data, error } = useSWR<CheckHistory>(id ? `/checks/${id}/history?range=${range}` : null, fetcher, { refreshInterval: 30000, keepPreviousData: true });
+  const { data: list } = useSWR<{ checks: Check[] }>("/checks", fetcher);
+  const check = list?.checks.find((c) => c.id === id);
+
+  if (!id) return <ErrorNote error="No check selected." />;
+  if (error) return <ErrorNote error={error} />;
+  if (!data) return <Spinner />;
+
+  return (
+    <>
+      <Link href="/checks/" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-900 dark:hover:text-slate-100">
+        <ArrowLeft className="h-4 w-4" aria-hidden /> Checks
+      </Link>
+      <PageHeader
+        title={check?.name ?? "Check"}
+        description={check && <span className="font-mono text-xs">{check.kind.toUpperCase()} {check.target}</span>}
+      />
+
+      <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {ranges.map((r) => {
+          const u = data.uptime[r];
+          return (
+            <Card key={r} className="p-4">
+              <p className="text-xs uppercase tracking-wide text-slate-500">Uptime, {r}</p>
+              <p className={clsx("mt-1 text-2xl font-semibold tabular-nums", u.percent !== null && u.percent < 99 && "text-amber-600", u.percent !== null && u.percent < 90 && "text-red-600")}>
+                {u.percent === null ? "No data" : `${u.percent.toFixed(u.percent >= 99.995 ? 0 : 2)}%`}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                {u.percent === null ? "Nothing observed yet" : u.coverage < 0.95 ? `Based on ${dur(u.coverage * windowSeconds[r])} of data; the rest of the window had no results` : "Full coverage"}
+              </p>
+            </Card>
+          );
+        })}
+      </div>
+
+      <Card className="mb-6">
+        <CardHeader
+          title="Response time"
+          subtitle={`Down means ${data.confirm_quorum} agent${data.confirm_quorum === 1 ? "" : "s"} failing at once, the same rule that pages.`}
+          action={
+            <div role="tablist" aria-label="Range" className="flex gap-1">
+              {ranges.map((r) => (
+                <button key={r} role="tab" aria-selected={range === r} onClick={() => setRange(r)}
+                  className={clsx("rounded-md px-2.5 py-1 text-xs font-medium", range === r ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900" : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800")}>
+                  {r}
+                </button>
+              ))}
+            </div>
+          }
+        />
+        <div className="p-4"><HistoryChart series={data.series} range={data.range} /></div>
+      </Card>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader title="Recent failures" />
+          {data.recent_failures.length === 0 ? <EmptyState title="No failures in this range" /> : (
+            <Table head={["When", "Agent", "Error"]}>
+              {data.recent_failures.map((f, i) => (
+                <tr key={i}><Td className="whitespace-nowrap text-slate-500" ><span title={fullTime(f.ts)}>{timeAgo(f.ts)}</span></Td><Td>{f.agent}</Td><Td className="font-mono text-xs">{f.error || "failed"}</Td></tr>
+              ))}
+            </Table>
+          )}
+        </Card>
+        <Card>
+          <CardHeader title="Data gaps" subtitle="Periods an agent could not report. Not counted as up or down." />
+          {data.gaps.length === 0 ? <EmptyState title="No gaps" /> : (
+            <Table head={["Agent", "From", "Lost"]}>
+              {data.gaps.map((g, i) => (
+                <tr key={i}><Td>{g.agent}</Td><Td className="whitespace-nowrap text-slate-500">{fullTime(g.from)}</Td><Td>{g.dropped} results</Td></tr>
+              ))}
+            </Table>
+          )}
+        </Card>
+      </div>
+    </>
+  );
+}
+
+export default function Page() {
+  return <Suspense><Detail /></Suspense>;
+}

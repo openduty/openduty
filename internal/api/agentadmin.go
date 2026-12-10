@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -20,6 +21,7 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/agents/enrolments", s.with(tenancy.ActionManage, s.createEnrolment))
 	mux.HandleFunc("POST /api/v1/agents/{id}/revoke", s.with(tenancy.ActionManage, s.revokeAgent))
 	mux.HandleFunc("GET /api/v1/checks", s.with(tenancy.ActionRead, s.listChecks))
+	mux.HandleFunc("GET /api/v1/checks/{id}/history", s.with(tenancy.ActionRead, s.checkHistory))
 	mux.HandleFunc("POST /api/v1/checks", s.with(tenancy.ActionManage, s.createCheck))
 	mux.HandleFunc("POST /api/v1/checks/{id}/baseline", s.with(tenancy.ActionManage, s.acceptBaseline))
 }
@@ -237,4 +239,23 @@ func (s *Server) acceptBaseline(ctx context.Context, tx tenancy.TenantTx, _ stri
 		return nil, 0, err
 	}
 	return map[string]string{"baseline": *observed}, http.StatusOK, nil
+}
+
+// checkHistory returns uptime, a response-time series, recent failures and agent
+// gaps for one check. range is 24h (default), 7d or 30d.
+func (s *Server) checkHistory(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	rng := r.URL.Query().Get("range")
+	if rng == "" {
+		rng = "24h"
+	}
+	h, err := checks.CheckHistory(ctx, tx, r.PathValue("id"), rng, time.Now())
+	switch {
+	case errors.Is(err, checks.ErrNotFound):
+		return nil, 0, notFound("check not found")
+	case err != nil && strings.Contains(err.Error(), "range must"):
+		return nil, 0, bad(err.Error())
+	case err != nil:
+		return nil, 0, bad("invalid check id")
+	}
+	return h, http.StatusOK, nil
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { Plus, Radar } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 import useSWR from "swr";
 import { Badge, Button, Card, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, Table, Td } from "@/components/ui";
@@ -31,7 +32,7 @@ export default function Checks() {
           <Table head={["Check", "Target", "State", "Agents", "Every"]}>
             {data.checks.map((c) => (
               <tr key={c.id}>
-                <Td><p className="font-medium">{c.name}</p>{c.quorum_suggestion && <p className="max-w-xs text-xs text-amber-600">{c.quorum_suggestion}</p>}</Td>
+                <Td><Link href={`/checks/detail/?id=${c.id}`} className="font-medium hover:text-brand-600 hover:underline">{c.name}</Link>{c.quorum_suggestion && <p className="max-w-xs text-xs text-amber-600">{c.quorum_suggestion}</p>}</Td>
                 <Td><span className="mr-2 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs uppercase dark:bg-slate-800">{c.kind}</span><span className="break-all font-mono text-xs">{c.target}</span></Td>
                 <Td><Badge tone={stateTone[c.state] ?? "slate"}>{c.state}</Badge></Td>
                 <Td>{c.assigned_agents} <span className="text-xs text-slate-500">(needs {c.confirm_quorum})</span></Td>

@@ -202,3 +202,12 @@ export interface AuditEntry {
   action: string;
   subject: string;
 }
+
+export interface CheckHistory {
+  range: "24h" | "7d" | "30d";
+  confirm_quorum: number;
+  uptime: Record<"24h" | "7d" | "30d", { percent: number | null; coverage: number }>;
+  series: { t: string; total: number; failed: number; avg_ms: number; max_ms: number; down_pct: number }[];
+  recent_failures: { ts: string; agent: string; error: string }[];
+  gaps: { agent: string; from: string; to: string; dropped: number }[];
+}
