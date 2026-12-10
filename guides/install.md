@@ -70,8 +70,13 @@ Run on a developer machine against the same commands the workflows use:
   deliberately misspelled directive is reported, so the check can fail.
 - `actionlint` on both workflows.
 
-**Not run:** the GitHub Actions workflows themselves, cosign signing and
-verification, pushes to the registry, multi-arch image builds (only the host
-architecture was built), and the units under a booted systemd (only parsed).
-Expect to fix small things the first time a tag is pushed, and pin the
-third-party actions by commit SHA if your policy requires it.
+The CI workflow (tests, `govulncheck` per artifact, chart, unit verification and
+image checks) has run on GitHub and passes. Its first runs failed on the
+vulnerabilities above, which is what the scan is for.
+
+**Not run:** the release workflow, which only runs when a version tag is pushed:
+cosign signing and verification, pushes to the registry, and multi-arch image
+builds (CI builds the host architecture only). The units have been parsed by
+`systemd-analyze verify` but not run under a booted systemd. Expect to fix small
+things the first time a tag is pushed, and pin the third-party actions by commit
+SHA if your policy requires it.
