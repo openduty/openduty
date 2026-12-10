@@ -10,7 +10,35 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
+  # Nothing is published unless every artifact scans clean at the tagged commit.
+  vulncheck:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        artifact: [openduty, openduty-notify, openduty-agent, openduty-relay]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -trimpath -o "bin/${{ matrix.artifact }}" "./cmd/${{ matrix.artifact }}"
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - run: govulncheck -mode=binary "bin/${{ matrix.artifact }}"
+
+  # Created once, here, so the four binary jobs below only ever upload to it.
+  release:
+    needs: vulncheck
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --title "${{ github.ref_name }}" --generate-notes
+
   binaries:
+    needs: release
     runs-on: ubuntu-latest
     permissions:
       contents: write   # attach to the GitHub release
@@ -43,9 +71,10 @@ jobs:
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" --generate-notes dist/* 2>/dev/null || gh release upload "${{ github.ref_name }}" dist/* --clobber
+        run: gh release upload "${{ github.ref_name }}" dist/* --clobber
 
   images:
+    needs: vulncheck
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -56,6 +85,8 @@ jobs:
         artifact: [openduty, openduty-notify, openduty-agent, openduty-relay]
     steps:
       - uses: actions/checkout@v4
+      - name: Lower-case the registry namespace (GHCR rejects upper case)
+        run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: sigstore/cosign-installer@v3
@@ -73,13 +104,14 @@ jobs:
           build-args: |
             CMD=${{ matrix.artifact }}
             VERSION=${{ github.ref_name }}
-          tags: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.artifact }}:${{ github.ref_name }}
+          tags: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.artifact }}:${{ github.ref_name }}
           provenance: true
           sbom: true
       - name: Sign the image by digest
-        run: cosign sign --yes "${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.artifact }}@${{ steps.build.outputs.digest }}"
+        run: cosign sign --yes "${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.artifact }}@${{ steps.build.outputs.digest }}"
 
   chart:
+    needs: vulncheck
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -87,6 +119,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+      - name: Lower-case the registry namespace (GHCR rejects upper case)
+        run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
       - uses: azure/setup-helm@v4
       - uses: sigstore/cosign-installer@v3
       - name: Package and push the chart
@@ -97,6 +131,6 @@ jobs:
           v="${VERSION#v}"
           echo "${{ github.token }}" | helm registry login "${{ env.REGISTRY }}" -u "${{ github.actor }}" --password-stdin
           helm package deploy/helm/openduty --version "$v" --app-version "$VERSION" -d dist
-          helm push "dist/openduty-${v}.tgz" "oci://${{ env.REGISTRY }}/${{ github.repository_owner }}/charts" 2>&1 | tee push.log
+          helm push "dist/openduty-${v}.tgz" "oci://${{ env.REGISTRY }}/${{ env.OWNER }}/charts" 2>&1 | tee push.log
           digest=$(awk '/Digest:/ {print $2}' push.log)
-          cosign sign --yes "${{ env.REGISTRY }}/${{ github.repository_owner }}/charts/openduty@${digest}"
+          cosign sign --yes "${{ env.REGISTRY }}/${{ env.OWNER }}/charts/openduty@${digest}"

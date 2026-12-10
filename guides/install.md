@@ -53,9 +53,25 @@ versions old, and the agents page shows who is behind.
 
 ## What has and has not been run
 
-The Helm chart passes `helm lint` and renders. The GitHub Actions workflows pass
-`actionlint`. **They have not been executed**: nothing here has been pushed, so
-the CI job, the release job, cosign signing, the registry pushes and
-`govulncheck` have not run, and the systemd units have not been through
-`systemd-analyze verify`. Expect to fix small things the first time they run, and
-pin the third-party actions by commit SHA if your policy requires it.
+Run on a developer machine against the same commands the workflows use:
+
+- `govulncheck` on each of the four linked binaries. It found 17 known
+  vulnerabilities in the core and agent (gRPC, `x/net`, `x/crypto`) and 4 in the
+  notify binary (`x/crypto`); the dependencies were upgraded and all four binaries
+  now scan clean. The release workflow runs the same scan first and publishes
+  nothing if it fails.
+- The full release build matrix (4 artifacts x linux/darwin x amd64/arm64) and
+  its checksums, with the version stamped into every binary.
+- All four container images: they build, run as `nonroot`, and report their version
+  with every capability dropped and a read-only filesystem.
+- `helm lint`, `helm template`, and packaging with an app version (the image tag
+  follows it).
+- `systemd-analyze verify` on every unit in a Debian container: no warnings, and a
+  deliberately misspelled directive is reported, so the check can fail.
+- `actionlint` on both workflows.
+
+**Not run:** the GitHub Actions workflows themselves, cosign signing and
+verification, pushes to the registry, multi-arch image builds (only the host
+architecture was built), and the units under a booted systemd (only parsed).
+Expect to fix small things the first time a tag is pushed, and pin the
+third-party actions by commit SHA if your policy requires it.

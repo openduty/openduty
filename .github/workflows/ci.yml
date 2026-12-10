@@ -65,3 +65,37 @@ jobs:
       - uses: azure/setup-helm@v4
       - run: helm lint deploy/helm/openduty --set existingSecret=ci
       - run: helm template ci deploy/helm/openduty --set existingSecret=ci --set agent.enabled=true --set agent.enrolmentTokenSecret=ci --set relay.enabled=true > /dev/null
+
+  systemd:
+    # Catches misspelled or unknown directives in the shipped units.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify every unit
+        run: |
+          set -euo pipefail
+          for u in openduty openduty-agent openduty-migrate openduty-notify openduty-relay; do sudo useradd --system -M "$u" 2>/dev/null || true; done
+          for b in openduty openduty-notify openduty-agent openduty-relay; do printf '#!/bin/sh\n' | sudo tee "/usr/local/bin/$b" >/dev/null; sudo chmod +x "/usr/local/bin/$b"; done
+          sudo mkdir -p /etc/openduty; for f in openduty migrate agent relay notify; do sudo touch "/etc/openduty/$f.env"; done
+          sudo cp deploy/systemd/*.service /etc/systemd/system/
+          fail=0
+          for u in deploy/systemd/*.service; do
+            out=$(systemd-analyze verify "/etc/systemd/system/$(basename "$u")" 2>&1) || true
+            if [ -n "$out" ]; then echo "$u:"; echo "$out"; fail=1; fi
+          done
+          exit $fail
+
+  images:
+    # Every release image must build, run as non-root and report its version.
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        artifact: [openduty, openduty-notify, openduty-agent, openduty-relay]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --build-arg CMD=${{ matrix.artifact }} --build-arg VERSION=v0.0.0-ci -t "img:ci" .
+      - name: Non-root with no capabilities, and the version is stamped
+        run: |
+          set -euo pipefail
+          [ "$(docker inspect -f '{{.Config.User}}' img:ci)" = "nonroot:nonroot" ]
+          [ "$(docker run --rm --cap-drop=ALL --read-only --security-opt no-new-privileges img:ci --version)" = "v0.0.0-ci" ]
