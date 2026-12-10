@@ -1,0 +1,204 @@
+// A small typed client for the OpenDuty REST API. The session token lives in
+// sessionStorage: it is gone when the tab closes, and is never put in a URL.
+
+const TOKEN = "od.token";
+const ORG = "od.org";
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+export const session = {
+  get token(): string | null {
+    return typeof window === "undefined" ? null : window.sessionStorage.getItem(TOKEN);
+  },
+  set token(v: string | null) {
+    if (v) window.sessionStorage.setItem(TOKEN, v);
+    else window.sessionStorage.removeItem(TOKEN);
+  },
+  get org(): string | null {
+    return typeof window === "undefined" ? null : window.sessionStorage.getItem(ORG);
+  },
+  set org(v: string | null) {
+    if (v) window.sessionStorage.setItem(ORG, v);
+    else window.sessionStorage.removeItem(ORG);
+  },
+};
+
+let onUnauthorized: () => void = () => {};
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorized = fn;
+}
+
+export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (session.token) headers["Authorization"] = `Bearer ${session.token}`;
+  if (session.org) headers["X-OpenDuty-Org"] = session.org;
+  let res: Response;
+  try {
+    res = await fetch(`/api/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch {
+    throw new ApiError(0, "Cannot reach the server");
+  }
+  if (res.status === 401 && path !== "/auth/login") onUnauthorized();
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    /* not JSON */
+  }
+  if (!res.ok) {
+    const msg = (data as { error?: string } | null)?.error ?? `Request failed (${res.status})`;
+    throw new ApiError(res.status, msg);
+  }
+  return data as T;
+}
+
+export const fetcher = <T,>(path: string) => api<T>("GET", path);
+
+// ---- types ----
+
+export type Role = "owner" | "admin" | "responder" | "viewer";
+
+export interface Me {
+  user: { id: string; name: string; email: string };
+  org_id: string;
+  role: Role;
+  orgs: { id: string; name: string; slug: string; role: Role }[];
+  can: { respond: boolean; manage: boolean };
+}
+
+export type IncidentState = "triggered" | "acknowledged" | "resolved" | "suppressed";
+
+export interface Incident {
+  id: string;
+  service_id: string;
+  title: string;
+  state: IncidentState;
+  urgency: "high" | "low";
+  source: string;
+  triggered_at: string;
+  acked_at?: string;
+  resolved_at?: string;
+  resolution_note?: string;
+}
+
+export interface TimelineEvent {
+  ts: string;
+  kind: string;
+  actor: string;
+  detail: Record<string, unknown> | null;
+}
+
+export interface Evidence {
+  investigator: string;
+  collected_at: string;
+  expires_at: string;
+  body: Record<string, unknown>;
+}
+
+export interface IncidentDetail {
+  incident: Incident;
+  timeline: TimelineEvent[];
+  evidence: Evidence[];
+}
+
+export interface Service {
+  id: string;
+  name: string;
+  slug: string;
+  escalation_policy_id: string;
+  auto_resolve: boolean;
+}
+
+export interface PolicyStep {
+  step_index: number;
+  delay_seconds: number;
+  target_kind: "user" | "schedule";
+  target_id: string;
+}
+
+export interface Policy {
+  id: string;
+  name: string;
+  repeat_count: number;
+  steps: PolicyStep[];
+}
+
+export interface Schedule {
+  id: string;
+  name: string;
+  timezone: string;
+}
+
+export interface Member {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+}
+
+export interface Agent {
+  id: string;
+  name: string;
+  state: "active" | "revoked";
+  version: string;
+  protocol_minor: number;
+  protocol_lag: number;
+  last_seen_at: string | null;
+  stale: boolean;
+  assignments: number;
+  clock_skew_ms: number;
+  clock_skew_flag: boolean;
+  warnings: string[] | null;
+  labels: Record<string, string>;
+}
+
+export interface Check {
+  id: string;
+  name: string;
+  kind: "http" | "tcp" | "tls" | "dns";
+  target: string;
+  state: string;
+  confirm_quorum: number;
+  interval_seconds: number;
+  assigned_agents: number;
+  quorum_suggestion?: string;
+}
+
+export interface Heartbeat {
+  id: string;
+  service_id: string;
+  name: string;
+  state: string;
+  interval_seconds: number;
+  grace_seconds: number;
+  last_ping_at: string | null;
+  expected_by: string;
+}
+
+export interface ContactMethod {
+  id: string;
+  kind: string;
+  address: string;
+}
+
+export interface NotificationRule {
+  id: string;
+  contact_method_id: string;
+  kind: string;
+  delay_seconds: number;
+  urgency: "high" | "low";
+  scope: "default" | "org";
+}
+
+export interface AuditEntry {
+  ts: string;
+  actor: string;
+  action: string;
+  subject: string;
+}

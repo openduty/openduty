@@ -194,3 +194,25 @@ func TestWebAgentsPanelShowsStaleSkewAndProtocolLag(t *testing.T) {
 		t.Fatal("label was not escaped")
 	}
 }
+
+func TestMeAndMembersEndpoints(t *testing.T) {
+	e := newEnv(t)
+	var me struct {
+		User struct{ ID, Email string }
+		Role string
+		Can  map[string]bool
+		Orgs []struct {
+			ID string `json:"id"`
+		}
+	}
+	e.call("GET", "/api/v1/me", e.token, nil, 200, &me)
+	if me.User.ID != e.user || me.Role != "owner" || !me.Can["manage"] || len(me.Orgs) != 1 {
+		t.Fatalf("%+v", me)
+	}
+	var m struct{ Members []struct{ ID, Role string } }
+	e.call("GET", "/api/v1/members", e.token, nil, 200, &m)
+	if len(m.Members) != 1 || m.Members[0].ID != e.user {
+		t.Fatalf("%+v", m)
+	}
+	e.call("GET", "/api/v1/me", "", nil, 401, nil)
+}

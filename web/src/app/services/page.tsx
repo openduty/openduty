@@ -1,0 +1,148 @@
+"use client";
+
+import { Plus } from "lucide-react";
+import { useState } from "react";
+import useSWR from "swr";
+import { Badge, Button, Card, CardHeader, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, Table, Td, useToast } from "@/components/ui";
+import { api, fetcher } from "@/lib/api";
+import type { Policy, Schedule, Service, Member } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+
+export default function Services() {
+  const { me } = useAuth();
+  const { data, error, mutate } = useSWR<{ services: Service[] }>("/services", fetcher);
+  const { data: pol, mutate: mutatePol } = useSWR<{ escalation_policies: Policy[] }>("/escalation-policies", fetcher);
+  const [svcOpen, setSvcOpen] = useState(false);
+  const [polOpen, setPolOpen] = useState(false);
+  const [token, setToken] = useState<{ service: string; value: string } | null>(null);
+  const toast = useToast();
+  const policies = pol?.escalation_policies ?? [];
+  const polName = new Map(policies.map((p) => [p.id, p.name]));
+
+  async function mint(s: Service) {
+    try {
+      const r = await api<{ ingest_token: string }>("POST", `/services/${s.id}/tokens`, {});
+      setToken({ service: s.name, value: r.ingest_token });
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Failed", "err");
+    }
+  }
+
+  return (
+    <>
+      <PageHeader
+        title="Services"
+        description="Each service has an escalation policy and its own ingest tokens."
+        actions={me.can.manage && <Button onClick={() => setSvcOpen(true)}><Plus className="h-4 w-4" />New service</Button>}
+      />
+      <Card>
+        {error ? <div className="p-4"><ErrorNote error={error} /></div> : !data ? <Spinner /> : data.services.length === 0 ? (
+          <EmptyState title="No services yet">Create an escalation policy, then a service to start receiving alerts.</EmptyState>
+        ) : (
+          <Table head={["Service", "Escalation policy", "Auto-resolve", ""]}>
+            {data.services.map((s) => (
+              <tr key={s.id}>
+                <Td><p className="font-medium">{s.name}</p><p className="font-mono text-xs text-slate-500">{s.slug}</p></Td>
+                <Td>{polName.get(s.escalation_policy_id) ?? "—"}</Td>
+                <Td>{s.auto_resolve ? <Badge tone="green">On</Badge> : <Badge>Off</Badge>}</Td>
+                <Td className="text-right">{me.can.manage && <Button variant="secondary" size="sm" onClick={() => mint(s)}>New ingest token</Button>}</Td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Card>
+
+      <div className="mt-8">
+        <Card>
+          <CardHeader title="Escalation policies" action={me.can.manage && <Button variant="secondary" size="sm" onClick={() => setPolOpen(true)}><Plus className="h-4 w-4" />New policy</Button>} />
+          {policies.length === 0 ? <EmptyState title="No policies">A policy decides who is notified, in what order, and how long to wait.</EmptyState> : (
+            <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+              {policies.map((p) => (
+                <li key={p.id} className="px-4 py-3">
+                  <p className="font-medium">{p.name} <span className="font-normal text-slate-500">· repeats {p.repeat_count}×</span></p>
+                  <ol className="mt-1 space-y-0.5 text-sm text-slate-600 dark:text-slate-300">
+                    {p.steps.map((st) => (
+                      <li key={st.step_index}>Step {st.step_index + 1}: {st.delay_seconds === 0 ? "immediately" : `after ${st.delay_seconds / 60} min`} → {st.target_kind}</li>
+                    ))}
+                  </ol>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+
+      <NewService open={svcOpen} onClose={() => setSvcOpen(false)} policies={policies} onDone={() => { setSvcOpen(false); mutate(); }} />
+      <NewPolicy open={polOpen} onClose={() => setPolOpen(false)} onDone={() => { setPolOpen(false); mutatePol(); }} />
+      <Modal open={!!token} onClose={() => setToken(null)} title={`Ingest token for ${token?.service}`}>
+        <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">Copy this now. It is shown once and only its hash is stored.</p>
+        {token && <CopyField value={token.value} />}
+        <div className="mt-4 flex justify-end"><Button onClick={() => setToken(null)}>Done</Button></div>
+      </Modal>
+    </>
+  );
+}
+
+function NewService({ open, onClose, policies, onDone }: { open: boolean; onClose: () => void; policies: Policy[]; onDone: () => void }) {
+  const [f, setF] = useState({ name: "", slug: "", policy: "" });
+  const [err, setErr] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <Modal open={open} onClose={onClose} title="New service">
+      <form className="space-y-4" onSubmit={async (e) => {
+        e.preventDefault(); setBusy(true); setErr(null);
+        try { await api("POST", "/services", { name: f.name, slug: f.slug, escalation_policy_id: f.policy || policies[0]?.id }); setF({ name: "", slug: "", policy: "" }); onDone(); }
+        catch (x) { setErr(x); } finally { setBusy(false); }
+      }}>
+        {err !== null && <ErrorNote error={err} />}
+        <Field label="Name">{(id) => <Input id={id} required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value, slug: f.slug || e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") })} />}</Field>
+        <Field label="Slug" hint="Lowercase letters, numbers and dashes.">{(id) => <Input id={id} required pattern="[a-z0-9\-]+" value={f.slug} onChange={(e) => setF({ ...f, slug: e.target.value })} />}</Field>
+        <Field label="Escalation policy" hint={policies.length === 0 ? "Create a policy first." : undefined}>
+          {(id) => <Select id={id} required value={f.policy || policies[0]?.id || ""} onChange={(e) => setF({ ...f, policy: e.target.value })}>{policies.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</Select>}
+        </Field>
+        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy} disabled={policies.length === 0}>Create</Button></div>
+      </form>
+    </Modal>
+  );
+}
+
+function NewPolicy({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
+  const { data: sch } = useSWR<{ schedules: Schedule[] }>(open ? "/schedules" : null, fetcher);
+  const { data: mem } = useSWR<{ members: Member[] }>(open ? "/members" : null, fetcher);
+  const [name, setName] = useState("");
+  const [repeat, setRepeat] = useState("1");
+  const [steps, setSteps] = useState([{ delay: "0", kind: "schedule", target: "" }]);
+  const [err, setErr] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const targets = (k: string) => (k === "schedule" ? (sch?.schedules ?? []).map((s) => ({ id: s.id, name: s.name })) : (mem?.members ?? []).map((m) => ({ id: m.id, name: m.name || m.email })));
+  return (
+    <Modal open={open} onClose={onClose} title="New escalation policy">
+      <form className="space-y-4" onSubmit={async (e) => {
+        e.preventDefault(); setBusy(true); setErr(null);
+        try {
+          await api("POST", "/escalation-policies", {
+            name, repeat_count: Number(repeat),
+            steps: steps.map((s) => ({ delay_seconds: Number(s.delay) * 60, target_kind: s.kind, target_id: s.target || targets(s.kind)[0]?.id })),
+          });
+          setName(""); setSteps([{ delay: "0", kind: "schedule", target: "" }]); onDone();
+        } catch (x) { setErr(x); } finally { setBusy(false); }
+      }}>
+        {err !== null && <ErrorNote error={err} />}
+        <Field label="Name">{(id) => <Input id={id} required value={name} onChange={(e) => setName(e.target.value)} />}</Field>
+        <Field label="Repeat the whole policy" hint="Times to start over if nobody acknowledges.">{(id) => <Input id={id} type="number" min={0} max={9} value={repeat} onChange={(e) => setRepeat(e.target.value)} />}</Field>
+        {steps.map((s, i) => (
+          <fieldset key={i} className="space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+            <legend className="px-1 text-xs font-medium text-slate-500">Step {i + 1}</legend>
+            <div className="grid grid-cols-3 gap-2">
+              <Field label="Wait (min)">{(id) => <Input id={id} type="number" min={0} value={s.delay} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, delay: e.target.value } : x)))} />}</Field>
+              <Field label="Notify">{(id) => <Select id={id} value={s.kind} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, kind: e.target.value, target: "" } : x)))}><option value="schedule">Schedule</option><option value="user">Person</option></Select>}</Field>
+              <Field label="Who">{(id) => <Select id={id} value={s.target || targets(s.kind)[0]?.id || ""} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, target: e.target.value } : x)))}>{targets(s.kind).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</Select>}</Field>
+            </div>
+          </fieldset>
+        ))}
+        <Button type="button" variant="ghost" size="sm" onClick={() => setSteps([...steps, { delay: "15", kind: "user", target: "" }])}><Plus className="h-4 w-4" />Add step</Button>
+        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy}>Create</Button></div>
+      </form>
+    </Modal>
+  );
+}

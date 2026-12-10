@@ -31,6 +31,8 @@ jobs:
         run: |
           PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d openduty -v ON_ERROR_STOP=1 \
             -v owner_pw=ownerpw -v app_pw=apppw -v claim_pw=claimpw -f deploy/bootstrap.sql
+          # Only the chaos test needs this: it creates a scratch schema.
+          PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d openduty -c "GRANT CREATE ON DATABASE openduty TO openduty_owner"
       - run: go vet ./...
       - name: Test (race detector, real Postgres)
         env:

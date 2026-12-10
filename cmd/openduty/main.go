@@ -39,6 +39,7 @@ import (
 	"github.com/openduty/openduty/internal/status"
 	"github.com/openduty/openduty/internal/tenancy"
 	"github.com/openduty/openduty/internal/timerq"
+	"github.com/openduty/openduty/internal/ui"
 	"github.com/openduty/openduty/internal/version"
 	"github.com/openduty/openduty/internal/watchdog"
 	"github.com/openduty/openduty/internal/web"
@@ -226,6 +227,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		mux.Handle("/", apiSrv.Handler())
 		if roles.Has(core.RoleWeb) {
 			// Exact-path UI routes take precedence over the API's catch-all.
+			mux.Handle(ui.Prefix+"/", ui.Handler())
 			(&web.Server{Store: store, Engine: engine, BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080")}).Routes(mux)
 		}
 		mux.Handle("/metrics", metricsAuth(os.Getenv("OPENDUTY_METRICS_TOKEN"), selfmon.MetricsHandler(appPool)))

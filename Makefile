@@ -1,4 +1,9 @@
-.PHONY: build test lint itest
+.PHONY: build test lint itest ui
+# Build the web UI (needs Node) and embed it; plain `go build` still works without it.
+ui:
+	cd web && npm ci && npm run build
+	find internal/ui/dist -mindepth 1 ! -name placeholder.html -delete
+	cp -R web/out/. internal/ui/dist/
 build:
 	go build ./...
 test:

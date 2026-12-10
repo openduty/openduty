@@ -1,1 +1,6 @@
 docs/
+web/node_modules/
+web/.next/
+web/out/
+internal/ui/dist/*
+!internal/ui/dist/placeholder.html
