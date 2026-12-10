@@ -117,6 +117,9 @@ func (s *Server) restRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/v1/services", s.with(tenancy.ActionRead, s.listServices))
 	mux.HandleFunc("POST /api/v1/services", s.with(tenancy.ActionManage, s.createService))
+	mux.HandleFunc("PATCH /api/v1/services/{id}", s.with(tenancy.ActionManage, s.updateService))
+	mux.HandleFunc("GET /api/v1/incidents/{id}/review", s.with(tenancy.ActionRead, s.getReview))
+	mux.HandleFunc("PUT /api/v1/incidents/{id}/review", s.with(tenancy.ActionRespond, s.putReview))
 	mux.HandleFunc("POST /api/v1/services/{id}/tokens", s.with(tenancy.ActionManage, s.rotateServiceToken))
 
 	mux.HandleFunc("GET /api/v1/escalation-policies", s.with(tenancy.ActionRead, s.listPolicies))
@@ -164,6 +167,7 @@ type incidentJSON struct {
 	State       string     `json:"state"`
 	Urgency     string     `json:"urgency"`
 	Severity    string     `json:"severity"`
+	RunbookURL  string     `json:"runbook_url,omitempty"`
 	Source      string     `json:"source"`
 	TriggeredAt time.Time  `json:"triggered_at"`
 	AckedAt     *time.Time `json:"acked_at,omitempty"`
@@ -171,10 +175,11 @@ type incidentJSON struct {
 	Note        *string    `json:"resolution_note,omitempty"`
 }
 
-const incidentCols = `id::text, service_id::text, title, state, urgency, severity, source, triggered_at, acked_at, resolved_at, resolution_note`
+const incidentCols = `id::text, service_id::text, title, state, urgency, severity, source, triggered_at, acked_at, resolved_at, resolution_note,
+	coalesce((SELECT s.runbook_url FROM service s WHERE s.id = incident.service_id), '')`
 
 func scanIncident(row pgx.Row) (i incidentJSON, err error) {
-	err = row.Scan(&i.ID, &i.ServiceID, &i.Title, &i.State, &i.Urgency, &i.Severity, &i.Source, &i.TriggeredAt, &i.AckedAt, &i.ResolvedAt, &i.Note)
+	err = row.Scan(&i.ID, &i.ServiceID, &i.Title, &i.State, &i.Urgency, &i.Severity, &i.Source, &i.TriggeredAt, &i.AckedAt, &i.ResolvedAt, &i.Note, &i.RunbookURL)
 	return
 }
 
@@ -277,19 +282,19 @@ func (s *Server) resolveIncident(ctx context.Context, tx tenancy.TenantTx, uid s
 // ---- services ----
 
 func (s *Server) listServices(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
-	rows, err := tx.Query(ctx, `SELECT id::text, name, slug, escalation_policy_id::text, auto_resolve FROM service ORDER BY name`)
+	rows, err := tx.Query(ctx, `SELECT id::text, name, slug, escalation_policy_id::text, auto_resolve, coalesce(runbook_url,'') FROM service ORDER BY name`)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, name, slug, pol string
+		var id, name, slug, pol, runbook string
 		var auto bool
-		if err := rows.Scan(&id, &name, &slug, &pol, &auto); err != nil {
+		if err := rows.Scan(&id, &name, &slug, &pol, &auto, &runbook); err != nil {
 			return nil, 0, err
 		}
-		out = append(out, map[string]any{"id": id, "name": name, "slug": slug, "escalation_policy_id": pol, "auto_resolve": auto})
+		out = append(out, map[string]any{"id": id, "name": name, "slug": slug, "escalation_policy_id": pol, "auto_resolve": auto, "runbook_url": runbook})
 	}
 	return map[string]any{"services": out}, http.StatusOK, rows.Err()
 }
@@ -312,17 +317,21 @@ func (s *Server) createService(ctx context.Context, tx tenancy.TenantTx, _ strin
 		Name, Slug         string
 		EscalationPolicyID string `json:"escalation_policy_id"`
 		AutoResolve        *bool  `json:"auto_resolve"`
+		RunbookURL         string `json:"runbook_url"`
 	}
 	if err := decodeBody(r, &in); err != nil || in.Name == "" || in.Slug == "" || in.EscalationPolicyID == "" {
 		return nil, 0, bad("name, slug and escalation_policy_id are required")
+	}
+	if err := validateRunbookURL(in.RunbookURL); err != nil {
+		return nil, 0, bad(err.Error())
 	}
 	auto := true
 	if in.AutoResolve != nil {
 		auto = *in.AutoResolve
 	}
 	var id string
-	if err := tx.QueryRow(ctx, `INSERT INTO service (org_id, name, slug, escalation_policy_id, auto_resolve)
-	                            VALUES ($1::uuid,$2,$3,$4::uuid,$5) RETURNING id::text`, tx.OrgID(), in.Name, in.Slug, in.EscalationPolicyID, auto).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO service (org_id, name, slug, escalation_policy_id, auto_resolve, runbook_url)
+	                            VALUES ($1::uuid,$2,$3,$4::uuid,$5,$6) RETURNING id::text`, tx.OrgID(), in.Name, in.Slug, in.EscalationPolicyID, auto, nilIfEmpty(in.RunbookURL)).Scan(&id); err != nil {
 		return nil, 0, bad("could not create service (duplicate slug or unknown policy)")
 	}
 	tok, err := mintServiceToken(ctx, tx, id)

@@ -1,14 +1,14 @@
 "use client";
 
-import { ArrowLeft, Sparkles } from "lucide-react";
+import { ArrowLeft, BookOpen, FileText, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import useSWR from "swr";
-import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Modal, PageHeader, Spinner, useToast } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, Textarea, useToast } from "@/components/ui";
 import { StateBadge, UrgencyBadge } from "@/components/status";
 import { api, fetcher } from "@/lib/api";
-import type { IncidentDetail } from "@/lib/api";
+import type { IncidentDetail, ReviewResp } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { fullTime, timeAgo } from "@/lib/format";
 
@@ -59,6 +59,11 @@ function Detail() {
           <span className="flex flex-wrap items-center gap-2">
             <StateBadge state={inc.state} /> <UrgencyBadge urgency={inc.urgency} />
             <span>via {inc.source} · triggered {timeAgo(inc.triggered_at)}</span>
+            {inc.runbook_url && (
+              <a href={inc.runbook_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-500 hover:underline">
+                <BookOpen className="h-3.5 w-3.5" aria-hidden />Runbook
+              </a>
+            )}
           </span>
         }
         actions={
@@ -120,6 +125,8 @@ function Detail() {
         </div>
       </div>
 
+      <ReviewCard id={id} canWrite={me.can.respond} resolved={inc.state === "resolved"} />
+
       <Modal open={snooze} onClose={() => setSnooze(false)} title="Snooze incident">
         <form onSubmit={(e) => { e.preventDefault(); act("snooze", { minutes: Number(minutes) }); }} className="space-y-4">
           <Field label="Snooze for (minutes)" hint="Notifications resume after this, unless the incident is resolved first.">
@@ -132,6 +139,69 @@ function Detail() {
         </form>
       </Modal>
     </>
+  );
+}
+
+function ReviewCard({ id, canWrite, resolved }: { id: string; canWrite: boolean; resolved: boolean }) {
+  const toast = useToast();
+  const { data, error, mutate } = useSWR<ReviewResp>(`/incidents/${id}/review`, fetcher);
+  const [editing, setEditing] = useState(false);
+  const [body, setBody] = useState("");
+  const [status, setStatus] = useState<"draft" | "final">("draft");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  if (error) return <div className="mt-6"><ErrorNote error={error} /></div>;
+  if (!data) return null;
+  const { review } = data;
+
+  // Re-read first: the draft is built from the timeline, which may have moved since the page loaded.
+  async function edit() {
+    setErr(null);
+    try {
+      const fresh = (await mutate()) ?? data;
+      if (!fresh) return;
+      setBody(fresh.review.body); setStatus(fresh.review.status); setEditing(true);
+    } catch (x) { setErr(x); }
+  }
+  async function save() {
+    setBusy(true); setErr(null);
+    try {
+      await api("PUT", `/incidents/${id}/review`, { body, status });
+      toast(status === "final" ? "Review saved as final" : "Review saved");
+      setEditing(false); await mutate();
+    } catch (x) { setErr(x); } finally { setBusy(false); }
+  }
+
+  return (
+    <Card className="mt-6">
+      <CardHeader
+        title={<span className="inline-flex items-center gap-2"><FileText className="h-4 w-4" aria-hidden />Post-incident review {review.saved ? <Badge tone={review.status === "final" ? "green" : "amber"}>{review.status === "final" ? "Final" : "Draft"}</Badge> : <Badge>Not started</Badge>}</span>}
+        subtitle={review.saved ? (review.updated_by ? `Last saved by ${review.updated_by}${review.updated_at ? ` · ${timeAgo(review.updated_at)}` : ""}` : undefined) : "A starting draft is built from the timeline. Nothing is saved until you save it."}
+        action={canWrite && !editing && <Button variant="secondary" size="sm" onClick={edit}>{review.saved ? "Edit review" : "Start review"}</Button>}
+      />
+      {editing ? (
+        <div className="space-y-3 p-4">
+          {err !== null && <ErrorNote error={err} />}
+          <Textarea aria-label="Review (Markdown)" rows={24} className="font-mono text-xs" value={body} onChange={(e) => setBody(e.target.value)} />
+          <p className="text-xs text-slate-500">The table and timeline are a snapshot from when the draft was made. If the incident has moved on since, use &ldquo;Replace with a fresh draft&rdquo; and re-apply your notes.</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button type="button" variant="ghost" size="sm" onClick={() => { if (!confirm("Replace the text with a fresh draft from the timeline? Your edits in the box will be lost.")) return; setBody(data.draft); }}>Replace with a fresh draft</Button>
+            <div className="flex items-center gap-2">
+              <Select aria-label="Status" className="w-40" value={status} onChange={(e) => setStatus(e.target.value as "draft" | "final")}>
+                <option value="draft">Draft</option>
+                <option value="final" disabled={!resolved}>Final{resolved ? "" : " (resolve first)"}</option>
+              </Select>
+              <Button type="button" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button>
+              <Button type="button" loading={busy} onClick={save}>Save review</Button>
+            </div>
+          </div>
+        </div>
+      ) : review.saved ? (
+        <pre className="max-h-[32rem] overflow-auto whitespace-pre-wrap p-4 font-mono text-xs">{review.body}</pre>
+      ) : (
+        <p className="p-4 text-sm text-slate-500">No review has been written for this incident yet.</p>
+      )}
+    </Card>
   );
 }
 

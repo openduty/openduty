@@ -87,6 +87,9 @@ export type AlertRule = {
   expires_at: string | null; expired: boolean;
 };
 
+export type Review = { saved: boolean; body: string; status: "draft" | "final"; updated_at: string | null; updated_by: string };
+export type ReviewResp = { review: Review; draft: string; resolved: boolean };
+
 export interface Incident {
   id: string;
   service_id: string;
@@ -94,6 +97,7 @@ export interface Incident {
   state: IncidentState;
   urgency: "high" | "low";
   severity?: string;
+  runbook_url?: string;
   source: string;
   triggered_at: string;
   acked_at?: string;
@@ -127,6 +131,7 @@ export interface Service {
   slug: string;
   escalation_policy_id: string;
   auto_resolve: boolean;
+  runbook_url: string;
 }
 
 export interface PolicyStep {

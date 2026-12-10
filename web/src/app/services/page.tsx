@@ -1,6 +1,6 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { ExternalLink, Plus } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
 import { Badge, Button, Card, CardHeader, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, useToast, DataTable } from "@/components/ui";
@@ -13,6 +13,7 @@ export default function Services() {
   const { data, error, mutate } = useSWR<{ services: Service[] }>("/services", fetcher);
   const { data: pol, mutate: mutatePol } = useSWR<{ escalation_policies: Policy[] }>("/escalation-policies", fetcher);
   const [svcOpen, setSvcOpen] = useState(false);
+  const [editSvc, setEditSvc] = useState<Service | null>(null);
   const [polOpen, setPolOpen] = useState(false);
   const [token, setToken] = useState<{ service: string; value: string } | null>(null);
   const toast = useToast();
@@ -42,8 +43,16 @@ export default function Services() {
           <DataTable rows={data.services} rowKey={(s) => s.id} columns={[
             { header: "Service", sort: (s) => s.name, cell: (s) => <><p className="font-medium">{s.name}</p><p className="font-mono text-xs text-slate-500">{s.slug}</p></> },
             { header: "Escalation policy", sort: (s) => polName.get(s.escalation_policy_id), cell: (s) => polName.get(s.escalation_policy_id) ?? "—" },
+            { header: "Runbook", sort: (s) => s.runbook_url, cell: (s) => s.runbook_url
+              ? <a href={s.runbook_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-500 hover:underline">Open<ExternalLink className="h-3 w-3" aria-hidden /></a>
+              : <span className="text-slate-400">—</span> },
             { header: "Auto-resolve", sort: (s) => s.auto_resolve, cell: (s) => (s.auto_resolve ? <Badge tone="green">On</Badge> : <Badge>Off</Badge>) },
-            { header: "", className: "text-right", cell: (s) => me.can.manage && <Button variant="secondary" size="sm" onClick={() => mint(s)}>New ingest token</Button> },
+            { header: "", className: "text-right whitespace-nowrap", cell: (s) => me.can.manage && (
+              <>
+                <Button variant="ghost" size="sm" onClick={() => setEditSvc(s)}>Edit</Button>
+                <Button variant="secondary" size="sm" onClick={() => mint(s)}>New ingest token</Button>
+              </>
+            ) },
           ]} />
         )}
       </Card>
@@ -69,6 +78,7 @@ export default function Services() {
       </div>
 
       <NewService open={svcOpen} onClose={() => setSvcOpen(false)} policies={policies} onDone={() => { setSvcOpen(false); mutate(); }} />
+      <EditService svc={editSvc} onClose={() => setEditSvc(null)} onDone={() => { setEditSvc(null); mutate(); }} />
       <NewPolicy open={polOpen} onClose={() => setPolOpen(false)} onDone={() => { setPolOpen(false); mutatePol(); }} />
       <Modal open={!!token} onClose={() => setToken(null)} title={`Ingest token for ${token?.service}`}>
         <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">Copy this now. It is shown once and only its hash is stored.</p>
@@ -80,14 +90,14 @@ export default function Services() {
 }
 
 function NewService({ open, onClose, policies, onDone }: { open: boolean; onClose: () => void; policies: Policy[]; onDone: () => void }) {
-  const [f, setF] = useState({ name: "", slug: "", policy: "" });
+  const [f, setF] = useState({ name: "", slug: "", policy: "", runbook: "" });
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   return (
     <Modal open={open} onClose={onClose} title="New service">
       <form className="space-y-4" onSubmit={async (e) => {
         e.preventDefault(); setBusy(true); setErr(null);
-        try { await api("POST", "/services", { name: f.name, slug: f.slug, escalation_policy_id: f.policy || policies[0]?.id }); setF({ name: "", slug: "", policy: "" }); onDone(); }
+        try { await api("POST", "/services", { name: f.name, slug: f.slug, escalation_policy_id: f.policy || policies[0]?.id, runbook_url: f.runbook }); setF({ name: "", slug: "", policy: "", runbook: "" }); onDone(); }
         catch (x) { setErr(x); } finally { setBusy(false); }
       }}>
         {err !== null && <ErrorNote error={err} />}
@@ -96,9 +106,34 @@ function NewService({ open, onClose, policies, onDone }: { open: boolean; onClos
         <Field label="Escalation policy" hint={policies.length === 0 ? "Create a policy first." : undefined}>
           {(id) => <Select id={id} required value={f.policy || policies[0]?.id || ""} onChange={(e) => setF({ ...f, policy: e.target.value })}>{policies.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</Select>}
         </Field>
+        <Field label="Runbook link (optional)" hint="Shown on this service's incidents so responders can open it in one click.">{(id) => <Input id={id} type="url" placeholder="https://wiki.example.com/runbooks/checkout" value={f.runbook} onChange={(e) => setF({ ...f, runbook: e.target.value })} />}</Field>
         <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy} disabled={policies.length === 0}>Create</Button></div>
       </form>
     </Modal>
+  );
+}
+
+function EditService({ svc, onClose, onDone }: { svc: Service | null; onClose: () => void; onDone: () => void }) {
+  // Keyed on the service so the fields reset when a different one is opened.
+  return <Modal open={!!svc} onClose={onClose} title={svc ? `Edit ${svc.name}` : "Edit service"}>{svc && <EditServiceForm key={svc.id} svc={svc} onClose={onClose} onDone={onDone} />}</Modal>;
+}
+
+function EditServiceForm({ svc, onClose, onDone }: { svc: Service; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({ name: svc.name, runbook: svc.runbook_url, auto: svc.auto_resolve });
+  const [err, setErr] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <form className="space-y-4" onSubmit={async (e) => {
+      e.preventDefault(); setBusy(true); setErr(null);
+      try { await api("PATCH", `/services/${svc.id}`, { name: f.name, runbook_url: f.runbook, auto_resolve: f.auto }); onDone(); }
+      catch (x) { setErr(x); } finally { setBusy(false); }
+    }}>
+      {err !== null && <ErrorNote error={err} />}
+      <Field label="Name">{(id) => <Input id={id} required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />}</Field>
+      <Field label="Runbook link" hint="Shown on this service's incidents. Leave empty for none.">{(id) => <Input id={id} type="url" placeholder="https://wiki.example.com/runbooks/checkout" value={f.runbook} onChange={(e) => setF({ ...f, runbook: e.target.value })} />}</Field>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.auto} onChange={(e) => setF({ ...f, auto: e.target.checked })} />Resolve incidents automatically when the source says the problem is gone</label>
+      <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy}>Save</Button></div>
+    </form>
   );
 }
 
