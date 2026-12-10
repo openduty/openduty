@@ -211,6 +211,9 @@ func (a *Agent) flush(stream grpc.BidiStreamingClient[agentpb.AgentMessage, agen
 	if len(entries) == 0 && gap == nil {
 		return nil
 	}
+	// A batch is either entirely results produced while disconnected (replayed)
+	// or entirely live ones, so the batch-level flag is accurate.
+	entries = uniformPrefix(entries)
 	var seq uint64
 	_ = a.State.Update(func(s *State) { s.BatchSeq++; seq = s.BatchSeq })
 	b := &agentpb.ResultBatch{BatchSeq: seq}
@@ -240,4 +243,15 @@ func (a *Agent) flush(stream grpc.BidiStreamingClient[agentpb.AgentMessage, agen
 	case <-time.After(15 * time.Second):
 		return errors.New("ack timeout")
 	}
+}
+
+// uniformPrefix returns the longest leading run of entries that share the same
+// Offline value.
+func uniformPrefix(es []Entry) []Entry {
+	for i := 1; i < len(es); i++ {
+		if es[i].Offline != es[0].Offline {
+			return es[:i]
+		}
+	}
+	return es
 }

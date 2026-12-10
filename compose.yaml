@@ -49,8 +49,11 @@ services:
       # first start (or run a dedicated migrate job) in locked-down deployments.
       OPENDUTY_OWNER_DATABASE_URL: postgres://openduty_owner:${OPENDUTY_OWNER_PASSWORD:-dev-owner-change-me}@postgres:5432/openduty
       OPENDUTY_LISTEN: ":8080"
+      OPENDUTY_GRPC_LISTEN: ":9090"
     ports:
       - "127.0.0.1:8080:8080"
+      # Agent protocol. Remote agents need this reachable, behind TLS (see guides/agents.md).
+      - "9090:9090"
     healthcheck:
       test: ["CMD", "/app", "--healthcheck"]
       interval: 5s
@@ -72,13 +75,23 @@ services:
     security_opt: ["no-new-privileges:true"]
 
   # Separate container even in single-host installs: one code path, one
-  # security posture. Enrolment is not implemented yet (M3), so the agent is
-  # behind a profile:  docker compose --profile agent up
+  # security posture. It only dials out. Create an enrolment token first
+  # (POST /api/v1/agents/enrolments), then:
+  #   OPENDUTY_ENROL_TOKEN=odenr_... docker compose --profile agent up agent
+  # The token is single-use; the identity is kept in the agentdata volume.
   agent:
     profiles: ["agent"]
     build: { context: ., args: { CMD: openduty-agent } }
     restart: unless-stopped
-    command: ["--server=http://openduty:8080", "--token=${OPENDUTY_AGENT_TOKEN:-}"]
+    environment:
+      OPENDUTY_SERVER: openduty:9090
+      OPENDUTY_ENROL_TOKEN: ${OPENDUTY_ENROL_TOKEN:-}
+      OPENDUTY_STATE_DIR: /data
+      # Plaintext only because this is the private compose network. Remote
+      # agents must use TLS (the default).
+      OPENDUTY_INSECURE: "true"
+    volumes:
+      - agentdata:/data
     depends_on:
       openduty: { condition: service_healthy }
     cap_drop: [ALL]
@@ -87,3 +100,4 @@ services:
 
 volumes:
   pgdata:
+  agentdata:
