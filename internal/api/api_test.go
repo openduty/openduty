@@ -50,6 +50,8 @@ type env struct {
 
 func uniq(p string) string { return fmt.Sprintf("%s-%d", p, time.Now().UnixNano()) }
 
+func uniqN() int64 { return time.Now().UnixNano() }
+
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	ownerURL, appURL, claimURL := os.Getenv("OPENDUTY_TEST_OWNER_URL"), os.Getenv("OPENDUTY_TEST_APP_URL"), os.Getenv("OPENDUTY_TEST_CLAIM_URL")

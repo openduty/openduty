@@ -172,3 +172,26 @@ func (s *Store) RecordPing(ctx context.Context, tokenHash []byte, kind string) (
 	}
 	return rec, err == nil, err
 }
+
+// ResolveGitHubRoute maps a GitHub App installation and repository
+// ("owner/name") to the org and service that should be paged.
+func (s *Store) ResolveGitHubRoute(ctx context.Context, installation int64, repo string) (orgID, serviceID string, ok bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT org_id::text, service_id::text FROM resolve_github_route($1, $2)`, installation, repo).Scan(&orgID, &serviceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	return orgID, serviceID, err == nil, err
+}
+
+// GitHubInstallationOrg returns the org an installation already routes into,
+// or "" if it is unclaimed.
+func (s *Store) GitHubInstallationOrg(ctx context.Context, installation int64) (string, error) {
+	var org *string
+	if err := s.pool.QueryRow(ctx, `SELECT github_installation_org($1)::text`, installation).Scan(&org); err != nil {
+		return "", err
+	}
+	if org == nil {
+		return "", nil
+	}
+	return *org, nil
+}

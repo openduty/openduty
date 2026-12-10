@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/openduty/openduty/internal/api"
 	"github.com/openduty/openduty/internal/core"
 	"github.com/openduty/openduty/internal/db"
+	"github.com/openduty/openduty/internal/github"
 	"github.com/openduty/openduty/internal/heartbeat"
 	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/investigate"
@@ -153,6 +155,9 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		apiSrv := &api.Server{Store: store, Engine: engine, Signer: ackurl.Signer{Secret: []byte(secret)}, Log: log,
 			BaseURL:     env("OPENDUTY_BASE_URL", "http://localhost:8080"),
 			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TelegramSecret: os.Getenv("OPENDUTY_TELEGRAM_WEBHOOK_SECRET")}
+		if gs := os.Getenv("OPENDUTY_GITHUB_WEBHOOK_SECRET"); gs != "" {
+			apiSrv.GitHub = &github.Handler{Store: store, Engine: engine, Secret: gs}
+		}
 		mux := http.NewServeMux()
 		mux.Handle("/", apiSrv.Handler())
 		if roles.Has(core.RoleWeb) {
@@ -232,6 +237,9 @@ func handlers(engine *incident.Engine) map[string]timerq.Handler {
 	h := engine.Handlers()
 	h[heartbeat.TimerKind] = heartbeat.Handler(engine)
 	h[investigate.TimerEvidenceExpiry] = investigate.ExpireHandler
+	if api := githubClient(); api != nil {
+		h[github.TimerEvidence] = github.EvidenceHandler(api)
+	}
 	return h
 }
 
@@ -258,4 +266,26 @@ func metricsAuth(token string, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// githubClient is configured only when an App id and private key are given;
+// without them webhooks still page, just without log evidence.
+func githubClient() github.API {
+	id, keyPath := os.Getenv("OPENDUTY_GITHUB_APP_ID"), os.Getenv("OPENDUTY_GITHUB_APP_KEY_FILE")
+	if id == "" || keyPath == "" {
+		return nil
+	}
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return nil
+	}
+	pemBytes, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil
+	}
+	key, err := github.ParseKey(pemBytes)
+	if err != nil {
+		return nil
+	}
+	return &github.Client{AppID: n, Key: key, BaseURL: os.Getenv("OPENDUTY_GITHUB_API_URL")}
 }

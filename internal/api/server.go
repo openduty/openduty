@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/openduty/openduty/internal/ackurl"
+	"github.com/openduty/openduty/internal/github"
 	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/tenancy"
 )
@@ -28,10 +29,11 @@ type Server struct {
 	Log    *slog.Logger
 
 	BaseURL        string
-	SessionTTL     time.Duration // default 7 days
-	SlackSecret    string        // Slack signing secret for interactivity callbacks
-	TelegramSecret string        // value Telegram sends in X-Telegram-Bot-Api-Secret-Token
-	MaxBody        int64         // default 1 MiB
+	SessionTTL     time.Duration   // default 7 days
+	GitHub         *github.Handler // nil disables /webhooks/github
+	SlackSecret    string          // Slack signing secret for interactivity callbacks
+	TelegramSecret string          // value Telegram sends in X-Telegram-Bot-Api-Secret-Token
+	MaxBody        int64           // default 1 MiB
 	Now            func() time.Time
 	Extra          func(mux *http.ServeMux) // optional: extra routes (heartbeats, GitHub, ...)
 }
@@ -73,9 +75,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /a/{token}", s.handleActionPerform)
 	mux.HandleFunc("POST /webhooks/slack", s.handleSlack)
 	mux.HandleFunc("POST /webhooks/telegram", s.handleTelegram)
+	mux.HandleFunc("POST /webhooks/github", s.handleGitHub)
 	// REST
 	s.restRoutes(mux)
 	s.pingRoutes(mux)
+	s.githubRoutes(mux)
 	if s.Extra != nil {
 		s.Extra(mux)
 	}
