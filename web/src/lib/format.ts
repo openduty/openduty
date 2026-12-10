@@ -16,6 +16,16 @@ export function dur(totalSeconds: number): string {
   return `${Math.floor(h / 24)}d`;
 }
 
+/** A measured duration for reports: 45s, 4m 12s, 1h 03m, 2d 4h. Null (nothing to average) is a dash. */
+export function span(seconds?: number | null): string {
+  if (seconds == null) return "—";
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, "0")}m`;
+  return `${Math.floor(s / 86400)}d ${Math.floor(s / 3600) % 24}h`;
+}
+
 export function fullTime(iso?: string | null): string {
   return iso ? new Date(iso).toLocaleString() : "—";
 }

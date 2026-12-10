@@ -90,6 +90,19 @@ export type AlertRule = {
 export type Review = { saved: boolean; body: string; status: "draft" | "final"; updated_at: string | null; updated_by: string };
 export type ReviewResp = { review: Review; draft: string; resolved: boolean };
 
+export type AnalyticsStats = {
+  incidents: number; resolved: number; open: number; paged: number; high_urgency: number; acknowledged: number;
+  mtta_mean_seconds: number | null; mtta_median_seconds: number | null;
+  resolved_paged: number; mttr_mean_seconds: number | null; mttr_median_seconds: number | null;
+};
+export type Analytics = {
+  period: { from: string; to: string };
+  summary: { alerts: number; stats: AnalyticsStats };
+  daily: { day: string; incidents: number; alerts: number }[];
+  services: (AnalyticsStats & { id: string; name: string; alerts: number })[];
+  people: { id: string; name: string; incidents_paged: number; night_incidents_paged: number; acknowledged: number; resolved: number; on_call_hours: number }[];
+};
+
 export interface Incident {
   id: string;
   service_id: string;

@@ -59,6 +59,7 @@ database records it can send that one page twice, never zero times.
 - [Notification channels and the delivery webhook](guides/integrations.md)
 - [Alert rules: drop, route, re-prioritise and group alerts](guides/alert-rules.md)
 - [Runbook links and post-incident reviews](guides/runbooks-and-reviews.md)
+- [Analytics: response times, alert volume and on-call load](guides/analytics.md)
 - [Check agents](guides/agents.md) and [how many checks one instance handles](guides/check-capacity.md)
 - [Push notifications and the mobile app contract](guides/push-and-mobile.md)
 - [SMS, voice and LLM explanations](guides/notifications.md)
