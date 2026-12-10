@@ -41,19 +41,35 @@ func (s *Server) getMe(ctx context.Context, tx tenancy.TenantTx, userID string, 
 	}, http.StatusOK, nil
 }
 
-func (s *Server) listMembers(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
+func (s *Server) listMembers(ctx context.Context, tx tenancy.TenantTx, userID string, _ *http.Request) (any, int, error) {
 	rows, err := tx.Query(ctx, `SELECT u.id::text, u.name, u.email, m.role FROM membership m JOIN app_user u ON u.id = m.user_id ORDER BY u.name`)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
-	out := []map[string]string{}
+	out := []map[string]any{}
+	ids := []string{}
 	for rows.Next() {
 		var id, name, email, role string
 		if err := rows.Scan(&id, &name, &email, &role); err != nil {
 			return nil, 0, err
 		}
-		out = append(out, map[string]string{"id": id, "name": name, "email": email, "role": role})
+		out = append(out, map[string]any{"id": id, "name": name, "email": email, "role": role})
+		ids = append(ids, id)
 	}
-	return map[string]any{"members": out}, http.StatusOK, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	rows.Close()
+	// Who has two-factor on is for the people who can reset it.
+	if me, err := tx.RoleOf(ctx, userID); err == nil && tenancy.Can(me, tenancy.ActionManage) {
+		on, err := s.Store.TwoFactorEnabledAmong(ctx, ids)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, m := range out {
+			m["two_factor"] = on[m["id"].(string)]
+		}
+	}
+	return map[string]any{"members": out}, http.StatusOK, nil
 }

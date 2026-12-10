@@ -5,7 +5,7 @@ import { useState } from "react";
 import useSWR from "swr";
 import { Badge, Button, Card, CardHeader, CopyField, EmptyState, ErrorNote, Field, Input, PageHeader, Select, Spinner, useToast } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
-import type { ContactMethod, NotificationRule } from "@/lib/api";
+import type { ContactMethod, NotificationRule, TwoFactorStatus } from "@/lib/api";
 import { dur } from "@/lib/format";
 
 const kinds = [
@@ -86,6 +86,7 @@ export default function Settings() {
         </Card>
         <ReminderCard methods={methods} />
         <CalendarCard />
+        <TwoFactorCard />
       </div>
     </>
   );
@@ -168,6 +169,78 @@ function CalendarCard() {
               <Button size="sm" onClick={make}>{data.enabled ? "Make a new address" : "Make calendar address"}</Button>
               {data.enabled && <Button size="sm" variant="ghost" onClick={revoke}>Revoke</Button>}
             </div>
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function TwoFactorCard() {
+  const toast = useToast();
+  const { data: st, mutate } = useSWR<TwoFactorStatus>("/me/two-factor", fetcher);
+  const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null);
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [code, setCode] = useState("");
+  const [mode, setMode] = useState<"" | "regenerate" | "disable">("");
+  const [err, setErr] = useState<unknown>(null);
+
+  const guard = async (fn: () => Promise<void>) => {
+    setErr(null);
+    try { await fn(); } catch (x) { setErr(x); }
+  };
+  const reset = () => { setSetup(null); setCode(""); setMode(""); setErr(null); };
+
+  return (
+    <Card>
+      <CardHeader title="Two-factor authentication" subtitle="Ask for a code from an authenticator app after your password. Signing in through single sign-on is protected by your identity provider instead." />
+      <div className="space-y-3 p-4">
+        {!st ? <Spinner /> : !st.available ? (
+          <p className="text-sm text-slate-500">Not available: the server has no OPENDUTY_SIGNING_SECRET, which is needed to keep authenticator secrets safe.</p>
+        ) : (
+          <>
+            <p className="text-sm">
+              {st.enabled ? <><Badge tone="green">On</Badge> <span className="ml-2 text-slate-500">{st.recovery_left} recovery code{st.recovery_left === 1 ? "" : "s"} left</span></> : <Badge tone="slate">Off</Badge>}
+            </p>
+            {err !== null && <ErrorNote error={err} />}
+            {codes && (
+              <div className="space-y-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-800 dark:bg-amber-950">
+                <p className="font-medium">Save these recovery codes now. They are shown once, and each works once if you lose your authenticator.</p>
+                <pre className="select-all font-mono text-sm">{codes.join("\n")}</pre>
+                <Button size="sm" variant="secondary" onClick={() => setCodes(null)}>I have saved them</Button>
+              </div>
+            )}
+            {!st.enabled && !setup && !codes && (
+              <Button size="sm" onClick={() => guard(async () => { setSetup(await api("POST", "/me/two-factor/setup")); })}>Set up</Button>
+            )}
+            {!st.enabled && setup && (
+              <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void guard(async () => {
+                const r = await api<{ recovery_codes: string[] }>("POST", "/me/two-factor/enable", { code: code.trim() });
+                setCodes(r.recovery_codes); reset(); await mutate(); toast("Two-factor authentication is on");
+              }); }}>
+                <p className="text-sm text-slate-600 dark:text-slate-300">Add this account to your authenticator app by entering the key (or opening the link on your phone), then type the 6-digit code it shows.</p>
+                <CopyField value={setup.secret} />
+                <a className="block break-all text-xs text-brand-600 underline dark:text-brand-500" href={setup.uri}>{setup.uri}</a>
+                <Field label="Code">{(id) => <Input id={id} inputMode="numeric" autoComplete="one-time-code" required value={code} onChange={(e) => setCode(e.target.value)} />}</Field>
+                <div className="flex gap-2"><Button type="submit" size="sm">Turn on</Button><Button type="button" size="sm" variant="ghost" onClick={reset}>Cancel</Button></div>
+              </form>
+            )}
+            {st.enabled && !mode && !codes && (
+              <div className="flex gap-2">
+                <Button size="sm" variant="secondary" onClick={() => { setErr(null); setMode("regenerate"); }}>New recovery codes</Button>
+                <Button size="sm" variant="danger" onClick={() => { setErr(null); setMode("disable"); }}>Turn off</Button>
+              </div>
+            )}
+            {st.enabled && mode && (
+              <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void guard(async () => {
+                if (mode === "disable") { await api("POST", "/me/two-factor/disable", { code: code.trim() }); toast("Two-factor authentication is off"); reset(); }
+                else { const r = await api<{ recovery_codes: string[] }>("POST", "/me/two-factor/recovery-codes", { code: code.trim() }); setCodes(r.recovery_codes); reset(); }
+                await mutate();
+              }); }}>
+                <Field label={mode === "disable" ? "Code to turn it off" : "Code for new recovery codes"} hint="A code from your app, or a recovery code.">{(id) => <Input id={id} autoComplete="one-time-code" required autoFocus value={code} onChange={(e) => setCode(e.target.value)} />}</Field>
+                <div className="flex gap-2"><Button type="submit" size="sm" variant={mode === "disable" ? "danger" : "primary"}>{mode === "disable" ? "Turn off" : "Generate"}</Button><Button type="button" size="sm" variant="ghost" onClick={reset}>Cancel</Button></div>
+              </form>
+            )}
           </>
         )}
       </div>

@@ -21,10 +21,30 @@ export function useAuth(): AuthCtx {
   return c;
 }
 
-export async function signIn(email: string, password: string) {
-  const r = await api<{ token: string }>("POST", "/auth/login", { email, password });
-  session.token = r.token;
+async function startSession(token: string) {
+  session.token = token;
   await mutate(() => true, undefined, { revalidate: false });
+}
+
+/** Returns a challenge when the account needs a second step, otherwise signs in. */
+export async function signIn(email: string, password: string): Promise<{ challenge: string } | null> {
+  const r = await api<{ token?: string; two_factor_required?: boolean; challenge?: string }>("POST", "/auth/login", { email, password });
+  if (r.two_factor_required && r.challenge) return { challenge: r.challenge };
+  await startSession(r.token ?? "");
+  return null;
+}
+
+export async function signInSecondStep(challenge: string, code: string) {
+  const r = await api<{ token: string }>("POST", "/auth/login/2fa", { challenge, code });
+  await startSession(r.token);
+}
+
+/** Swaps the one-time cookie set by the single sign-on callback for a session. */
+let exchanging: Promise<void> | null = null;
+export function exchangeSso(): Promise<void> {
+  // One attempt only: the ticket is single use, so a repeated call (React strict mode) must share the first.
+  exchanging ??= api<{ token: string }>("POST", "/auth/oidc/exchange", {}).then((r) => startSession(r.token));
+  return exchanging;
 }
 
 export function RequireAuth({ children }: { children: ReactNode }) {

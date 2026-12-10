@@ -29,6 +29,11 @@ var registry = map[string]probe{
 	// Secrets: RLS deny-all; only reachable through SECURITY DEFINER functions.
 	"app_user_credential":      {`user_id = $1`, func(f fixture) string { return f.userB }},
 	"session":                  {`user_id = $1`, func(f fixture) string { return f.userB }},
+	"user_totp":                {`user_id = $1`, func(f fixture) string { return f.userB }},
+	"recovery_code":            {`user_id = $1`, func(f fixture) string { return f.userB }},
+	"login_challenge":          {`user_id = $1`, func(f fixture) string { return f.userB }},
+	"oidc_identity":            {`user_id = $1`, func(f fixture) string { return f.userB }},
+	"sso_ticket":               {`user_id = $1`, func(f fixture) string { return f.userB }},
 	"escalation_policy":        {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"service":                  {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"service_token":            {`org_id = $1`, func(f fixture) string { return f.orgB }},

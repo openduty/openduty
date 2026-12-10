@@ -101,30 +101,70 @@ func (s *Store) Register(ctx context.Context, orgID, email, name, password strin
 	return userID, nil
 }
 
-// Login verifies credentials and returns a new session token (shown once;
-// only its SHA-256 is stored).
-func (s *Store) Login(ctx context.Context, email, password string, ttlSeconds int) (token, userID string, err error) {
+// LoginResult is the outcome of a correct password. Exactly one of Token and
+// Challenge is set: a session, or the step-two token for an account with two-factor on.
+type LoginResult struct{ Token, UserID, Challenge string }
+
+// LoginStep verifies credentials. An account with two-factor on gets a short-lived
+// challenge instead of a session, to be exchanged with CompleteLogin and a code.
+func (s *Store) LoginStep(ctx context.Context, email, password string, ttlSeconds int) (LoginResult, error) {
+	var userID string
 	var hash *string
-	err = s.pool.QueryRow(ctx, `SELECT user_id::text, password_hash FROM get_login($1)`, email).Scan(&userID, &hash)
+	err := s.pool.QueryRow(ctx, `SELECT user_id::text, password_hash FROM get_login($1)`, email).Scan(&userID, &hash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		verifyPassword(password, dummyHash)
-		return "", "", ErrInvalidCredentials
+		return LoginResult{}, ErrInvalidCredentials
 	}
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if hash == nil || !verifyPassword(password, *hash) {
+		return LoginResult{}, ErrInvalidCredentials
+	}
+	var enabled, pending bool
+	var left int
+	if err := s.pool.QueryRow(ctx, `SELECT enabled, pending, recovery_left FROM tf_status($1::uuid)`, userID).Scan(&enabled, &pending, &left); err != nil {
+		return LoginResult{}, err
+	}
+	if enabled {
+		raw := make([]byte, 32)
+		if _, err := rand.Read(raw); err != nil {
+			return LoginResult{}, err
+		}
+		ch := base64.RawURLEncoding.EncodeToString(raw)
+		if _, err := s.pool.Exec(ctx, `SELECT challenge_create($1::uuid, $2, $3)`, userID, tokenHash(ch), challengeTTL); err != nil {
+			return LoginResult{}, err
+		}
+		return LoginResult{UserID: userID, Challenge: ch}, nil
+	}
+	token, err := s.newSession(ctx, userID, ttlSeconds)
+	return LoginResult{Token: token, UserID: userID}, err
+}
+
+// Login verifies credentials and returns a new session token (shown once; only its
+// SHA-256 is stored). It never returns a session for an account with two-factor on:
+// that is ErrSecondFactorRequired, so a caller that predates two-factor cannot bypass it.
+func (s *Store) Login(ctx context.Context, email, password string, ttlSeconds int) (token, userID string, err error) {
+	r, err := s.LoginStep(ctx, email, password, ttlSeconds)
 	if err != nil {
 		return "", "", err
 	}
-	if hash == nil || !verifyPassword(password, *hash) {
-		return "", "", ErrInvalidCredentials
+	if r.Challenge != "" {
+		return "", r.UserID, ErrSecondFactorRequired
 	}
+	return r.Token, r.UserID, nil
+}
+
+func (s *Store) newSession(ctx context.Context, userID string, ttlSeconds int) (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return "", "", err
+		return "", err
 	}
-	token = base64.RawURLEncoding.EncodeToString(raw)
+	token := base64.RawURLEncoding.EncodeToString(raw)
 	if _, err := s.pool.Exec(ctx, `SELECT create_session($1::uuid, $2, $3)`, userID, tokenHash(token), ttlSeconds); err != nil {
-		return "", "", err
+		return "", err
 	}
-	return token, userID, nil
+	return token, nil
 }
 
 // ResolveSession maps a session token to a user; "" if invalid/expired/revoked.

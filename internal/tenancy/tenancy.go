@@ -16,7 +16,11 @@ import (
 )
 
 // Store wraps a pool that connects as the (RLS-subject) application role.
-type Store struct{ pool *pgxpool.Pool }
+type Store struct {
+	pool *pgxpool.Pool
+	key  []byte           // seals authenticator seeds; see SetSigningSecret
+	now  func() time.Time // nil means time.Now; see SetClock
+}
 
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 

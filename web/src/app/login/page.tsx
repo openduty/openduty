@@ -1,45 +1,132 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import useSWR from "swr";
 import { Button, ErrorNote, Field, Input } from "@/components/ui";
-import { signIn } from "@/lib/auth";
+import { ApiError, fetcher } from "@/lib/api";
+import type { AuthConfig } from "@/lib/api";
+import { exchangeSso, signIn, signInSecondStep } from "@/lib/auth";
+
+// Only fixed texts are shown for sign-in errors, never anything from the address.
+const ssoErrors: Record<string, string> = {
+  denied: "There is no account for that sign-in. Ask an administrator to add you.",
+  no_access: "Your account does not belong to any organization yet.",
+  domain: "Accounts from that email domain are not allowed here.",
+  expired: "That sign-in took too long or was started in another browser. Please try again.",
+  provider: "The identity provider declined the sign-in.",
+  failed: "The identity provider's answer could not be verified.",
+  not_configured: "Single sign-on is not set up.",
+};
+
+// Only same-site paths are honoured, so a crafted link cannot redirect off-site.
+function nextPath(): string {
+  const next = new URLSearchParams(window.location.search).get("next") ?? "";
+  return next.startsWith("/") && !next.startsWith("//") ? next : "/incidents/";
+}
 
 function LoginForm() {
   const router = useRouter();
+  const { data: cfg } = useSWR<AuthConfig>("/auth/config", fetcher, { shouldRetryOnError: false });
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [challenge, setChallenge] = useState<string | null>(null);
+  const [code, setCode] = useState("");
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [exchangeFailed, setExchangeFailed] = useState(false);
+  // The address is not known to the static render, so it is read as an external store.
+  const search = useSyncExternalStore(() => () => {}, () => window.location.search, () => "");
+  const q = new URLSearchParams(search);
+  const returning = q.get("sso") === "1" && !exchangeFailed;
+  const [dismissed, setDismissed] = useState(false);
+  const urlNotice = exchangeFailed ? ssoErrors.expired : ssoErrors[q.get("sso_error") ?? ""] ?? null;
+  const notice = dismissed ? null : urlNotice;
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("sso") !== "1") return;
+    exchangeSso().then(
+      () => router.replace(nextPath()),
+      () => setExchangeFailed(true),
+    );
+  }, [router]);
+
+  async function run(fn: () => Promise<unknown>) {
     setBusy(true);
     setErr(null);
+    setDismissed(true);
     try {
-      await signIn(email, password);
-      // Only same-site paths are honoured, so a crafted link cannot redirect off-site.
-      const next = new URLSearchParams(window.location.search).get("next") ?? "";
-      router.replace(next.startsWith("/") && !next.startsWith("//") ? next : "/incidents/");
+      await fn();
     } catch (e) {
+      // An expired challenge or a locked account sends the person back to the right place.
+      if (e instanceof ApiError && e.status === 401 && challenge && /expired|start again/i.test(e.message)) {
+        setChallenge(null);
+        setCode("");
+      }
       setErr(e);
     } finally {
       setBusy(false);
     }
   }
 
+  const first = (e: React.FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      const step = await signIn(email, password);
+      if (step) {
+        setChallenge(step.challenge);
+        setPassword("");
+      } else router.replace(nextPath());
+    });
+  };
+  const second = (e: React.FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      await signInSecondStep(challenge ?? "", code.trim());
+      router.replace(nextPath());
+    });
+  };
+
+  const sso = cfg?.sso.enabled ? cfg.sso : null;
+  const passwords = cfg ? cfg.password : true;
+  const startUrl = sso ? `${sso.start_url}?next=${encodeURIComponent(nextPath())}` : "";
+
   return (
     <div className="flex min-h-screen items-center justify-center px-4">
-      <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-md border border-slate-200 bg-white p-8 dark:border-slate-800 dark:bg-slate-950">
+      <div className="w-full max-w-sm space-y-4 rounded-md border border-slate-200 bg-white p-8 dark:border-slate-800 dark:bg-slate-950">
         <div>
           <p aria-hidden className="font-mono text-3xl font-black tracking-tight text-brand-600 dark:text-brand-500">OPENDUTY</p>
-          <h1 className="mt-2 text-sm text-slate-500 dark:text-slate-400">Sign in to continue</h1>
+          <h1 className="mt-2 text-sm text-slate-500 dark:text-slate-400">{challenge ? "Two-factor authentication" : "Sign in to continue"}</h1>
         </div>
+        {notice && <p role="alert" className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">{notice}</p>}
         {err !== null && <ErrorNote error={err} />}
-        <Field label="Email">{(id) => <Input id={id} type="email" autoComplete="username" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>
-        <Field label="Password">{(id) => <Input id={id} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
-        <Button type="submit" loading={busy} className="w-full">Sign in</Button>
-      </form>
+        {returning ? (
+          <p className="text-sm text-slate-500">Signing you in…</p>
+        ) : challenge ? (
+          <form onSubmit={second} className="space-y-4">
+            <Field label="Code" hint="The 6-digit code from your authenticator app, or one of your recovery codes.">
+              {(id) => <Input id={id} inputMode="text" autoComplete="one-time-code" required autoFocus value={code} onChange={(e) => setCode(e.target.value)} />}
+            </Field>
+            <Button type="submit" loading={busy} className="w-full">Verify</Button>
+            <Button type="button" variant="ghost" className="w-full" onClick={() => { setChallenge(null); setCode(""); setErr(null); }}>Start again</Button>
+          </form>
+        ) : (
+          <>
+            {passwords && (
+              <form onSubmit={first} className="space-y-4">
+                <Field label="Email">{(id) => <Input id={id} type="email" autoComplete="username" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>
+                <Field label="Password">{(id) => <Input id={id} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
+                <Button type="submit" loading={busy} className="w-full">Sign in</Button>
+              </form>
+            )}
+            {sso && (
+              <a href={startUrl} className="flex w-full items-center justify-center rounded border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-100 dark:border-slate-800 dark:hover:bg-slate-900">
+                {sso.label}
+              </a>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

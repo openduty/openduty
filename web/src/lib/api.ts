@@ -43,7 +43,8 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   } catch {
     throw new ApiError(0, "Cannot reach the server");
   }
-  if (res.status === 401 && path !== "/auth/login") onUnauthorized();
+  // A 401 from the sign-in endpoints means "not signed in yet" (wrong code, spent ticket), not "signed out".
+  if (res.status === 401 && !path.startsWith("/auth/")) onUnauthorized();
   const text = await res.text();
   let data: unknown = null;
   try {
@@ -180,6 +181,20 @@ export interface Member {
   name: string;
   email: string;
   role: Role;
+  /** Only sent to people who can manage the team. */
+  two_factor?: boolean;
+}
+
+export interface AuthConfig {
+  password: boolean;
+  two_factor: boolean;
+  sso: { enabled: boolean; label: string; start_url: string };
+}
+
+export interface TwoFactorStatus {
+  available: boolean;
+  enabled: boolean;
+  recovery_left: number;
 }
 
 export interface Agent {

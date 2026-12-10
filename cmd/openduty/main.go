@@ -54,6 +54,9 @@ func main() {
 	if len(os.Args) > 2 && os.Args[1] == "push" && os.Args[2] == "register" {
 		os.Exit(runPushRegister(os.Args[3:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "auth" {
+		os.Exit(runAuth(os.Args[2:]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "import" {
 		os.Exit(runImport(os.Args[2:]))
 	}
@@ -111,6 +114,9 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 	}
 	defer appPool.Close()
 	store := tenancy.NewStore(appPool)
+	// Protects authenticator seeds and the single sign-on state cookie. Unset: two-factor
+	// and single sign-on are unavailable (the per-process fallback secret below would not survive a restart).
+	store.SetSigningSecret([]byte(os.Getenv("OPENDUTY_SIGNING_SECRET")))
 	invs := []investigate.Investigator{investigate.History{}, investigate.Related{}, investigate.AgentSpread{}}
 	if u := os.Getenv("OPENDUTY_INVESTIGATOR_URL"); u != "" {
 		invs = append(invs, investigate.External{URL: u, Secret: os.Getenv("OPENDUTY_INVESTIGATOR_SECRET"), Label: os.Getenv("OPENDUTY_INVESTIGATOR_LABEL")})
@@ -223,6 +229,11 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			StatusSingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true", StatusSubscribers: os.Getenv("OPENDUTY_SIGNING_SECRET") != "",
 			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TwilioAuthToken: os.Getenv("OPENDUTY_TWILIO_AUTH_TOKEN"),
 			VonageSignatureSecret: os.Getenv("OPENDUTY_VONAGE_SIGNATURE_SECRET"), VonageSignatureMethod: os.Getenv("OPENDUTY_VONAGE_SIGNATURE_METHOD"), TelegramSecret: os.Getenv("OPENDUTY_TELEGRAM_WEBHOOK_SECRET")}
+		sso, err := ssoFromEnv(ctx, log, store, apiSrv.BaseURL, os.Getenv("OPENDUTY_MULTI_TENANT") == "true")
+		if err != nil {
+			return err
+		}
+		apiSrv.SSO, apiSrv.DisablePasswordLogin = sso.sso, !sso.passwordLogin
 		if gs := os.Getenv("OPENDUTY_GITHUB_WEBHOOK_SECRET"); gs != "" {
 			apiSrv.GitHub = &github.Handler{Store: store, Engine: engine, Secret: gs}
 		}
@@ -237,7 +248,8 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		if roles.Has(core.RoleWeb) {
 			// Exact-path UI routes take precedence over the API's catch-all.
 			mux.Handle(ui.Prefix+"/", ui.Handler())
-			(&web.Server{Store: store, Engine: engine, BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080")}).Routes(mux)
+			(&web.Server{Store: store, Engine: engine, BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"),
+				DisablePasswordLogin: !sso.passwordLogin, SSOLabel: ssoLabel(sso.sso)}).Routes(mux)
 		}
 		mux.Handle("/metrics", metricsAuth(os.Getenv("OPENDUTY_METRICS_TOKEN"), selfmon.MetricsHandler(appPool)))
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {

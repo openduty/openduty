@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/openduty/openduty/internal/incident"
+	"github.com/openduty/openduty/internal/oidcauth"
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
@@ -30,6 +31,11 @@ type Server struct {
 	Engine     *incident.Engine
 	BaseURL    string
 	SessionTTL int // seconds; default 12h
+
+	// DisablePasswordLogin hides and refuses password sign-in (single sign-on only).
+	DisablePasswordLogin bool
+	// SSOLabel, when set, offers single sign-on on the login page with this text.
+	SSOLabel string
 }
 
 func (s *Server) ttl() int {
@@ -45,6 +51,8 @@ func (s *Server) secure() bool { return strings.HasPrefix(s.BaseURL, "https://")
 func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.loginPost)
+	mux.HandleFunc("POST /login/2fa", s.login2FA)
+	mux.HandleFunc("GET /login/sso", s.loginSSO)
 	mux.HandleFunc("POST /logout", s.logout)
 	mux.HandleFunc("GET /{$}", s.authed(s.index))
 	mux.HandleFunc("GET /incidents/{id}", s.authed(s.detail))
@@ -125,31 +133,120 @@ func (s *Server) setCookie(w http.ResponseWriter, name, val string, maxAge int) 
 		Secure: s.secure(), SameSite: http.SameSiteStrictMode})
 }
 
-func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
-	render(w, 200, "login", map[string]any{})
+// ssoErrors are the only reasons shown after a failed single sign-on; the address carries
+// a code and never the text, so nothing a stranger puts in a link is displayed.
+var ssoErrors = map[string]string{
+	"denied":         "There is no account for that sign-in. Ask an administrator to add you.",
+	"no_access":      "Your account does not belong to any organization yet.",
+	"domain":         "That email domain is not allowed to sign in here.",
+	"expired":        "The sign-in took too long or was not started here. Try again.",
+	"provider":       "The sign-in provider could not be reached or refused the request. Try again.",
+	"not_configured": "Single sign-on is not set up on this server.",
+	"failed":         "Sign-in failed. Try again.",
 }
 
-func (s *Server) loginPost(w http.ResponseWriter, r *http.Request) {
+func (s *Server) loginData(extra map[string]any) map[string]any {
+	d := map[string]any{"Password": !s.DisablePasswordLogin, "SSOLabel": s.SSOLabel}
+	for k, v := range extra {
+		d[k] = v
+	}
+	return d
+}
+
+func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
+	d := s.loginData(nil)
+	if msg, ok := ssoErrors[r.URL.Query().Get("sso_error")]; ok {
+		d["Error"] = msg
+	}
+	render(w, 200, "login", d)
+}
+
+func (s *Server) formPost(w http.ResponseWriter, r *http.Request) bool {
 	if !s.sameOrigin(r) {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
-		return
+		return false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, tok string) {
+	s.setCookie(w, sessCookie, tok, s.ttl())
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) loginPost(w http.ResponseWriter, r *http.Request) {
+	if !s.formPost(w, r) {
 		return
 	}
-	tok, _, err := s.Store.Login(r.Context(), r.PostForm.Get("email"), r.PostForm.Get("password"), s.ttl())
+	if s.DisablePasswordLogin {
+		render(w, http.StatusForbidden, "login", s.loginData(map[string]any{"Error": "Password sign-in is turned off. Use single sign-on."}))
+		return
+	}
+	res, err := s.Store.LoginStep(r.Context(), r.PostForm.Get("email"), r.PostForm.Get("password"), s.ttl())
 	if errors.Is(err, tenancy.ErrInvalidCredentials) {
-		render(w, http.StatusUnauthorized, "login", map[string]any{"Error": "Wrong email or password."})
+		render(w, http.StatusUnauthorized, "login", s.loginData(map[string]any{"Error": "Wrong email or password."}))
 		return
 	}
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	s.setCookie(w, sessCookie, tok, s.ttl())
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	if res.Challenge != "" {
+		render(w, http.StatusOK, "login2fa", map[string]any{"Challenge": res.Challenge})
+		return
+	}
+	s.startSession(w, r, res.Token)
+}
+
+// login2FA is the second step: the challenge from the password step, and a code.
+func (s *Server) login2FA(w http.ResponseWriter, r *http.Request) {
+	if !s.formPost(w, r) {
+		return
+	}
+	if s.DisablePasswordLogin {
+		render(w, http.StatusForbidden, "login", s.loginData(map[string]any{"Error": "Password sign-in is turned off. Use single sign-on."}))
+		return
+	}
+	ch := r.PostForm.Get("challenge")
+	tok, _, err := s.Store.CompleteLogin(r.Context(), ch, r.PostForm.Get("code"), s.ttl())
+	var locked *tenancy.LockedError
+	switch {
+	case err == nil:
+		s.startSession(w, r, tok)
+	case errors.Is(err, tenancy.ErrInvalidChallenge):
+		render(w, http.StatusUnauthorized, "login", s.loginData(map[string]any{"Error": "That sign-in expired. Enter your password again."}))
+	case errors.Is(err, tenancy.ErrInvalidCode):
+		render(w, http.StatusUnauthorized, "login2fa", map[string]any{"Challenge": ch, "Error": "That code is not right."})
+	case errors.As(err, &locked):
+		render(w, http.StatusTooManyRequests, "login2fa", map[string]any{"Challenge": ch, "Error": "Too many wrong codes. Try again in a few minutes."})
+	default:
+		http.Error(w, "internal error", http.StatusInternalServerError)
+	}
+}
+
+// loginSSO is where single sign-on lands: it swaps the one-time ticket cookie for a session cookie.
+func (s *Server) loginSSO(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{Name: oidcauth.TicketCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.secure(), SameSite: http.SameSiteLaxMode})
+	c, err := r.Cookie(oidcauth.TicketCookie)
+	if err != nil {
+		render(w, http.StatusUnauthorized, "login", s.loginData(map[string]any{"Error": ssoErrors["expired"]}))
+		return
+	}
+	tok, _, err := s.Store.RedeemSSOTicket(r.Context(), c.Value, s.ttl())
+	if errors.Is(err, tenancy.ErrInvalidChallenge) {
+		render(w, http.StatusUnauthorized, "login", s.loginData(map[string]any{"Error": ssoErrors["expired"]}))
+		return
+	}
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	s.startSession(w, r, tok)
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -392,9 +489,16 @@ button{font:inherit;padding:.6rem 1rem;margin:.2rem .2rem .2rem 0}input,select{f
 .err{color:#d33}
 </style><body>{{end}}
 {{define "login"}}{{template "head"}}<h1>OpenDuty</h1>
-<form method="post" action="/login"><label>Email<input name="email" type="email" autocomplete="username" required></label>
+{{if .Password}}<form method="post" action="/login"><label>Email<input name="email" type="email" autocomplete="username" required></label>
 <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-{{if .Error}}<p class="err">{{.Error}}</p>{{end}}<button>Sign in</button></form></body></html>{{end}}
+{{if .Error}}<p class="err">{{.Error}}</p>{{end}}<button>Sign in</button></form>
+{{else if .Error}}<p class="err">{{.Error}}</p>{{end}}
+{{if .SSOLabel}}<p><a href="/api/v1/auth/oidc/start?client=web">{{.SSOLabel}}</a></p>{{end}}</body></html>{{end}}
+{{define "login2fa"}}{{template "head"}}<h1>OpenDuty</h1><p>Enter the code from your authenticator app, or one of your recovery codes.</p>
+<form method="post" action="/login/2fa"><input type="hidden" name="challenge" value="{{.Challenge}}">
+<label>Code<input name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="characters" required autofocus></label>
+{{if .Error}}<p class="err">{{.Error}}</p>{{end}}<button>Sign in</button></form>
+<p><a href="/login">Start again</a></p></body></html>{{end}}
 {{define "index"}}{{template "head"}}<header><h1>Incidents</h1>
 <form method="post" action="/logout"><button>Sign out</button></form></header>
 {{if .Switcher}}<form method="post" action="/org"><select name="org" onchange="this.form.submit()">{{range .S.Orgs}}<option value="{{.ID}}" {{if eq .ID $.S.OrgID}}selected{{end}}>{{.Name}}</option>{{end}}</select><noscript><button>Switch</button></noscript></form>{{end}}

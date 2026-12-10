@@ -134,11 +134,15 @@ func (s *Server) restRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if s.DisablePasswordLogin {
+		httpErrCode(w, http.StatusForbidden, "password_disabled", "password sign-in is turned off; use single sign-on")
+		return
+	}
 	var in struct{ Email, Password string }
 	if !s.decode(w, r, &in) {
 		return
 	}
-	tok, uid, err := s.Store.Login(r.Context(), in.Email, in.Password, s.sessionTTL())
+	res, err := s.Store.LoginStep(r.Context(), in.Email, in.Password, s.sessionTTL())
 	if errors.Is(err, tenancy.ErrInvalidCredentials) {
 		httpErr(w, http.StatusUnauthorized, "invalid credentials")
 		return
@@ -147,8 +151,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	orgs, _ := s.Store.ListUserOrgs(r.Context(), uid)
-	writeJSON(w, http.StatusOK, map[string]any{"token": tok, "user_id": uid, "orgs": orgs, "show_org_switcher": len(orgs) > 1})
+	if res.Challenge != "" {
+		// The password was right, but the account has two-factor on: no session yet.
+		writeJSON(w, http.StatusOK, map[string]any{"two_factor_required": true, "challenge": res.Challenge})
+		return
+	}
+	s.sessionResponse(w, r, res.Token, res.UserID)
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {

@@ -46,6 +46,12 @@ type Server struct {
 	// subscribing to a status page needs. The admin screens say so when it is not.
 	StatusSubscribers bool
 
+	// SSO is OpenID Connect single sign-on (zero value: off).
+	SSO SSO
+	// DisablePasswordLogin turns password sign-in off, leaving single sign-on. Only set it
+	// when SSO works, or nobody can sign in.
+	DisablePasswordLogin bool
+
 	BaseURL        string
 	SessionTTL     time.Duration   // default 7 days
 	GitHub         *github.Handler // nil disables /webhooks/github
@@ -96,6 +102,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /webhooks/github", s.handleGitHub)
 	// REST
 	s.restRoutes(mux)
+	s.authRoutes(mux)
 	s.pingRoutes(mux)
 	s.githubRoutes(mux)
 	s.statusRoutes(mux)
