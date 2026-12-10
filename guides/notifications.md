@@ -34,9 +34,47 @@ its own instructions and posts the keypress to `/webhooks/voice`.
 
 Honest limits: this is tested against a mock provider and a regression vector
 for the signature algorithm, not against a live Twilio or SignalWire account.
-Vonage and other providers are not implemented. An SMS sender number can in
-principle be spoofed at the carrier level; if that matters for your threat model,
-prefer the voice keypress or the signed links.
+An SMS sender number can in principle be spoofed at the carrier level; if that
+matters for your threat model, prefer the voice keypress or the signed links.
+
+### Vonage
+
+Vonage can be used instead of a Twilio-compatible provider. One provider owns the
+`sms` and `voice` kinds: **if Twilio credentials are set, Twilio is used.**
+
+```
+OPENDUTY_VONAGE_API_KEY, OPENDUTY_VONAGE_API_SECRET, OPENDUTY_VONAGE_FROM   # openduty-notify: SMS
+OPENDUTY_VONAGE_APPLICATION_ID, OPENDUTY_VONAGE_PRIVATE_KEY_FILE           # openduty-notify: voice (both required)
+OPENDUTY_VONAGE_SIGNATURE_SECRET                                           # openduty: verifies inbound webhooks
+OPENDUTY_VONAGE_SIGNATURE_METHOD   # md5hash (default), md5, sha1, sha256 or sha512
+```
+
+* **Inbound SMS.** Ask Vonage to **sign inbound SMS** (it is off by default and is
+  enabled through Vonage support/dashboard), set the method to match
+  `OPENDUTY_VONAGE_SIGNATURE_METHOD`, and point the number's inbound webhook at
+  `<base url>/webhooks/vonage/sms`. GET, form and JSON delivery all work. Unsigned
+  messages are refused, as are messages with a missing or stale (over 5 minutes)
+  `timestamp`: OpenDuty never acts on an unauthenticated SMS.
+* **Voice.** The Voice application must have **signed webhooks** on. The call
+  carries its own instructions; the keypress is posted to
+  `<base url>/webhooks/vonage/voice` with the same signed action tokens as the
+  other channels. The webhook's JWT is checked (HS256, your signature secret,
+  issued within 5 minutes). The call-status events Vonage sends to the
+  application's own event URL are not handled by OpenDuty.
+* **No reply text.** Vonage cannot be answered with markup, and core makes no
+  outbound call to reply, so a texter gets no confirmation message: the action
+  appears on the incident timeline and stops further pages. Unrecognised or
+  ambiguous replies are ignored, never guessed.
+
+What has and has not been verified: the SMS signature algorithm was checked
+against reference values computed independently from Vonage's documentation, and
+the send, webhook and keypress paths against a mock. **Nothing has been run
+against a live Vonage account.** Three details come from documentation that is
+ambiguous or silent, and need confirming on first use: the claims Vonage expects
+in the Voice API JWT (we send `application_id`, `iat`, `exp`, `jti`, RS256), the
+exact NCCO `input` shape for DTMF (we use `type: ["dtmf"]` with a nested `dtmf`
+object), and whether a signed Voice webhook's `payload_hash` covers the raw body
+(we do not enforce it; the signed action tokens authorise the action).
 
 ## LLM explanations (off by default)
 

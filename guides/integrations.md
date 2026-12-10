@@ -17,7 +17,7 @@ and the incident timeline are the worker's job; an adapter makes one outbound ca
 | `gchat` | `https://chat.googleapis.com/…` webhook URL | nothing | link buttons |
 | `matrix` | room id, `!abc:example.org` | `OPENDUTY_MATRIX_HOMESERVER`, `OPENDUTY_MATRIX_ACCESS_TOKEN` (a bot already in the room) | links |
 | `ntfy`, `pushover` | topic URL / user key | pushover: `OPENDUTY_PUSHOVER_APP_TOKEN` | links |
-| `sms`, `voice` | E.164 number | `OPENDUTY_TWILIO_*` | reply / keypress |
+| `sms`, `voice` | E.164 number | `OPENDUTY_TWILIO_*` or `OPENDUTY_VONAGE_*` | reply / keypress |
 | `push` | device handle | push relay | buttons |
 | `webhook` | https URL | optional `OPENDUTY_WEBHOOK_SECRET` | see below |
 

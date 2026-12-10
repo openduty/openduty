@@ -52,13 +52,19 @@ type SMS struct{ API TwilioAPI }
 func (SMS) Kind() string { return "sms" }
 
 func (s SMS) Send(ctx context.Context, d Delivery) (string, error) {
-	m := d.Message
+	body := smsBody(s.API.Cfg, d.Message)
+	return s.API.call(ctx, "Messages", url.Values{"To": {d.Address}, "From": {s.API.From}, "Body": {body}})
+}
+
+// smsBody is the text of an SMS alert, with the reply instructions that let the
+// recipient acknowledge, snooze or resolve by replying. Shared by every provider.
+func smsBody(cfg Config, m Message) string {
 	body := trim(m.Body, 110)
-	if len(s.API.Cfg.Signer.Secret) > 0 && m.IncidentID != "" {
-		c := s.API.Cfg.Signer.SMSCode(m.IncidentID)
+	if len(cfg.Signer.Secret) > 0 && m.IncidentID != "" {
+		c := cfg.Signer.SMSCode(m.IncidentID)
 		body += fmt.Sprintf("\nReply ACK %s, SNZ %s (1h) or RES %s", c, c, c)
 	}
-	return s.API.call(ctx, "Messages", url.Values{"To": {d.Address}, "From": {s.API.From}, "Body": {body}})
+	return body
 }
 
 // Voice places a call that reads the incident and takes a keypress (contact kind "voice").

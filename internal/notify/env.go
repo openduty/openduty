@@ -2,6 +2,7 @@ package notify
 
 import (
 	"github.com/openduty/openduty/internal/relay"
+	"github.com/openduty/openduty/internal/vonage"
 	"os"
 	"sort"
 )
@@ -31,6 +32,21 @@ func FromEnv(cfg Config) map[string]Notifier {
 		api := TwilioAPI{Cfg: cfg, SID: sid, Token: tok, From: os.Getenv("OPENDUTY_TWILIO_FROM"), Base: os.Getenv("OPENDUTY_TWILIO_API_BASE")}
 		add(SMS{API: api})
 		add(Voice{API: api})
+	}
+	// Vonage fills the sms and voice kinds only when Twilio-compatible credentials
+	// are absent: one provider owns each kind, and Twilio wins if both are set.
+	if k, sec := os.Getenv("OPENDUTY_VONAGE_API_KEY"), os.Getenv("OPENDUTY_VONAGE_API_SECRET"); k != "" && sec != "" && n["sms"] == nil {
+		api := VonageAPI{Cfg: cfg, Key: k, Secret: sec, From: os.Getenv("OPENDUTY_VONAGE_FROM"),
+			AppID: os.Getenv("OPENDUTY_VONAGE_APPLICATION_ID"), SMSBase: os.Getenv("OPENDUTY_VONAGE_SMS_BASE"), VoiceBase: os.Getenv("OPENDUTY_VONAGE_VOICE_BASE")}
+		add(VonageSMS{API: api})
+		if f := os.Getenv("OPENDUTY_VONAGE_PRIVATE_KEY_FILE"); f != "" && api.AppID != "" {
+			if pem, err := os.ReadFile(f); err == nil {
+				if key, err := vonage.ParsePrivateKey(pem); err == nil {
+					api.PrivateKey = key
+					add(VonageVoice{API: api})
+				}
+			}
+		}
 	}
 	if a := os.Getenv("OPENDUTY_SMTP_ADDR"); a != "" {
 		add(SMTP{Addr: a, From: os.Getenv("OPENDUTY_SMTP_FROM"), Username: os.Getenv("OPENDUTY_SMTP_USER"), Password: os.Getenv("OPENDUTY_SMTP_PASSWORD")})

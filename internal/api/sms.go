@@ -16,6 +16,7 @@ import (
 // answer in TwiML, so core makes no outbound call to answer.
 
 func (s *Server) smsRoutes(mux *http.ServeMux) {
+	s.vonageRoutes(mux)
 	mux.HandleFunc("POST /webhooks/sms", s.handleSMS)
 	mux.HandleFunc("POST /webhooks/voice", s.handleVoice)
 }

@@ -34,6 +34,9 @@ type Server struct {
 	Push *relay.Client
 	// TwilioAuthToken verifies inbound SMS/voice webhooks (Twilio-compatible providers).
 	TwilioAuthToken string
+	// Vonage inbound SMS and voice webhooks (account signature secret and the
+	// method chosen in the dashboard: md5hash, md5, sha1, sha256 or sha512).
+	VonageSignatureSecret, VonageSignatureMethod string
 	// Secrets encrypts check credentials (nil: checks cannot carry credentials).
 	Secrets *checks.Box
 	// StatusSingleOrg is true when public pages are served at /status/<slug>
