@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/openduty/openduty/internal/notify"
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
@@ -24,17 +25,18 @@ func (s *Server) contactRoutes(mux *http.ServeMux) {
 }
 
 var (
-	reE164     = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
-	reChatID   = regexp.MustCompile(`^-?[0-9]{1,20}$`)
-	rePushKey  = regexp.MustCompile(`^[A-Za-z0-9]{20,40}$`)
-	reHandle   = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
-	contactOK  = map[string]bool{"push": true, "sms": true, "voice": true, "email": true, "telegram": true, "slack_dm": true, "pushover": true, "ntfy": true}
+	reE164    = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
+	reChatID  = regexp.MustCompile(`^-?[0-9]{1,20}$`)
+	rePushKey = regexp.MustCompile(`^[A-Za-z0-9]{20,40}$`)
+	reHandle  = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
+	contactOK = map[string]bool{"push": true, "sms": true, "voice": true, "email": true, "telegram": true, "slack_dm": true, "pushover": true, "ntfy": true,
+		"webhook": true, "discord": true, "teams": true, "gchat": true, "matrix": true}
 	errAddress = bad("address is not valid for that kind")
 )
 
 func validateAddress(kind, addr string) error {
 	if !contactOK[kind] {
-		return bad("kind must be one of push, sms, voice, email, telegram, slack_dm, pushover, ntfy")
+		return bad("kind must be one of push, sms, voice, email, telegram, slack_dm, pushover, ntfy, webhook, discord, teams, gchat, matrix")
 	}
 	if len(addr) == 0 || len(addr) > 512 || strings.ContainsAny(addr, "\r\n\x00") {
 		return errAddress
@@ -51,6 +53,15 @@ func validateAddress(kind, addr string) error {
 		ok = rePushKey.MatchString(addr)
 	case "push":
 		ok = reHandle.MatchString(addr)
+	case "discord":
+		ok = notify.ValidDiscordAddress(addr)
+	case "gchat":
+		ok = notify.ValidGoogleChatAddress(addr)
+	case "matrix":
+		ok = notify.ValidMatrixRoom(addr)
+	case "webhook", "teams":
+		u, err := url.Parse(addr)
+		ok = err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
 	case "ntfy", "slack_dm":
 		u, err := url.Parse(addr)
 		ok = err == nil && u.Scheme == "https" && u.Host != "" && (kind != "ntfy" || strings.Trim(u.Path, "/") != "")

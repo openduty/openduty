@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"net/smtp"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/openduty/openduty/internal/relay"
 )
@@ -61,37 +63,92 @@ func jsonReq(ctx context.Context, method, url string, v any) (*http.Request, err
 }
 
 // ---- webhook (contact kind "webhook"; address = URL) ----
+//
+// This is the stable delivery contract (version 1, see guides/integrations.md).
+// Anything OpenDuty has no built-in adapter for (Signal bridges, SMS gateways,
+// in-house chat) can be a small receiver of this request.
+
+// WebhookVersion is the payload version. Fields are only ever added.
+const WebhookVersion = 1
 
 type Webhook struct {
 	Cfg    Config
-	Secret string // optional: HMAC-SHA256 of the body in X-OpenDuty-Signature
+	Secret string // when set, requests are signed (see SignWebhook)
+	Now    func() time.Time
 }
 
 func (Webhook) Kind() string { return "webhook" }
+
+// SignWebhook returns the X-OpenDuty-Signature value: v1=hex(HMAC-SHA256(secret, timestamp + "." + body)).
+// Binding the timestamp lets a receiver reject replays of a captured request.
+func SignWebhook(secret, timestamp string, body []byte) string {
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte(timestamp))
+	m.Write([]byte("."))
+	m.Write(body)
+	return "v1=" + hex.EncodeToString(m.Sum(nil))
+}
+
+// VerifyWebhook is the receiver-side check: a valid signature, from within tolerance of now.
+func VerifyWebhook(secret, timestamp, signature string, body []byte, now time.Time, tolerance time.Duration) error {
+	ts, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil {
+		return errors.New("bad timestamp")
+	}
+	if d := now.Sub(time.Unix(ts, 0)); d > tolerance || d < -tolerance {
+		return errors.New("timestamp outside tolerance")
+	}
+	if !hmac.Equal([]byte(SignWebhook(secret, timestamp, body)), []byte(signature)) {
+		return errors.New("signature mismatch")
+	}
+	return nil
+}
 
 func (w Webhook) Send(ctx context.Context, d Delivery) (string, error) {
 	u, err := url.Parse(d.Address)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return "", Permanent{fmt.Errorf("invalid webhook address")}
 	}
+	m := d.Message
 	body := map[string]any{
-		"event": "incident.notify", "incident_id": d.Message.IncidentID, "title": d.Message.Title,
-		"urgency": d.Message.Urgency, "url": d.Message.ViewURL, "ack_url": d.Message.AckURL,
-		"snooze_url": d.Message.Snooze1hURL, "resolve_url": d.Message.ResolveURL,
-		"notification_id": d.Notification.ID,
+		"version":     WebhookVersion,
+		"event":       "incident.notify",
+		"delivery_id": d.Notification.ID, // identical on every retry: receivers dedupe on it
+		"incident": map[string]any{
+			"id": m.IncidentID, "title": m.Title, "urgency": m.Urgency, "url": m.ViewURL,
+		},
+		"actions": map[string]any{"ack_url": m.AckURL, "snooze_url": m.Snooze1hURL, "resolve_url": m.ResolveURL},
 	}
-	req, err := jsonReq(ctx, "POST", d.Address, body)
+	raw, err := json.Marshal(body)
 	if err != nil {
 		return "", err
 	}
-	if w.Secret != "" {
-		b, _ := json.Marshal(body)
-		m := hmac.New(sha256.New, []byte(w.Secret))
-		m.Write(b)
-		req.Header.Set("X-OpenDuty-Signature", "sha256="+hex.EncodeToString(m.Sum(nil)))
+	req, err := http.NewRequestWithContext(ctx, "POST", d.Address, bytes.NewReader(raw))
+	if err != nil {
+		return "", err
 	}
-	_, err = post(ctx, w.Cfg.client(), req)
-	return "", err
+	now := time.Now
+	if w.Now != nil {
+		now = w.Now
+	}
+	ts := strconv.FormatInt(now().Unix(), 10)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "openduty-notify")
+	req.Header.Set("X-OpenDuty-Delivery", d.Notification.ID)
+	req.Header.Set("X-OpenDuty-Timestamp", ts)
+	if w.Secret != "" {
+		req.Header.Set("X-OpenDuty-Signature", SignWebhook(w.Secret, ts, raw))
+	}
+	resp, err := post(ctx, w.Cfg.client(), req)
+	if err != nil {
+		return "", err
+	}
+	// A receiver may answer {"ref": "..."} to record its own message id on the timeline.
+	var ack struct {
+		Ref string `json:"ref"`
+	}
+	_ = json.Unmarshal(resp, &ack)
+	return trim(ack.Ref, 200), nil
 }
 
 // ---- Slack incoming webhook (contact kind "slack_dm"; address = webhook URL) ----

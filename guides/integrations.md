@@ -1,0 +1,93 @@
+# Notification channels and integrations
+
+OpenDuty reaches people through **adapters** in `openduty-notify`. A person adds
+a *contact method* (a kind plus an address) under **My settings**, and a
+*notification rule* says when to use it. Retries, leases, exactly-once delivery
+and the incident timeline are the worker's job; an adapter makes one outbound call.
+
+## Built in
+
+| Kind | Address | Needs on the server | One-tap actions |
+|---|---|---|---|
+| `email` | address | `OPENDUTY_SMTP_*` | links |
+| `telegram` | chat id | `OPENDUTY_TELEGRAM_BOT_TOKEN` | buttons + replies |
+| `slack_dm` | https webhook URL | nothing | buttons |
+| `discord` | `https://discord.com/api/webhooks/…` | nothing | links |
+| `teams` | Workflows / incoming-webhook https URL | nothing | link buttons |
+| `gchat` | `https://chat.googleapis.com/…` webhook URL | nothing | link buttons |
+| `matrix` | room id, `!abc:example.org` | `OPENDUTY_MATRIX_HOMESERVER`, `OPENDUTY_MATRIX_ACCESS_TOKEN` (a bot already in the room) | links |
+| `ntfy`, `pushover` | topic URL / user key | pushover: `OPENDUTY_PUSHOVER_APP_TOKEN` | links |
+| `sms`, `voice` | E.164 number | `OPENDUTY_TWILIO_*` | reply / keypress |
+| `push` | device handle | push relay | buttons |
+| `webhook` | https URL | optional `OPENDUTY_WEBHOOK_SECRET` | see below |
+
+Discord, Teams and Google Chat webhooks cannot carry interactive buttons, so those
+messages carry links to OpenDuty's confirm pages. Opening a link shows a button and
+only that click acts, so a chat app's link preview can never acknowledge an incident.
+Alert text cannot trigger `@everyone` in Discord, and Matrix messages escape HTML.
+Matrix aliases (`#room:server`) are refused because an alias can point at a different
+room later; use the room id. Matrix sends use the notification id as the transaction
+id, so a retry never posts twice.
+
+## The delivery webhook: bring your own channel
+
+For anything else (a Signal bridge, an SMS gateway, an internal chat), write a small
+receiver of this request. It is a stable, versioned contract: fields are only ever added.
+
+```
+POST <your url>
+Content-Type: application/json
+X-OpenDuty-Delivery:  <notification id>      same value on every retry
+X-OpenDuty-Timestamp: <unix seconds>
+X-OpenDuty-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + raw body)>   (when a secret is set)
+
+{
+  "version": 1,
+  "event": "incident.notify",
+  "delivery_id": "…",
+  "incident": { "id": "…", "title": "…", "urgency": "high|low", "url": "…" },
+  "actions":  { "ack_url": "…", "snooze_url": "…", "resolve_url": "…" }
+}
+```
+
+Your receiver:
+1. **Verifies** the signature over the raw body and rejects timestamps more than a few
+   minutes old, so a captured request cannot be replayed. Set `OPENDUTY_WEBHOOK_SECRET`
+   on `openduty-notify`; without it requests are unsigned and anyone who learns the URL can forge them.
+2. **Deduplicates** on `delivery_id`. OpenDuty retries on timeouts, so you may see one twice.
+3. **Answers**: `2xx` = delivered. Optional body `{"ref": "your-message-id"}` is recorded on
+   the incident timeline. `429`/`5xx` = retry later. Any other `4xx` = permanent failure, not retried.
+4. Includes `actions.ack_url` in what people see, so they can respond.
+
+`examples/webhook-receiver` is a complete, stdlib-only reference (`go run ./examples/webhook-receiver`)
+whose tests check the wire format against the real sender. Signature in Python:
+
+```python
+import hmac, hashlib, time
+def ok(secret, ts, sig, body: bytes):
+    return abs(time.time() - int(ts)) < 300 and hmac.compare_digest(
+        "v1=" + hmac.new(secret.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest(), sig)
+```
+
+### Signal and WhatsApp
+
+Signal has no official API; the usual route is a self-hosted
+[`signal-cli-rest-api`](https://github.com/bbernhard/signal-cli-rest-api). Point a webhook
+receiver at it: verify, then POST to its `/v2/send`. This stays your service, outside OpenDuty,
+because OpenDuty will not link an unofficial client into the core. WhatsApp can be done the
+same way against Meta's Cloud API or Twilio, or later as a built-in adapter.
+
+## Writing a built-in adapter
+
+1. Add a file in `internal/notify` implementing `Kind() string` and
+   `Send(ctx, Delivery) (providerRef string, err error)`. `chat.go` is the template; use
+   `Permanent{...}` for errors a retry cannot fix.
+2. Register it in `FromEnv` (`env.go`), enabled only when its credential exists.
+3. Allow the kind in `internal/api/contacts.go` (`contactOK`, `validateAddress`) and in the
+   `contact_method_kind_check` constraint (a new migration), and add it to the UI's list in
+   `web/src/app/settings/page.tsx`.
+4. Test against a mock server. Validate the address strictly: the address is user-supplied
+   and the worker will connect to it (`BlockPrivate` stops private-network targets in hosted installs).
+
+Vendor SDKs must not be linked into core; plain HTTP adapters are fine. An adapter that
+needs an SDK goes under `internal/notify/vendor` and is built into `openduty-notify` only.

@@ -14,6 +14,13 @@ func FromEnv(cfg Config) map[string]Notifier {
 	add(Webhook{Cfg: cfg, Secret: os.Getenv("OPENDUTY_WEBHOOK_SECRET")})
 	add(Slack{Cfg: cfg})
 	add(Ntfy{Cfg: cfg})
+	// Webhook-URL chat channels need no credential of ours: the URL is the address.
+	add(Discord{Cfg: cfg})
+	add(Teams{Cfg: cfg})
+	add(GoogleChat{Cfg: cfg})
+	if hs, tok := os.Getenv("OPENDUTY_MATRIX_HOMESERVER"), os.Getenv("OPENDUTY_MATRIX_ACCESS_TOKEN"); hs != "" && tok != "" {
+		add(Matrix{Cfg: cfg, Homeserver: hs, AccessToken: tok})
+	}
 	if t := os.Getenv("OPENDUTY_TELEGRAM_BOT_TOKEN"); t != "" {
 		add(Telegram{Cfg: cfg, Token: t})
 	}

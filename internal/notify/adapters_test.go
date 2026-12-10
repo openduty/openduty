@@ -53,13 +53,14 @@ func TestBuildMessageLinksVerify(t *testing.T) {
 }
 
 func TestWebhookSignatureAndStatusClassification(t *testing.T) {
-	var gotSig string
+	var gotSig, gotTS, gotDelivery string
+	var raw []byte
 	var body map[string]any
 	status := 200
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotSig = r.Header.Get("X-OpenDuty-Signature")
-		b, _ := io.ReadAll(r.Body)
-		json.Unmarshal(b, &body)
+		gotSig, gotTS, gotDelivery = r.Header.Get("X-OpenDuty-Signature"), r.Header.Get("X-OpenDuty-Timestamp"), r.Header.Get("X-OpenDuty-Delivery")
+		raw, _ = io.ReadAll(r.Body)
+		json.Unmarshal(raw, &body)
 		w.WriteHeader(status)
 	}))
 	defer srv.Close()
@@ -68,8 +69,24 @@ func TestWebhookSignatureAndStatusClassification(t *testing.T) {
 	if _, err := w.Send(context.Background(), delivery(cfg, srv.URL, "high")); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(gotSig, "sha256=") || body["incident_id"] != "i1" || body["ack_url"] == "" {
-		t.Fatalf("sig=%q body=%v", gotSig, body)
+	inc, _ := body["incident"].(map[string]any)
+	act, _ := body["actions"].(map[string]any)
+	if body["version"] != float64(1) || body["delivery_id"] != "n1" || gotDelivery != "n1" || inc["id"] != "i1" || act["ack_url"] == "" {
+		t.Fatalf("body=%v", body)
+	}
+	// The receiver-side check accepts what we sent, and rejects tampering and replays.
+	now := time.Now()
+	if err := VerifyWebhook("shh", gotTS, gotSig, raw, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if VerifyWebhook("shh", gotTS, gotSig, append([]byte("x"), raw...), now, time.Minute) == nil {
+		t.Fatal("tampered body accepted")
+	}
+	if VerifyWebhook("other", gotTS, gotSig, raw, now, time.Minute) == nil {
+		t.Fatal("wrong secret accepted")
+	}
+	if VerifyWebhook("shh", gotTS, gotSig, raw, now.Add(time.Hour), time.Minute) == nil {
+		t.Fatal("stale (replayed) request accepted")
 	}
 	status = 503
 	if _, err := w.Send(context.Background(), delivery(cfg, srv.URL, "high")); err == nil || isPermanent(err) {

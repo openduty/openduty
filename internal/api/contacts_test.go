@@ -40,9 +40,24 @@ func TestContactMethodsValidationMaskingAndPrivacy(t *testing.T) {
 		{"kind": "ntfy", "address": "https://ntfy.test/"},
 		{"kind": "telegram", "address": "@name"},
 		{"kind": "carrier-pigeon", "address": "x"},
+		{"kind": "discord", "address": "https://discord.com.evil.io/api/webhooks/1/x"},
+		{"kind": "discord", "address": "https://discord.com/not-a-webhook"},
+		{"kind": "gchat", "address": "https://example.com/v1/spaces/A/messages"},
+		{"kind": "matrix", "address": "#alias:example.org"},
+		{"kind": "webhook", "address": "http://plain-http.test/hook"},
+		{"kind": "teams", "address": "https://user:pw@example.com/hook"},
 	}
 	for _, b := range bad {
 		e.call("POST", "/api/v1/me/contact-methods", e.token, b, 400, nil)
+	}
+	for _, ok := range []map[string]any{
+		{"kind": "discord", "address": "https://discord.com/api/webhooks/123/abc"},
+		{"kind": "gchat", "address": "https://chat.googleapis.com/v1/spaces/A/messages?key=k&token=t"},
+		{"kind": "matrix", "address": "!room:example.org"},
+		{"kind": "webhook", "address": "https://hooks.example.com/openduty"},
+		{"kind": "teams", "address": "https://prod-1.westus.logic.azure.com/workflows/x"},
+	} {
+		e.call("POST", "/api/v1/me/contact-methods", e.token, ok, 201, nil)
 	}
 	var c struct {
 		ID, Address string
@@ -55,7 +70,7 @@ func TestContactMethodsValidationMaskingAndPrivacy(t *testing.T) {
 		ContactMethods []struct{ ID, Kind, Address string } `json:"contact_methods"`
 	}
 	e.call("GET", "/api/v1/me/contact-methods", e.token, nil, 200, &l)
-	if len(l.ContactMethods) != 2 { // the seeded sms method plus the one just added
+	if len(l.ContactMethods) != 7 { // the seeded sms method, five chat/webhook methods, and the one just added
 		t.Fatalf("%+v", l)
 	}
 	for _, m := range l.ContactMethods {

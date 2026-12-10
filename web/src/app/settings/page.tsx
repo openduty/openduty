@@ -12,6 +12,9 @@ const kinds = [
   ["email", "Email", "you@example.com"], ["sms", "SMS", "+4915112345678"], ["voice", "Phone call", "+4915112345678"],
   ["telegram", "Telegram", "chat id"], ["slack_dm", "Slack DM webhook", "https://hooks.slack.com/…"],
   ["pushover", "Pushover", "user key"], ["ntfy", "ntfy topic", "https://ntfy.sh/your-topic"],
+  ["discord", "Discord", "https://discord.com/api/webhooks/…"], ["teams", "Microsoft Teams", "https://…logic.azure.com/workflows/…"],
+  ["gchat", "Google Chat", "https://chat.googleapis.com/v1/spaces/…"], ["matrix", "Matrix room", "!roomid:example.org"],
+  ["webhook", "Custom webhook", "https://hooks.example.com/openduty"],
 ] as const;
 
 export default function Settings() {
