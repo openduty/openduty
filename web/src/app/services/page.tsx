@@ -3,7 +3,7 @@
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
-import { Badge, Button, Card, CardHeader, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, Table, Td, useToast } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, useToast, DataTable } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
 import type { Policy, Schedule, Service, Member } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -39,16 +39,12 @@ export default function Services() {
         {error ? <div className="p-4"><ErrorNote error={error} /></div> : !data ? <Spinner /> : data.services.length === 0 ? (
           <EmptyState title="No services yet">Create an escalation policy, then a service to start receiving alerts.</EmptyState>
         ) : (
-          <Table head={["Service", "Escalation policy", "Auto-resolve", ""]}>
-            {data.services.map((s) => (
-              <tr key={s.id}>
-                <Td><p className="font-medium">{s.name}</p><p className="font-mono text-xs text-slate-500">{s.slug}</p></Td>
-                <Td>{polName.get(s.escalation_policy_id) ?? "—"}</Td>
-                <Td>{s.auto_resolve ? <Badge tone="green">On</Badge> : <Badge>Off</Badge>}</Td>
-                <Td className="text-right">{me.can.manage && <Button variant="secondary" size="sm" onClick={() => mint(s)}>New ingest token</Button>}</Td>
-              </tr>
-            ))}
-          </Table>
+          <DataTable rows={data.services} rowKey={(s) => s.id} columns={[
+            { header: "Service", sort: (s) => s.name, cell: (s) => <><p className="font-medium">{s.name}</p><p className="font-mono text-xs text-slate-500">{s.slug}</p></> },
+            { header: "Escalation policy", sort: (s) => polName.get(s.escalation_policy_id), cell: (s) => polName.get(s.escalation_policy_id) ?? "—" },
+            { header: "Auto-resolve", sort: (s) => s.auto_resolve, cell: (s) => (s.auto_resolve ? <Badge tone="green">On</Badge> : <Badge>Off</Badge>) },
+            { header: "", className: "text-right", cell: (s) => me.can.manage && <Button variant="secondary" size="sm" onClick={() => mint(s)}>New ingest token</Button> },
+          ]} />
         )}
       </Card>
 

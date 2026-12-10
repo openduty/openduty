@@ -4,7 +4,7 @@ import { Plus, Radar } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import useSWR from "swr";
-import { Badge, Button, Card, EmptyState, ErrorNote, Modal, PageHeader, Spinner, Table, Td } from "@/components/ui";
+import { Badge, Button, Card, EmptyState, ErrorNote, Modal, PageHeader, Spinner, DataTable } from "@/components/ui";
 import { CheckForm } from "@/components/check-form";
 import type { Tone } from "@/components/ui";
 import { fetcher } from "@/lib/api";
@@ -26,17 +26,13 @@ export default function Checks() {
         {error ? <div className="p-4"><ErrorNote error={error} /></div> : !data ? <Spinner /> : data.checks.length === 0 ? (
           <EmptyState icon={<Radar className="h-8 w-8" />} title="No checks">Add an HTTP, TCP, TLS or DNS check and enrol at least one agent.</EmptyState>
         ) : (
-          <Table head={["Check", "Target", "State", "Agents", "Every"]}>
-            {data.checks.map((c) => (
-              <tr key={c.id}>
-                <Td><Link href={`/checks/detail/?id=${c.id}`} className="font-medium hover:text-brand-600 hover:underline">{c.name}</Link>{c.quorum_suggestion && <p className="max-w-xs text-xs text-amber-600">{c.quorum_suggestion}</p>}</Td>
-                <Td><span className="mr-2 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs uppercase dark:bg-slate-800">{c.kind}</span><span className="break-all font-mono text-xs">{c.target}</span></Td>
-                <Td><Badge tone={stateTone[c.state] ?? "slate"}>{c.state}</Badge></Td>
-                <Td>{c.assigned_agents} <span className="text-xs text-slate-500">(needs {c.confirm_quorum})</span></Td>
-                <Td className="text-slate-500">{c.interval_seconds}s</Td>
-              </tr>
-            ))}
-          </Table>
+          <DataTable rows={data.checks} rowKey={(c) => c.id} columns={[
+            { header: "Check", sort: (c) => c.name, cell: (c) => <><Link href={`/checks/detail/?id=${c.id}`} className="font-medium hover:text-brand-600 hover:underline">{c.name}</Link>{c.quorum_suggestion && <p className="max-w-xs text-xs text-amber-600">{c.quorum_suggestion}</p>}</> },
+            { header: "Target", sort: (c) => c.target, cell: (c) => <><span className="mr-2 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs uppercase dark:bg-slate-800">{c.kind}</span><span className="break-all font-mono text-xs">{c.target}</span></> },
+            { header: "State", sort: (c) => c.state, cell: (c) => <Badge tone={stateTone[c.state] ?? "slate"}>{c.state}</Badge> },
+            { header: "Agents", sort: (c) => c.assigned_agents, cell: (c) => <>{c.assigned_agents} <span className="text-xs text-slate-500">(needs {c.confirm_quorum})</span></> },
+            { header: "Every", className: "text-slate-500", sort: (c) => c.interval_seconds, cell: (c) => `${c.interval_seconds}s` },
+          ]} />
         )}
       </Card>
       <Modal open={open} onClose={() => setOpen(false)} title="New check">

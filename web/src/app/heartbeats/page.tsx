@@ -3,11 +3,11 @@
 import { HeartPulse, Plus } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
-import { Badge, Button, Card, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, Table, Td } from "@/components/ui";
+import { Badge, Button, Card, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, DataTable } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
 import type { Heartbeat, Service } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { dur, timeAgo } from "@/lib/format";
+import { dur, timeAgo, when } from "@/lib/format";
 
 export default function Heartbeats() {
   const { me } = useAuth();
@@ -24,16 +24,12 @@ export default function Heartbeats() {
         {error ? <div className="p-4"><ErrorNote error={error} /></div> : !data ? <Spinner /> : data.heartbeats.length === 0 ? (
           <EmptyState icon={<HeartPulse className="h-8 w-8" />} title="No heartbeats">Use one for cron jobs and backups: if the ping stops, you are paged.</EmptyState>
         ) : (
-          <Table head={["Name", "State", "Last ping", "Expected every"]}>
-            {data.heartbeats.map((h) => (
-              <tr key={h.id}>
-                <Td className="font-medium">{h.name}</Td>
-                <Td><Badge tone={h.state === "late" || h.state === "down" ? "red" : h.state === "healthy" || h.state === "up" ? "green" : "slate"}>{h.state}</Badge></Td>
-                <Td className="text-slate-500">{timeAgo(h.last_ping_at)}</Td>
-                <Td className="text-slate-500">{dur(h.interval_seconds)} + {dur(h.grace_seconds)} grace</Td>
-              </tr>
-            ))}
-          </Table>
+          <DataTable rows={data.heartbeats} rowKey={(h) => h.id} columns={[
+            { header: "Name", className: "font-medium", sort: (h) => h.name, cell: (h) => h.name },
+            { header: "State", sort: (h) => h.state, cell: (h) => <Badge tone={h.state === "late" || h.state === "down" ? "red" : h.state === "healthy" || h.state === "up" ? "green" : "slate"}>{h.state}</Badge> },
+            { header: "Last ping", className: "text-slate-500", sort: (h) => when(h.last_ping_at), cell: (h) => timeAgo(h.last_ping_at) },
+            { header: "Expected every", className: "text-slate-500", sort: (h) => h.interval_seconds, cell: (h) => `${dur(h.interval_seconds)} + ${dur(h.grace_seconds)} grace` },
+          ]} />
         )}
       </Card>
       <Modal open={open} onClose={() => { setOpen(false); mutate(); }} title="New heartbeat">

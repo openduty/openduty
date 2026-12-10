@@ -1,8 +1,8 @@
 "use client";
 
 import clsx from "clsx";
-import { AlertCircle, CheckCircle2, Loader2, X } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import { AlertCircle, ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2, Loader2, X } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 
 // ---- Button ----
@@ -145,6 +145,104 @@ export const Td = ({ children, className }: { children?: ReactNode; className?: 
 // ---- Form controls ----
 const control =
   "w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm placeholder:text-slate-400 focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:focus:border-slate-500";
+
+// ---- Sortable, paged table ----
+// Sorting and paging are client-side over the rows the page already fetched.
+// Clicking a sortable header cycles ascending, descending, then the original
+// order (which is the server's order, e.g. newest first). Empty values sort last
+// in either direction.
+type SortValue = string | number | boolean | null | undefined;
+export type Column<T> = {
+  header: string;
+  cell: (row: T) => ReactNode;
+  sort?: (row: T) => SortValue;
+  className?: string;
+};
+
+function compare(a: SortValue, b: SortValue): number {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
+  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+}
+
+export function DataTable<T>({
+  columns, rows, rowKey, pageSizes = [10, 25, 50, 100],
+}: { columns: Column<T>[]; rows: T[]; rowKey: (row: T) => string; pageSizes?: number[] }) {
+  const [sort, setSort] = useState<{ col: number; dir: "asc" | "desc" } | null>(null);
+  const [size, setSize] = useState(pageSizes[0]);
+  const [page, setPage] = useState(0);
+
+  const sorted = useMemo(() => {
+    const get = sort ? columns[sort.col]?.sort : undefined;
+    if (!sort || !get) return rows;
+    const dir = sort.dir === "asc" ? 1 : -1;
+    return [...rows].sort((x, y) => {
+      const a = get(x), b = get(y);
+      const ea = a == null || a === "", eb = b == null || b === "";
+      if (ea || eb) return ea === eb ? 0 : ea ? 1 : -1; // empties last, whichever the direction
+      return dir * compare(a, b);
+    });
+  }, [rows, columns, sort]);
+
+  const pages = Math.max(1, Math.ceil(sorted.length / size));
+  const cur = Math.min(page, pages - 1); // rows can shrink under us when the list refreshes
+  const slice = sorted.slice(cur * size, (cur + 1) * size);
+
+  function cycle(i: number) {
+    setPage(0);
+    setSort((s) => (!s || s.col !== i ? { col: i, dir: "asc" } : s.dir === "asc" ? { col: i, dir: "desc" } : null));
+  }
+  const nav = "rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-100 disabled:pointer-events-none disabled:opacity-40 dark:border-slate-800 dark:hover:bg-slate-900";
+
+  return (
+    <>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <thead className="border-b border-slate-200 text-sm text-slate-900 dark:border-slate-800 dark:text-slate-100">
+            <tr>
+              {columns.map((c, i) => {
+                const active = sort?.col === i;
+                return (
+                  <th key={i} scope="col" className="px-4 py-4 font-medium" aria-sort={active ? (sort!.dir === "asc" ? "ascending" : "descending") : c.sort ? "none" : undefined}>
+                    {c.sort ? (
+                      <button onClick={() => cycle(i)} className="inline-flex items-center gap-2 hover:text-slate-600 dark:hover:text-slate-300">
+                        {c.header}
+                        {active ? (sort!.dir === "asc" ? <ArrowUp className="h-3.5 w-3.5" aria-hidden /> : <ArrowDown className="h-3.5 w-3.5" aria-hidden />) : <ArrowUpDown className="h-3.5 w-3.5 text-slate-400" aria-hidden />}
+                        <span className="sr-only">, sort</span>
+                      </button>
+                    ) : c.header}
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+            {slice.map((r) => (
+              <tr key={rowKey(r)} className="hover:bg-slate-50 dark:hover:bg-slate-900/60">
+                {columns.map((c, i) => <Td key={i} className={c.className}>{c.cell(r)}</Td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400">
+        <label className="flex items-center gap-3 whitespace-nowrap">
+          Rows per page
+          <select value={size} onChange={(e) => { setSize(Number(e.target.value)); setPage(0); }} className={clsx(control, "w-20 py-1.5")}>
+            {pageSizes.map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </label>
+        <div className="flex items-center gap-2">
+          <span className="mr-2" aria-live="polite">Page {cur + 1} of {pages}</span>
+          <button className={nav} onClick={() => setPage(0)} disabled={cur === 0}>First</button>
+          <button className={nav} onClick={() => setPage(cur - 1)} disabled={cur === 0}>Prev</button>
+          <button className={nav} onClick={() => setPage(cur + 1)} disabled={cur >= pages - 1}>Next</button>
+          <button className={nav} onClick={() => setPage(pages - 1)} disabled={cur >= pages - 1}>Last</button>
+        </div>
+      </div>
+    </>
+  );
+}
 
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: (id: string) => ReactNode }) {
   const id = useId();

@@ -3,11 +3,11 @@
 import { Wrench, Plus } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
-import { Badge, Button, Card, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, Table, Td, Textarea } from "@/components/ui";
+import { Badge, Button, Card, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, Textarea, DataTable } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
 import type { MaintenanceWindow, Service } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { fullTime } from "@/lib/format";
+import { fullTime, when } from "@/lib/format";
 
 const tone = { active: "amber", upcoming: "blue", ended: "slate", cancelled: "slate" } as const;
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -47,22 +47,20 @@ export default function Maintenance() {
         {error ? <div className="p-4"><ErrorNote error={error} /></div> : !data ? <Spinner /> : data.maintenance_windows.length === 0 ? (
           <EmptyState icon={<Wrench className="h-8 w-8" />} title="No maintenance windows">Schedule one before a deploy or upgrade so expected alerts do not wake anyone.</EmptyState>
         ) : (
-          <Table head={["Name", "Applies to", "When", "Repeats", "Status", ""]}>
-            {data.maintenance_windows.map((w) => (
-              <tr key={w.id}>
-                <Td className="font-medium">{w.name}</Td>
-                <Td className="text-slate-500">{name(w.service_id)}</Td>
-                <Td className="text-slate-500">
-                  {fullTime(w.status === "upcoming" && w.next_start ? w.next_start : w.starts_at)}
-                  <span className="text-slate-400"> to </span>
-                  {w.recurrence === "none" ? fullTime(w.ends_at) : new Date(w.ends_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                </Td>
-                <Td className="text-slate-500">{w.recurrence === "none" ? "Once" : w.recurrence === "daily" ? "Daily" : "Weekly"}{w.repeat_until ? ` until ${new Date(w.repeat_until).toLocaleDateString()}` : ""}</Td>
-                <Td><Badge tone={tone[w.status]}>{w.status === "active" ? `Active until ${new Date(w.active_until ?? w.ends_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : w.status}</Badge></Td>
-                <Td className="text-right">{me.can.manage && (w.status === "active" || w.status === "upcoming") && <Button variant="ghost" onClick={() => cancel(w)}>{w.status === "active" ? "End now" : "Cancel"}</Button>}</Td>
-              </tr>
-            ))}
-          </Table>
+          <DataTable rows={data.maintenance_windows} rowKey={(w) => w.id} columns={[
+            { header: "Name", className: "font-medium", sort: (w) => w.name, cell: (w) => w.name },
+            { header: "Applies to", className: "text-slate-500", sort: (w) => name(w.service_id), cell: (w) => name(w.service_id) },
+            { header: "When", className: "text-slate-500", sort: (w) => when(w.status === "upcoming" && w.next_start ? w.next_start : w.starts_at), cell: (w) => (
+              <>
+                {fullTime(w.status === "upcoming" && w.next_start ? w.next_start : w.starts_at)}
+                <span className="text-slate-400"> to </span>
+                {w.recurrence === "none" ? fullTime(w.ends_at) : new Date(w.ends_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+              </>
+            ) },
+            { header: "Repeats", className: "text-slate-500", sort: (w) => w.recurrence, cell: (w) => <>{w.recurrence === "none" ? "Once" : w.recurrence === "daily" ? "Daily" : "Weekly"}{w.repeat_until ? ` until ${new Date(w.repeat_until).toLocaleDateString()}` : ""}</> },
+            { header: "Status", sort: (w) => w.status, cell: (w) => <Badge tone={tone[w.status]}>{w.status === "active" ? `Active until ${new Date(w.active_until ?? w.ends_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : w.status}</Badge> },
+            { header: "", className: "text-right", cell: (w) => me.can.manage && (w.status === "active" || w.status === "upcoming") && <Button variant="ghost" onClick={() => cancel(w)}>{w.status === "active" ? "End now" : "Cancel"}</Button> },
+          ]} />
         )}
       </Card>
       <Modal open={open} onClose={() => setOpen(false)} title="Schedule maintenance">

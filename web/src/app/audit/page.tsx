@@ -1,11 +1,11 @@
 "use client";
 
 import useSWR from "swr";
-import { Card, EmptyState, ErrorNote, PageHeader, Spinner, Table, Td } from "@/components/ui";
+import { Card, EmptyState, ErrorNote, PageHeader, Spinner, DataTable } from "@/components/ui";
 import { fetcher } from "@/lib/api";
 import type { AuditEntry } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { fullTime } from "@/lib/format";
+import { fullTime, when } from "@/lib/format";
 
 export default function Audit() {
   const { me } = useAuth();
@@ -16,11 +16,12 @@ export default function Audit() {
       <Card>
         {!me.can.manage ? <EmptyState title="Admins only">Your role cannot view the audit log.</EmptyState>
           : error ? <div className="p-4"><ErrorNote error={error} /></div> : !data ? <Spinner /> : data.entries.length === 0 ? <EmptyState title="Nothing recorded yet" /> : (
-          <Table head={["When", "Actor", "Action", "Subject"]}>
-            {data.entries.map((e, i) => (
-              <tr key={i}><Td className="whitespace-nowrap text-slate-500">{fullTime(e.ts)}</Td><Td className="font-mono text-xs">{e.actor}</Td><Td>{e.action}</Td><Td className="font-mono text-xs">{e.subject}</Td></tr>
-            ))}
-          </Table>
+          <DataTable rows={data.entries} rowKey={(e) => `${e.ts}|${e.actor}|${e.action}|${e.subject}`} columns={[
+            { header: "When", className: "whitespace-nowrap text-slate-500", sort: (e) => when(e.ts), cell: (e) => fullTime(e.ts) },
+            { header: "Actor", className: "font-mono text-xs", sort: (e) => e.actor, cell: (e) => e.actor },
+            { header: "Action", sort: (e) => e.action, cell: (e) => e.action },
+            { header: "Subject", className: "font-mono text-xs", sort: (e) => e.subject, cell: (e) => e.subject },
+          ]} />
         )}
       </Card>
     </>

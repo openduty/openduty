@@ -3,11 +3,11 @@
 import { Plus, ServerOff } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
-import { Badge, Button, Card, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Spinner, Table, Td, useToast } from "@/components/ui";
+import { Badge, Button, Card, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Spinner, useToast, DataTable } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
 import type { Agent } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { timeAgo } from "@/lib/format";
+import { timeAgo, when } from "@/lib/format";
 
 export default function Agents() {
   const { me } = useAuth();
@@ -45,24 +45,20 @@ export default function Agents() {
         {error ? <div className="p-4"><ErrorNote error={error} /></div> : !data ? <Spinner /> : data.agents.length === 0 ? (
           <EmptyState icon={<ServerOff className="h-8 w-8" />} title="No agents">Enrol one to run HTTP, TCP, TLS and DNS checks from another network.</EmptyState>
         ) : (
-          <Table head={["Agent", "Status", "Last seen", "Checks", "Labels", ""]}>
-            {data.agents.map((a) => (
-              <tr key={a.id}>
-                <Td><p className="font-medium">{a.name}</p><p className="text-xs text-slate-500">v{a.version} · protocol {a.protocol_minor}</p></Td>
-                <Td>
-                  <div className="flex flex-wrap gap-1">
-                    {a.state === "revoked" ? <Badge tone="slate">Revoked</Badge> : a.stale ? <Badge tone="amber">Not reporting</Badge> : <Badge tone="green">Healthy</Badge>}
-                    {a.clock_skew_flag && <Badge tone="amber">Clock off {Math.round(a.clock_skew_ms / 1000)}s</Badge>}
-                    {a.protocol_lag > 0 && <Badge tone="blue">{a.protocol_lag} behind</Badge>}
-                  </div>
-                </Td>
-                <Td className="text-slate-500">{timeAgo(a.last_seen_at)}</Td>
-                <Td>{a.assignments}</Td>
-                <Td><div className="flex flex-wrap gap-1">{Object.entries(a.labels ?? {}).map(([k, v]) => <Badge key={k}>{k}={v}</Badge>)}</div></Td>
-                <Td className="text-right">{me.can.manage && a.state !== "revoked" && <Button variant="ghost" size="sm" onClick={() => revoke(a)}>Revoke</Button>}</Td>
-              </tr>
-            ))}
-          </Table>
+          <DataTable rows={data.agents} rowKey={(a) => a.id} columns={[
+            { header: "Agent", sort: (a) => a.name, cell: (a) => <><p className="font-medium">{a.name}</p><p className="text-xs text-slate-500">v{a.version} · protocol {a.protocol_minor}</p></> },
+            { header: "Status", sort: (a) => (a.state === "revoked" ? "revoked" : a.stale ? "not reporting" : "healthy"), cell: (a) => (
+              <div className="flex flex-wrap gap-1">
+                {a.state === "revoked" ? <Badge tone="slate">Revoked</Badge> : a.stale ? <Badge tone="amber">Not reporting</Badge> : <Badge tone="green">Healthy</Badge>}
+                {a.clock_skew_flag && <Badge tone="amber">Clock off {Math.round(a.clock_skew_ms / 1000)}s</Badge>}
+                {a.protocol_lag > 0 && <Badge tone="blue">{a.protocol_lag} behind</Badge>}
+              </div>
+            ) },
+            { header: "Last seen", className: "text-slate-500", sort: (a) => when(a.last_seen_at), cell: (a) => timeAgo(a.last_seen_at) },
+            { header: "Checks", sort: (a) => a.assignments, cell: (a) => a.assignments },
+            { header: "Labels", cell: (a) => <div className="flex flex-wrap gap-1">{Object.entries(a.labels ?? {}).map(([k, v]) => <Badge key={k}>{k}={v}</Badge>)}</div> },
+            { header: "", className: "text-right", cell: (a) => me.can.manage && a.state !== "revoked" && <Button variant="ghost" size="sm" onClick={() => revoke(a)}>Revoke</Button> },
+          ]} />
         )}
       </Card>
       <Modal open={open} onClose={() => { setOpen(false); mutate(); }} title="Enrol an agent">

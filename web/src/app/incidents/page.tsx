@@ -5,11 +5,11 @@ import { CheckCircle2 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import useSWR from "swr";
-import { Card, EmptyState, ErrorNote, PageHeader, Spinner, Table, Td } from "@/components/ui";
+import { Card, EmptyState, ErrorNote, PageHeader, Spinner, DataTable } from "@/components/ui";
 import { StateBadge, UrgencyBadge } from "@/components/status";
 import { fetcher } from "@/lib/api";
 import type { Incident, Service } from "@/lib/api";
-import { timeAgo } from "@/lib/format";
+import { timeAgo, when } from "@/lib/format";
 
 const filters = [
   { key: "", label: "All" },
@@ -55,21 +55,15 @@ export default function Incidents() {
             {state ? "No incidents in this state." : "No incidents. Alerts sent to a service will appear here."}
           </EmptyState>
         ) : (
-          <Table head={["Incident", "Service", "State", "Urgency", "Triggered"]}>
-            {data!.incidents.map((i) => (
-              <tr key={i.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                <Td className="max-w-md">
-                  <Link href={`/incidents/detail/?id=${i.id}`} className="font-medium hover:text-brand-600 hover:underline">
-                    {i.title}
-                  </Link>
-                </Td>
-                <Td className="text-slate-600 dark:text-slate-300">{names.get(i.service_id) ?? "—"}</Td>
-                <Td><StateBadge state={i.state} /></Td>
-                <Td><UrgencyBadge urgency={i.urgency} /></Td>
-                <Td className="whitespace-nowrap text-slate-500" >{timeAgo(i.triggered_at)}</Td>
-              </tr>
-            ))}
-          </Table>
+          <DataTable rows={data!.incidents} rowKey={(i) => i.id} columns={[
+            { header: "Incident", className: "max-w-md", sort: (i) => i.title, cell: (i) => (
+              <Link href={`/incidents/detail/?id=${i.id}`} className="font-medium hover:text-brand-600 hover:underline">{i.title}</Link>
+            ) },
+            { header: "Service", className: "text-slate-600 dark:text-slate-300", sort: (i) => names.get(i.service_id), cell: (i) => names.get(i.service_id) ?? "—" },
+            { header: "State", sort: (i) => i.state, cell: (i) => <StateBadge state={i.state} /> },
+            { header: "Urgency", sort: (i) => (i.urgency === "high" ? 1 : 0), cell: (i) => <UrgencyBadge urgency={i.urgency} /> },
+            { header: "Triggered", className: "whitespace-nowrap text-slate-500", sort: (i) => when(i.triggered_at), cell: (i) => timeAgo(i.triggered_at) },
+          ]} />
         )}
       </Card>
     </>

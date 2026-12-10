@@ -19,3 +19,6 @@ export function dur(totalSeconds: number): string {
 export function fullTime(iso?: string | null): string {
   return iso ? new Date(iso).toLocaleString() : "—";
 }
+
+/** Sort key for a timestamp: epoch milliseconds, or null when absent. */
+export const when = (iso?: string | null): number | null => (iso ? Date.parse(iso) : null);
