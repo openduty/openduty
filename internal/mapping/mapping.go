@@ -312,3 +312,20 @@ func lookup(path string, doc any) any {
 	}
 	return cur
 }
+
+// ValidatePath reports whether p is a path this package can evaluate, so other
+// packages that accept paths (alert rules) share one definition of "a valid path".
+func ValidatePath(p string) error {
+	_, err := parsePath(p)
+	return err
+}
+
+// Extract returns the value at path as text and whether it was present and not
+// null. Anything missing is simply absent, never an error.
+func Extract(path string, doc any) (string, bool) {
+	v := lookup(path, doc)
+	if v == nil {
+		return "", false
+	}
+	return trunc(stringify(v)), true
+}

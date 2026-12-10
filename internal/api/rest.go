@@ -163,6 +163,7 @@ type incidentJSON struct {
 	Title       string     `json:"title"`
 	State       string     `json:"state"`
 	Urgency     string     `json:"urgency"`
+	Severity    string     `json:"severity"`
 	Source      string     `json:"source"`
 	TriggeredAt time.Time  `json:"triggered_at"`
 	AckedAt     *time.Time `json:"acked_at,omitempty"`
@@ -170,10 +171,10 @@ type incidentJSON struct {
 	Note        *string    `json:"resolution_note,omitempty"`
 }
 
-const incidentCols = `id::text, service_id::text, title, state, urgency, source, triggered_at, acked_at, resolved_at, resolution_note`
+const incidentCols = `id::text, service_id::text, title, state, urgency, severity, source, triggered_at, acked_at, resolved_at, resolution_note`
 
 func scanIncident(row pgx.Row) (i incidentJSON, err error) {
-	err = row.Scan(&i.ID, &i.ServiceID, &i.Title, &i.State, &i.Urgency, &i.Source, &i.TriggeredAt, &i.AckedAt, &i.ResolvedAt, &i.Note)
+	err = row.Scan(&i.ID, &i.ServiceID, &i.Title, &i.State, &i.Urgency, &i.Severity, &i.Source, &i.TriggeredAt, &i.AckedAt, &i.ResolvedAt, &i.Note)
 	return
 }
 

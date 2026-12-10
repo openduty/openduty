@@ -53,6 +53,7 @@ var registry = map[string]probe{
 	"check_def":             {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"inbound_mapping":       {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"maintenance_window":    {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"alert_rule":            {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"agent_assignment":      {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"check_agent_state":     {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"check_result":          {`org_id = $1`, func(f fixture) string { return f.orgB }},

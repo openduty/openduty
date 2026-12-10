@@ -156,7 +156,7 @@ func (e *Engine) recordAlert(ctx context.Context, tx tenancy.TenantTx, serviceID
 
 // Ingest is the single convergence point for every producer: third-party
 // alerts, heartbeats, check results and GitHub failures all arrive here.
-func (e *Engine) Ingest(ctx context.Context, tx tenancy.TenantTx, serviceID string, a AlertIn) (Result, error) {
+func (e *Engine) ingest(ctx context.Context, tx tenancy.TenantTx, serviceID string, a AlertIn, grouped bool, groupFP []byte) (Result, error) {
 	if a.Source == "" {
 		a.Source = "api"
 	}
@@ -172,6 +172,9 @@ func (e *Engine) Ingest(ctx context.Context, tx tenancy.TenantTx, serviceID stri
 		a.DedupKey = randHex(16) // returned so the caller can ack/resolve later
 	}
 	fp := Fingerprint(serviceID, a.Source, a.DedupKey)
+	if grouped {
+		fp = groupFP
+	}
 	res := Result{DedupKey: a.DedupKey}
 
 	id, open, err := findOpen(ctx, tx, fp)
@@ -221,6 +224,11 @@ func (e *Engine) Ingest(ctx context.Context, tx tenancy.TenantTx, serviceID stri
 		if !auto {
 			res.Status = "ignored"
 			return res, addEvent(ctx, tx, id, "resolve_received", a.Source, map[string]any{"note": "auto-resolve is off; resolve manually"})
+		}
+		if grouped {
+			// Other alerts may still be firing in this group, so one of them clearing says nothing about the rest.
+			res.Status = "ignored"
+			return res, addEvent(ctx, tx, id, "resolve_received", a.Source, map[string]any{"note": "grouped incident; resolve manually", "summary": a.Summary})
 		}
 		res.Status = "resolved"
 		return res, e.Resolve(ctx, tx, id, "", "alert:"+a.Source, "")
