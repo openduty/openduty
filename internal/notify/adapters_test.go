@@ -2,6 +2,8 @@ package notify
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,10 +12,12 @@ import (
 	"net/smtp"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/openduty/openduty/internal/ackurl"
+	"github.com/openduty/openduty/internal/relay"
 )
 
 func testCfg(srv *httptest.Server) Config {
@@ -217,5 +221,46 @@ func TestBlockPrivateRefusesLoopback(t *testing.T) {
 		t.Fatalf("self-hosted default must allow internal targets: %v", err)
 	} else {
 		resp.Body.Close()
+	}
+}
+
+func TestPushAdapterSendsOnlyIncidentAndUrgencyAndMapsGoneToPermanent(t *testing.T) {
+	var gone atomic.Bool
+	var gotBody string
+	// A fake relay that skips signature checking: we only look at what core sends.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		if r.Header.Get(relay.HeaderSignature) == "" || r.Header.Get(relay.HeaderInstance) != "inst-push-test" {
+			w.WriteHeader(401)
+			return
+		}
+		if gone.Load() {
+			w.WriteHeader(404)
+			return
+		}
+	}))
+	defer srv.Close()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	p := Push{Client: &relay.Client{BaseURL: srv.URL, InstanceID: "inst-push-test", Key: priv}}
+	d := Delivery{Address: "handle0123456789abcdef", Message: Message{IncidentID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", Urgency: "high",
+		Title: "db password=hunter2 is down", Body: "secret body", ViewURL: "https://x/y"}}
+	if _, err := p.Send(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gotBody, "hunter2") || strings.Contains(gotBody, "secret") || strings.Contains(gotBody, "https://x") {
+		t.Fatalf("incident text leaked to the relay: %s", gotBody)
+	}
+	if !strings.Contains(gotBody, "handle0123456789abcdef") || !strings.Contains(gotBody, "aaaaaaaa-bbbb") {
+		t.Fatalf("body: %s", gotBody)
+	}
+	gone.Store(true)
+	_, err := p.Send(context.Background(), d)
+	var perm Permanent
+	if !errors.As(err, &perm) {
+		t.Fatalf("gone device should be permanent, got %v", err)
+	}
+	if _, err := (Push{}).Send(context.Background(), d); !errors.As(err, &perm) {
+		t.Fatalf("unconfigured push should be permanent, got %v", err)
 	}
 }

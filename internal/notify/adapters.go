@@ -7,12 +7,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/smtp"
 	"net/url"
 	"strings"
+
+	"github.com/openduty/openduty/internal/relay"
 )
 
 const maxResponse = 64 << 10
@@ -301,4 +304,28 @@ func (n Ntfy) Send(ctx context.Context, d Delivery) (string, error) {
 	var r struct{ ID string }
 	_ = json.Unmarshal(body, &r)
 	return r.ID, nil
+}
+
+// ---- Push, via the push relay (address = opaque device handle) ----
+
+// Push delivers through a relay (internal/relay). Only the incident id and
+// urgency leave this instance; the app fetches the details from the instance
+// itself. A failure is an ordinary delivery failure: push is never a user's
+// only contact method, so the next rule in their plan covers it.
+type Push struct{ Client *relay.Client }
+
+func (Push) Kind() string { return "push" }
+
+func (p Push) Send(ctx context.Context, d Delivery) (string, error) {
+	if p.Client == nil {
+		return "", Permanent{fmt.Errorf("push relay is not configured")}
+	}
+	err := p.Client.Push(ctx, d.Address, d.Message.IncidentID, d.Message.Urgency)
+	switch {
+	case err == nil:
+		return "", nil
+	case errors.Is(err, relay.ErrDeviceGone):
+		return "", Permanent{fmt.Errorf("push device is no longer registered")}
+	}
+	return "", err
 }

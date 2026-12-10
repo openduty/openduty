@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/openduty/openduty/internal/relay"
 	"io"
 	"log/slog"
 	"net/http"
@@ -27,6 +28,9 @@ type Server struct {
 	Engine *incident.Engine
 	Signer ackurl.Signer
 	Log    *slog.Logger
+
+	// Push is the relay client (nil = push not configured).
+	Push *relay.Client
 
 	BaseURL        string
 	SessionTTL     time.Duration   // default 7 days
@@ -83,6 +87,7 @@ func (s *Server) Handler() http.Handler {
 	s.statusRoutes(mux)
 	s.agentRoutes(mux)
 	s.contactRoutes(mux)
+	s.deviceRoutes(mux)
 	if s.Extra != nil {
 		s.Extra(mux)
 	}

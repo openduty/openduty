@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openduty/openduty/internal/relay"
 	"log/slog"
 	"net"
 	"net/http"
@@ -45,6 +46,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 2 && os.Args[1] == "push" && os.Args[2] == "register" {
+		os.Exit(runPushRegister(os.Args[3:]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "import" {
 		os.Exit(runImport(os.Args[2:]))
 	}
@@ -198,6 +202,12 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TelegramSecret: os.Getenv("OPENDUTY_TELEGRAM_WEBHOOK_SECRET")}
 		if gs := os.Getenv("OPENDUTY_GITHUB_WEBHOOK_SECRET"); gs != "" {
 			apiSrv.GitHub = &github.Handler{Store: store, Engine: engine, Secret: gs}
+		}
+		if rc, err := relay.ClientFromEnv(); err != nil {
+			log.Error("push relay config", "err", err)
+			return err
+		} else if rc != nil {
+			apiSrv.Push = rc
 		}
 		mux := http.NewServeMux()
 		mux.Handle("/", apiSrv.Handler())

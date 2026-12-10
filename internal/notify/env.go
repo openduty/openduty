@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"github.com/openduty/openduty/internal/relay"
 	"os"
 	"sort"
 )
@@ -21,6 +22,9 @@ func FromEnv(cfg Config) map[string]Notifier {
 	}
 	if a := os.Getenv("OPENDUTY_SMTP_ADDR"); a != "" {
 		add(SMTP{Addr: a, From: os.Getenv("OPENDUTY_SMTP_FROM"), Username: os.Getenv("OPENDUTY_SMTP_USER"), Password: os.Getenv("OPENDUTY_SMTP_PASSWORD")})
+	}
+	if rc, err := relay.ClientFromEnv(); err == nil && rc != nil {
+		add(Push{Client: rc})
 	}
 	return n
 }

@@ -98,6 +98,28 @@ services:
     read_only: true
     security_opt: ["no-new-privileges:true"]
 
+  # Optional push relay (see guides/push-and-mobile.md). APNs/FCM credentials are
+  # mounted from ./secrets and never baked into the image.
+  relay:
+    profiles: ["push"]
+    build: { context: ., args: { CMD: openduty-relay } }
+    restart: unless-stopped
+    environment:
+      OPENDUTY_RELAY_STATE: /data/relay.json
+      OPENDUTY_RELAY_FCM_SERVICE_ACCOUNT_FILE: ${OPENDUTY_RELAY_FCM_SERVICE_ACCOUNT_FILE:-}
+      OPENDUTY_RELAY_APNS_KEY_FILE: ${OPENDUTY_RELAY_APNS_KEY_FILE:-}
+      OPENDUTY_RELAY_APNS_KEY_ID: ${OPENDUTY_RELAY_APNS_KEY_ID:-}
+      OPENDUTY_RELAY_APNS_TEAM_ID: ${OPENDUTY_RELAY_APNS_TEAM_ID:-}
+      OPENDUTY_RELAY_APNS_TOPIC: ${OPENDUTY_RELAY_APNS_TOPIC:-}
+    volumes:
+      - relaydata:/data
+    ports:
+      - "127.0.0.1:8090:8090"
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+
 volumes:
   pgdata:
+  relaydata:
   agentdata:
