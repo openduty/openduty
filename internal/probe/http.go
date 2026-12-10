@@ -20,7 +20,8 @@ const MaxBody = 1 << 20
 
 // runHTTP: config keys method, headers, body, expect_status (list), keyword,
 // keyword_absent, body_regex, json_path, json_equals, json_min, json_max,
-// expect_headers, max_response_ms, follow_redirects (default true),
+// expect_headers, max_response_ms, max_ttfb_ms, min_body_bytes, min_kbps,
+// follow_redirects (default true),
 // insecure_skip_verify.
 func runHTTP(ctx context.Context, s Spec) Result {
 	method := strings.ToUpper(cfgString(s.Config, "method", "GET"))
@@ -93,9 +94,17 @@ func runHTTP(ctx context.Context, s Spec) Result {
 		return Result{Error: oneLine(err.Error())}
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, MaxBody))
-	total := time.Since(start)
-	detail := map[string]any{"status": resp.StatusCode, "bytes": len(data)}
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxBody))
+	read := int64(len(data))
+	// A body-size check may need more than MaxBody: keep counting (not keeping) up to that size.
+	minBytes, _ := s.Config["min_body_bytes"].(float64)
+	if readErr == nil && minBytes > float64(read) && read == MaxBody {
+		n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, int64(minBytes)-read))
+		read, readErr = read+n, err
+	}
+	end := time.Now()
+	total := end.Sub(start)
+	detail := map[string]any{"status": resp.StatusCode, "bytes": int(read)}
 	if !gotFirst.IsZero() {
 		detail["ttfb_ms"] = gotFirst.Sub(start).Milliseconds()
 	}
@@ -113,6 +122,16 @@ func runHTTP(ctx context.Context, s Spec) Result {
 	}
 	if !okStatus {
 		r.Error = fmt.Sprintf("unexpected status %d", resp.StatusCode)
+		return r
+	}
+	// Truncation only fails a check that asked about size or speed; other checks keep judging what they received.
+	_, wantRate := s.Config["min_kbps"]
+	if (minBytes > 0 || wantRate) && readErr != nil {
+		r.Error = fmt.Sprintf("response was cut off after %d bytes: %s", read, oneLine(readErr.Error()))
+		return r
+	}
+	if minBytes > 0 && float64(read) < minBytes {
+		r.Error = fmt.Sprintf("response is %d bytes, smaller than the %d byte minimum", read, int64(minBytes))
 		return r
 	}
 	for name, want := range stringMap(s.Config["expect_headers"]) {
@@ -182,6 +201,30 @@ func runHTTP(ctx context.Context, s Spec) Result {
 	if max, has := s.Config["max_response_ms"].(float64); has && total > time.Duration(max*float64(time.Millisecond)) {
 		r.Error = fmt.Sprintf("response took %dms, slower than the %dms limit", r.LatencyMS, int(max))
 		return r
+	}
+	if max, has := s.Config["max_ttfb_ms"].(float64); has {
+		if gotFirst.IsZero() {
+			r.Error = "no response byte was received"
+			return r
+		}
+		if ttfb := gotFirst.Sub(start); ttfb > time.Duration(max*float64(time.Millisecond)) {
+			r.Error = fmt.Sprintf("first byte took %dms, slower than the %dms limit", ttfb.Milliseconds(), int(max))
+			return r
+		}
+	}
+	if min, has := s.Config["min_kbps"].(float64); has {
+		from := gotFirst
+		if from.IsZero() {
+			from = start
+		}
+		if secs := end.Sub(from).Seconds(); secs > 0 {
+			kbps := float64(read) * 8 / 1000 / secs
+			detail["kbps"] = int(kbps)
+			if kbps < min {
+				r.Error = fmt.Sprintf("body transferred at %d kbit/s, slower than the %d kbit/s minimum", int(kbps), int(min))
+				return r
+			}
+		}
 	}
 	r.OK = true
 	return r

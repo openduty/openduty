@@ -12,9 +12,9 @@ import (
 // unknown key is rejected rather than silently ignored, so a typo like
 // "keywrod" cannot leave a check passing without the assertion you meant.
 var allowedConfig = map[string][]string{
-	"http": {"method", "headers", "body", "expect_status", "keyword", "keyword_absent", "body_regex", "json_path", "json_equals", "json_min", "json_max", "expect_headers", "max_response_ms", "follow_redirects", "insecure_skip_verify"},
+	"http": {"method", "headers", "body", "expect_status", "keyword", "keyword_absent", "body_regex", "json_path", "json_equals", "json_min", "json_max", "expect_headers", "max_response_ms", "max_ttfb_ms", "min_body_bytes", "min_kbps", "follow_redirects", "insecure_skip_verify"},
 	"tcp":  {},
-	"tls":  {"server_name", "ca_pem", "insecure_skip_verify"},
+	"tls":  {"server_name", "ca_pem", "insecure_skip_verify", "pin_txt", "resolvers", "warn_days"},
 	"dns":  {"record", "resolvers", "baseline"},
 
 	"icmp":     {"count", "max_loss_percent", "max_rtt_ms"},
@@ -25,6 +25,12 @@ var allowedConfig = map[string][]string{
 	"domain":   {"warn_days", "rdap_base"},
 	"host":     {"max_percent", "sample_ms"},
 }
+
+// MaxMinBodyBytes is the largest body a check may insist on (it is read and discarded, not stored).
+const MaxMinBodyBytes = 64 << 20
+
+// MinRateBytes is the smallest transfer a transfer-rate limit may be measured over.
+const MinRateBytes = 64 << 10
 
 // Kinds lists every check kind, in the order the UI offers them.
 var Kinds = []string{"http", "tcp", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain", "host"}
@@ -100,7 +106,7 @@ func ValidateConfig(kind string, cfg map[string]any) error {
 		return nil
 	}
 	for _, f := range []error{str("keyword", 512), str("keyword_absent", 512), str("body_regex", 512), str("json_path", 256), str("body", 8192),
-		str("server_name", 253), str("ca_pem", 32768), str("record", 16), str("baseline", 4096),
+		str("server_name", 253), str("pin_txt", 253), str("ca_pem", 32768), str("record", 16), str("baseline", 4096),
 		boolean("follow_redirects"), boolean("insecure_skip_verify"), boolean("tls"), boolean("starttls"), boolean("require_tls"), str("service", 256), str("rdap_base", 512)} {
 		if f != nil {
 			return f
@@ -177,6 +183,28 @@ func ValidateConfig(kind string, cfg map[string]any) error {
 		n, isNum := v.(float64)
 		if !isNum || n < 1 || n > 60000 || n != float64(int(n)) {
 			return fmt.Errorf("config.max_response_ms must be a whole number of milliseconds from 1 to 60000")
+		}
+	}
+	if v, ok := cfg["max_ttfb_ms"]; ok {
+		n, isNum := v.(float64)
+		if !isNum || n < 1 || n > 60000 || n != float64(int(n)) {
+			return fmt.Errorf("config.max_ttfb_ms must be a whole number of milliseconds from 1 to 60000")
+		}
+	}
+	if v, ok := cfg["min_body_bytes"]; ok {
+		n, isNum := v.(float64)
+		if !isNum || n < 1 || n > MaxMinBodyBytes || n != float64(int64(n)) {
+			return fmt.Errorf("config.min_body_bytes must be a whole number of bytes from 1 to %d", MaxMinBodyBytes)
+		}
+	}
+	if v, ok := cfg["min_kbps"]; ok {
+		n, isNum := v.(float64)
+		if !isNum || n < 1 || n > 10_000_000 || n != float64(int64(n)) {
+			return fmt.Errorf("config.min_kbps must be a whole number of kilobits per second from 1 to 10000000")
+		}
+		// A rate over a few bytes means nothing: connection setup dominates.
+		if mb, has := cfg["min_body_bytes"].(float64); !has || mb < MinRateBytes {
+			return fmt.Errorf("config.min_kbps needs config.min_body_bytes of at least %d, so the rate is measured over a real transfer", MinRateBytes)
 		}
 	}
 	if v, ok := cfg["expect_headers"]; ok {

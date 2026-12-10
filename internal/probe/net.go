@@ -2,8 +2,11 @@ package probe
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"sort"
@@ -77,6 +80,24 @@ func runTLS(ctx context.Context, s Spec) Result {
 			}
 		}
 	}
+	if name := cfgString(s.Config, "pin_txt", ""); name != "" {
+		sum := sha256.Sum256(leaf.Raw)
+		detail["sha256"] = hex.EncodeToString(sum[:])
+		txts, err := newResolver(cfgStrings(s.Config, "resolvers")).LookupTXT(ctx, name)
+		if err != nil {
+			r.Error = oneLine("could not read the pin record " + name + ": " + err.Error())
+			return r
+		}
+		pins := pinsFromTXT(txts)
+		if len(pins) == 0 {
+			r.Error = "the pin record " + name + " holds no certificate hash"
+			return r
+		}
+		if !pins[sum] {
+			r.Error = "certificate hash " + hex.EncodeToString(sum[:8]) + "… is not the one pinned in " + name
+			return r
+		}
+	}
 	switch {
 	case verr != nil:
 		r.Error = oneLine("certificate verification failed: " + verr.Error())
@@ -105,26 +126,7 @@ func tlsVersion(v uint16) string {
 // SOA is not available through the standard library resolver.
 func runDNS(ctx context.Context, s Spec) Result {
 	rec := strings.ToUpper(cfgString(s.Config, "record", "A"))
-	resolvers := cfgStrings(s.Config, "resolvers")
-	r := &net.Resolver{PreferGo: true}
-	if len(resolvers) > 0 {
-		var i int
-		r.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
-			var last error
-			for k := 0; k < len(resolvers); k++ {
-				addr := resolvers[(i+k)%len(resolvers)]
-				if _, _, err := net.SplitHostPort(addr); err != nil {
-					addr = net.JoinHostPort(addr, "53")
-				}
-				c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
-				if err == nil {
-					return c, nil
-				}
-				last = err
-			}
-			return nil, last
-		}
-	}
+	r := newResolver(cfgStrings(s.Config, "resolvers"))
 	start := time.Now()
 	var answers []string
 	var err error
@@ -179,4 +181,62 @@ func runDNS(ctx context.Context, s Spec) Result {
 	}
 	res.OK = true
 	return res
+}
+
+// newResolver uses the listed DNS servers (tried in turn) or, with none listed, the system's.
+func newResolver(resolvers []string) *net.Resolver {
+	r := &net.Resolver{PreferGo: true}
+	if len(resolvers) == 0 {
+		return r
+	}
+	r.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var last error
+		for _, addr := range resolvers {
+			if _, _, err := net.SplitHostPort(addr); err != nil {
+				addr = net.JoinHostPort(addr, "53")
+			}
+			c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err == nil {
+				return c, nil
+			}
+			last = err
+		}
+		return nil, last
+	}
+	return r
+}
+
+// pinsFromTXT reads certificate hashes out of TXT record text. A hash is the SHA-256 of the
+// certificate (32 bytes), written as hex (colons allowed) or base64, optionally after "sha256:",
+// "sha256=" or similar. Words that are not such a hash are ignored.
+func pinsFromTXT(txts []string) map[[32]byte]bool {
+	out := map[[32]byte]bool{}
+	for _, t := range txts {
+		for _, w := range strings.FieldsFunc(t, func(r rune) bool { return r == ' ' || r == ',' || r == ';' || r == '\t' || r == '"' }) {
+			b := decodePin(w)
+			if i := strings.IndexAny(w, "=:"); b == nil && i > 0 {
+				b = decodePin(w[i+1:]) // "sha256=<hash>", "pin:<hash>"
+			}
+			if b != nil {
+				var k [32]byte
+				copy(k[:], b)
+				out[k] = true
+			}
+		}
+	}
+	return out
+}
+
+func decodePin(w string) []byte {
+	if h := strings.ReplaceAll(w, ":", ""); len(h) == 64 {
+		if b, err := hex.DecodeString(h); err == nil {
+			return b
+		}
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if b, err := enc.DecodeString(w); err == nil && len(b) == 32 {
+			return b
+		}
+	}
+	return nil
 }

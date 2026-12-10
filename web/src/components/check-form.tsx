@@ -30,7 +30,8 @@ const kindHelp: Partial<Record<Check["kind"], string>> = {
 // Config keys each kind's fields own. Anything else already stored on a check
 // (for example a DNS baseline) is preserved when the check is edited.
 const managedKeys: Record<string, string[]> = {
-  http: ["method", "expect_status", "keyword", "keyword_absent", "json_path", "json_equals", "json_min", "json_max", "body_regex", "max_response_ms", "expect_headers", "follow_redirects", "headers"],
+  http: ["method", "expect_status", "keyword", "keyword_absent", "json_path", "json_equals", "json_min", "json_max", "body_regex", "max_response_ms", "max_ttfb_ms", "min_body_bytes", "min_kbps", "expect_headers", "follow_redirects", "headers"],
+  tls: ["pin_txt", "warn_days"],
   icmp: ["count", "max_loss_percent", "max_rtt_ms"],
   smtp: ["tls", "starttls"],
   grpc: ["service", "tls"],
@@ -59,6 +60,9 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
     bodyRegex: String(cfg.body_regex ?? ""),
     jsonMin: cfg.json_min === undefined ? "" : String(cfg.json_min), jsonMax: cfg.json_max === undefined ? "" : String(cfg.json_max),
     maxMs: cfg.max_response_ms === undefined ? "" : String(cfg.max_response_ms),
+    maxTtfb: cfg.max_ttfb_ms === undefined ? "" : String(cfg.max_ttfb_ms),
+    minBytes: cfg.min_body_bytes === undefined ? "" : String(cfg.min_body_bytes), minKbps: cfg.min_kbps === undefined ? "" : String(cfg.min_kbps),
+    pinTxt: String(cfg.pin_txt ?? ""),
     count: String(cfg.count ?? ""), maxLoss: cfg.max_loss_percent === undefined ? "" : String(cfg.max_loss_percent), maxRtt: cfg.max_rtt_ms === undefined ? "" : String(cfg.max_rtt_ms),
     smtpMode: cfg.tls === true ? "tls" : cfg.starttls === true ? "starttls" : "none",
     tls: cfg.tls === true, requireTls: cfg.require_tls === true,
@@ -105,6 +109,9 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
       if (f.tls) config.tls = true;
     } else if (f.kind === "host") {
       if (f.maxPercent !== "") config.max_percent = whole("Alert above (%)", f.maxPercent, 1, 100);
+    } else if (f.kind === "tls") {
+      if (f.pinTxt.trim()) config.pin_txt = f.pinTxt.trim();
+      if (f.warnDays !== "") config.warn_days = whole("Warning period", f.warnDays, 1, 365);
     } else if (f.kind === "domain") {
       if (f.warnDays !== "") config.warn_days = whole("Warning period", f.warnDays, 1, 365);
     }
@@ -130,6 +137,12 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
         const ms = Number(f.maxMs);
         if (!Number.isInteger(ms) || ms < 1 || ms > 60000) throw new Error("Slowest acceptable response must be a whole number of milliseconds, 1 to 60000");
         config.max_response_ms = ms;
+      }
+      if (f.maxTtfb !== "") config.max_ttfb_ms = whole("Slowest first byte", f.maxTtfb, 1, 60000);
+      if (f.minBytes !== "") config.min_body_bytes = whole("Smallest acceptable response", f.minBytes, 1, 64 * 1024 * 1024);
+      if (f.minKbps !== "") {
+        if (Number(f.minBytes || 0) < 65536) throw new Error("Slowest transfer rate needs a smallest response of at least 65536 bytes, so the rate is measured over a real download");
+        config.min_kbps = whole("Slowest transfer rate", f.minKbps, 1, 10000000);
       }
       const eh: Record<string, string> = {};
       for (const line of f.expectHeaders.split("\n").map((l) => l.trim()).filter(Boolean)) {
@@ -256,6 +269,12 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
       {f.kind === "host" && (
         <Field label="Alert above (% used)" hint="Default 90.">{(id) => <Input id={id} inputMode="numeric" placeholder="90" value={f.maxPercent} onChange={(e) => setF({ ...f, maxPercent: e.target.value })} />}</Field>
       )}
+      {f.kind === "tls" && (
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Pinned in DNS TXT record" hint="Name of a TXT record holding the certificate's SHA-256. Fails when it differs.">{(id) => <Input id={id} className="font-mono" placeholder="pin.example.com" value={f.pinTxt} onChange={(e) => setF({ ...f, pinTxt: e.target.value })} />}</Field>
+          <Field label="Warn when fewer than (days) remain" hint="Off unless set.">{(id) => <Input id={id} inputMode="numeric" placeholder="14" value={f.warnDays} onChange={(e) => setF({ ...f, warnDays: e.target.value })} />}</Field>
+        </div>
+      )}
       {f.kind === "domain" && (
         <Field label="Warn when fewer than (days) remain" hint="Default 30.">{(id) => <Input id={id} inputMode="numeric" placeholder="30" value={f.warnDays} onChange={(e) => setF({ ...f, warnDays: e.target.value })} />}</Field>
       )}
@@ -283,6 +302,11 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
             <div className="grid grid-cols-2 gap-3">
               <Field label="Body matches pattern" hint="Regular expression (RE2).">{(id) => <Input id={id} className="font-mono" placeholder="build-\\d+" value={f.bodyRegex} onChange={(e) => setF({ ...f, bodyRegex: e.target.value })} />}</Field>
               <Field label="Slowest acceptable response (ms)" hint="Slower than this counts as down.">{(id) => <Input id={id} inputMode="numeric" placeholder="2000" value={f.maxMs} onChange={(e) => setF({ ...f, maxMs: e.target.value })} />}</Field>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <Field label="Slowest first byte (ms)" hint="Time until the server starts answering.">{(id) => <Input id={id} inputMode="numeric" placeholder="500" value={f.maxTtfb} onChange={(e) => setF({ ...f, maxTtfb: e.target.value })} />}</Field>
+              <Field label="Smallest response (bytes)" hint="Downloads at least this much. Max 64 MiB.">{(id) => <Input id={id} inputMode="numeric" placeholder="1048576" value={f.minBytes} onChange={(e) => setF({ ...f, minBytes: e.target.value })} />}</Field>
+              <Field label="Slowest transfer (kbit/s)" hint="Needs 65536 bytes or more above.">{(id) => <Input id={id} inputMode="numeric" placeholder="2000" value={f.minKbps} onChange={(e) => setF({ ...f, minKbps: e.target.value })} />}</Field>
             </div>
             <Field label="Response headers must contain" hint="One per line, as Name: text.">{(id) => <Textarea id={id} rows={2} className="font-mono" placeholder="Content-Type: json" value={f.expectHeaders} onChange={(e) => setF({ ...f, expectHeaders: e.target.value })} />}</Field>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.follow} onChange={(e) => setF({ ...f, follow: e.target.checked })} /> Follow redirects</label>

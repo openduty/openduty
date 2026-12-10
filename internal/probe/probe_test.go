@@ -5,10 +5,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -16,6 +19,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -347,5 +352,236 @@ func TestHTTPAssertionsRegexNumbersHeadersAndSpeed(t *testing.T) {
 	// but is healthy without one.
 	if r := run("http", srv.URL+"/slow", d, nil); !r.OK {
 		t.Fatalf("no limit should pass: %+v", r)
+	}
+}
+
+func TestHTTPMinimumBodySize(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/small", func(w http.ResponseWriter, r *http.Request) { w.Write(make([]byte, 1000)) })
+	mux.HandleFunc("/big", func(w http.ResponseWriter, r *http.Request) { w.Write(make([]byte, 3<<20)) })
+	// Promises 2 MiB, delivers 1.5 MiB, then drops the connection: a cut-off download.
+	mux.HandleFunc("/cut", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(2<<20))
+		w.Write(make([]byte, 3<<19))
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	d := 5 * time.Second
+	min := func(n float64) map[string]any { return map[string]any{"min_body_bytes": n} }
+
+	if r := run("http", srv.URL+"/small", d, min(1000)); !r.OK {
+		t.Fatalf("exactly the minimum should pass: %+v", r)
+	}
+	if r := run("http", srv.URL+"/small", d, min(1001)); r.OK || !strings.Contains(r.Error, "smaller than the 1001 byte minimum") {
+		t.Fatalf("one byte short passed: %+v", r)
+	}
+	// More than the keep-limit is still counted, and what is kept stays capped.
+	if r := run("http", srv.URL+"/big", d, min(2<<20)); !r.OK || r.Detail["bytes"].(int) != 2<<20 {
+		t.Fatalf("a large minimum should read exactly that much: %+v", r)
+	}
+	if r := run("http", srv.URL+"/big", d, min(3<<20)); !r.OK {
+		t.Fatalf("whole body is the minimum: %+v", r)
+	}
+	if r := run("http", srv.URL+"/big", d, min(3<<20+1)); r.OK {
+		t.Fatalf("one byte past the end passed: %+v", r)
+	}
+	// A truncated download fails when size matters, and is not hidden by the cap.
+	// The check asks for "at least N bytes": 1.5 MiB did arrive, so a 1 MiB minimum is met.
+	if r := run("http", srv.URL+"/cut", d, min(1<<20)); !r.OK {
+		t.Fatalf("enough bytes arrived before the cut: %+v", r)
+	}
+	if r := run("http", srv.URL+"/cut", d, min(1<<19)); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	if r := run("http", srv.URL+"/cut", d, min(2<<20)); r.OK || !strings.Contains(r.Error, "cut off") {
+		t.Fatalf("truncated body passed when asking for the promised size: %+v", r)
+	}
+	// Without the option, behaviour is unchanged.
+	if r := run("http", srv.URL+"/cut", d, nil); !r.OK {
+		t.Fatalf("a check that never asked about size started failing: %+v", r)
+	}
+}
+
+func TestHTTPMinimumTransferRate(t *testing.T) {
+	mux := http.NewServeMux()
+	chunk := make([]byte, 16<<10)
+	mux.HandleFunc("/fast", func(w http.ResponseWriter, r *http.Request) {
+		for i := 0; i < 16; i++ {
+			w.Write(chunk)
+		}
+	})
+	// 256 KiB over about a second: roughly 2000 kbit/s.
+	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
+		for i := 0; i < 16; i++ {
+			w.Write(chunk)
+			w.(http.Flusher).Flush()
+			time.Sleep(70 * time.Millisecond)
+		}
+	})
+	// Waits before the first byte, then sends everything at once: the wait is not transfer time.
+	mux.HandleFunc("/lateFast", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(600 * time.Millisecond)
+		for i := 0; i < 16; i++ {
+			w.Write(chunk)
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	cfg := func(kbps float64) map[string]any {
+		return map[string]any{"min_body_bytes": float64(256 << 10), "min_kbps": kbps}
+	}
+	if r := run("http", srv.URL+"/fast", 10*time.Second, cfg(10000)); !r.OK {
+		t.Fatalf("fast transfer failed: %+v", r)
+	}
+	r := run("http", srv.URL+"/slow", 10*time.Second, cfg(10000))
+	if r.OK || !strings.Contains(r.Error, "kbit/s") {
+		t.Fatalf("slow transfer passed: %+v", r)
+	}
+	// About 1900 kbit/s measured: kilobits, not kilobytes.
+	if r := run("http", srv.URL+"/slow", 10*time.Second, cfg(1000)); !r.OK {
+		t.Fatalf("slow transfer above a low floor failed: %+v", r)
+	}
+	if r := run("http", srv.URL+"/lateFast", 10*time.Second, cfg(10000)); !r.OK {
+		t.Fatalf("waiting for the first byte was counted as slow transfer: %+v", r)
+	}
+}
+
+func TestHTTPFirstByteLimit(t *testing.T) {
+	mux := http.NewServeMux()
+	// Slow to start, quick to finish.
+	mux.HandleFunc("/late", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(400 * time.Millisecond)
+		w.Write([]byte("ok"))
+	})
+	// Quick to start, slow to finish.
+	mux.HandleFunc("/drip", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("a"))
+		w.(http.Flusher).Flush()
+		time.Sleep(400 * time.Millisecond)
+		w.Write([]byte("b"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	d := 5 * time.Second
+	if r := run("http", srv.URL+"/late", d, map[string]any{"max_ttfb_ms": 200.0}); r.OK || !strings.Contains(r.Error, "first byte") {
+		t.Fatalf("late first byte passed: %+v", r)
+	}
+	if r := run("http", srv.URL+"/late", d, map[string]any{"max_ttfb_ms": 2000.0}); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	// Total time is a different limit: a quick first byte passes even if the rest is slow.
+	if r := run("http", srv.URL+"/drip", d, map[string]any{"max_ttfb_ms": 200.0}); !r.OK {
+		t.Fatalf("quick first byte failed: %+v", r)
+	}
+	if r := run("http", srv.URL+"/drip", d, map[string]any{"max_response_ms": 200.0}); r.OK {
+		t.Fatalf("slow total passed")
+	}
+}
+
+// txtServer answers TXT queries from a map; a name that is not in it gets "no such name".
+func txtServer(t *testing.T, records map[string][]string) string {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pc.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			q := append([]byte(nil), buf[:n]...)
+			i, labels := 12, []string{}
+			for q[i] != 0 {
+				l := int(q[i])
+				labels = append(labels, string(q[i+1:i+1+l]))
+				i += l + 1
+			}
+			qEnd := i + 1 + 4
+			recs, found := records[strings.Join(labels, ".")]
+			if binary.BigEndian.Uint16(q[i+1:]) != 16 {
+				recs = nil
+			}
+			resp := append([]byte(nil), q[:qEnd]...)
+			resp[2], resp[3] = 0x84, 0x00
+			if !found {
+				resp[3] = 0x03
+			}
+			binary.BigEndian.PutUint16(resp[6:], uint16(len(recs)))
+			binary.BigEndian.PutUint16(resp[8:], 0)
+			binary.BigEndian.PutUint16(resp[10:], 0)
+			for _, r := range recs {
+				resp = append(resp, 0xc0, 0x0c, 0, 16, 0, 1, 0, 0, 0, 60)
+				resp = binary.BigEndian.AppendUint16(resp, uint16(len(r)+1))
+				resp = append(resp, byte(len(r)))
+				resp = append(resp, r...)
+			}
+			pc.WriteTo(resp, addr)
+		}
+	}()
+	return pc.LocalAddr().String()
+}
+
+func TestTLSCertificatePinnedInDNS(t *testing.T) {
+	cert, pemCert := selfSigned(t, time.Now().Add(90*24*time.Hour), "svc.test")
+	addr := tlsServer(t, cert)
+	sum := sha256.Sum256(cert.Certificate[0])
+	hexSum := hex.EncodeToString(sum[:])
+	colons := strings.ToUpper(strings.Join(regexp.MustCompile(`..`).FindAllString(hexSum, -1), ":"))
+	other := sha256.Sum256([]byte("another certificate"))
+	otherHex := hex.EncodeToString(other[:])
+
+	check := func(records map[string][]string, name string) Result {
+		cfg := map[string]any{"server_name": "svc.test", "ca_pem": pemCert, "pin_txt": name, "resolvers": []any{txtServer(t, records)}}
+		return run("tls", addr, 3*time.Second, cfg)
+	}
+	// Every accepted way of writing the hash.
+	for name, txt := range map[string]string{
+		"bare hex":    hexSum,
+		"prefixed":    "sha256:" + hexSum,
+		"equals":      "v=pin1; sha256=" + hexSum,
+		"no spaces":   "v=pin1;sha256=" + hexSum,
+		"commas":      "a," + hexSum + ",b",
+		"colon hex":   colons,
+		"base64":      base64.StdEncoding.EncodeToString(sum[:]),
+		"base64 url":  base64.RawURLEncoding.EncodeToString(sum[:]),
+		"upper hex":   strings.ToUpper(hexSum),
+		"among words": "hello world " + hexSum + " goodbye",
+	} {
+		if r := check(map[string][]string{"pin.svc.test": {txt}}, "pin.svc.test"); !r.OK {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+	// During a rotation both the old and new hash are published; either one is fine.
+	if r := check(map[string][]string{"pin.svc.test": {"sha256:" + otherHex, "sha256:" + hexSum}}, "pin.svc.test"); !r.OK {
+		t.Fatalf("a second record holding the live hash: %+v", r)
+	}
+	// The case this exists for: the certificate rotated and the record was not updated.
+	r := check(map[string][]string{"pin.svc.test": {"sha256:" + otherHex}}, "pin.svc.test")
+	if r.OK || !strings.Contains(r.Error, "not the one pinned") || r.Detail["sha256"] != hexSum {
+		t.Fatalf("stale pin passed: %+v", r)
+	}
+	// A pin that cannot be read never passes quietly.
+	if r := check(map[string][]string{}, "pin.svc.test"); r.OK || !strings.Contains(r.Error, "could not read the pin record") {
+		t.Fatalf("missing record passed: %+v", r)
+	}
+	if r := check(map[string][]string{"pin.svc.test": {"nothing useful here", hexSum[:60], strings.Repeat("z", 64)}}, "pin.svc.test"); r.OK || !strings.Contains(r.Error, "holds no certificate hash") {
+		t.Fatalf("a record without a hash passed: %+v", r)
+	}
+	// A hash that is not 32 bytes is not a pin, even if it is a prefix of the real one.
+	if r := check(map[string][]string{"pin.svc.test": {base64.StdEncoding.EncodeToString(sum[:16])}}, "pin.svc.test"); r.OK {
+		t.Fatalf("half a hash passed: %+v", r)
+	}
+	// Without the option nothing changes, and nothing is looked up.
+	if r := run("tls", addr, 3*time.Second, map[string]any{"server_name": "svc.test", "ca_pem": pemCert}); !r.OK || r.Detail["sha256"] != nil {
+		t.Fatalf("%+v", r)
+	}
+	// The ordinary checks still apply when the pin is right.
+	if r := run("tls", addr, 3*time.Second, map[string]any{"server_name": "svc.test", "pin_txt": "pin.svc.test", "resolvers": []any{txtServer(t, map[string][]string{"pin.svc.test": {hexSum}})}}); r.OK || !strings.Contains(r.Error, "verification failed") {
+		t.Fatalf("an untrusted certificate passed because its pin matched: %+v", r)
 	}
 }

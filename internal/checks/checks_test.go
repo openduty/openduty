@@ -601,3 +601,48 @@ func TestMinProtocolSQLAgreesWithMinProtocol(t *testing.T) {
 		t.Errorf("fallback: %s", minProtocolSQL)
 	}
 }
+
+func TestValidateConfigBodySizeRateAndFirstByte(t *testing.T) {
+	bad := []map[string]any{
+		{"min_body_bytes": 0.0}, {"min_body_bytes": -1.0}, {"min_body_bytes": 1.5}, {"min_body_bytes": float64(MaxMinBodyBytes + 1)}, {"min_body_bytes": "1000"},
+		{"min_kbps": 100.0}, // no size to measure over
+		{"min_kbps": 100.0, "min_body_bytes": float64(MinRateBytes - 1)},
+		{"min_kbps": 0.0, "min_body_bytes": float64(MinRateBytes)}, {"min_kbps": 1.5, "min_body_bytes": float64(MinRateBytes)}, {"min_kbps": 10_000_001.0, "min_body_bytes": float64(MinRateBytes)},
+		{"max_ttfb_ms": 0.0}, {"max_ttfb_ms": 60001.0}, {"max_ttfb_ms": 1.5}, {"max_ttfb_ms": "100"},
+	}
+	for _, c := range bad {
+		if err := ValidateConfig("http", c); err == nil {
+			t.Errorf("accepted %v", c)
+		}
+	}
+	good := []map[string]any{
+		{"min_body_bytes": 1.0}, {"min_body_bytes": float64(MaxMinBodyBytes)},
+		{"min_kbps": 1.0, "min_body_bytes": float64(MinRateBytes)}, {"min_kbps": 10_000_000.0, "min_body_bytes": float64(MinRateBytes)},
+		{"max_ttfb_ms": 1.0}, {"max_ttfb_ms": 60000.0},
+	}
+	for _, c := range good {
+		if err := ValidateConfig("http", c); err != nil {
+			t.Errorf("rejected %v: %v", c, err)
+		}
+	}
+	// Other kinds do not take them.
+	for _, k := range []string{"tcp", "tls", "dns"} {
+		if err := ValidateConfig(k, map[string]any{"max_ttfb_ms": 100.0}); err == nil {
+			t.Errorf("%s accepted max_ttfb_ms", k)
+		}
+	}
+}
+
+func TestValidateConfigTLSPin(t *testing.T) {
+	if err := ValidateConfig("tls", map[string]any{"pin_txt": "pin.example.com", "resolvers": []any{"1.1.1.1"}, "warn_days": 14.0}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []map[string]any{{"pin_txt": 5.0}, {"pin_txt": strings.Repeat("a", 254)}, {"pin_txt": "x", "resolvers": "1.1.1.1"}} {
+		if err := ValidateConfig("tls", c); err == nil {
+			t.Errorf("accepted %v", c)
+		}
+	}
+	if err := ValidateConfig("http", map[string]any{"pin_txt": "x"}); err == nil {
+		t.Error("http accepted pin_txt")
+	}
+}

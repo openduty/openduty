@@ -97,9 +97,9 @@ curl -X POST $OPENDUTY/api/v1/checks -H "Authorization: Bearer $TOKEN" \
 
 | kind | target | config |
 |---|---|---|
-| `http` | URL | `method`, `headers`, `body`, `expect_status` (list), `keyword`, `keyword_absent`, `json_path` + `json_equals`, `follow_redirects`, `insecure_skip_verify` |
+| `http` | URL | `method`, `headers`, `body`, `expect_status` (list), `keyword`, `keyword_absent`, `json_path` + `json_equals`, `max_response_ms`, `max_ttfb_ms`, `min_body_bytes`, `min_kbps`, `follow_redirects`, `insecure_skip_verify` |
 | `tcp` | `host:port` | none |
-| `tls` | `host:port` | `server_name`, `warn_days`, `ca_pem` (private CA). Checks chain, SAN, expiry, stapled OCSP |
+| `tls` | `host:port` | `server_name`, `warn_days`, `ca_pem` (private CA), `pin_txt`, `resolvers`. Checks chain, SAN, expiry, stapled OCSP |
 | `dns` | hostname | `resolvers` (list), `record` (A, AAAA, CNAME, MX, TXT, NS), `baseline` |
 
 The JSON path support is deliberately small (`$.a.b[0].c`): an assertion should
@@ -161,3 +161,24 @@ How credentials are handled:
   can keep checking while core is unreachable.
 - Never followed to another host: on a redirect to a different host, `Authorization` and every secret header are dropped.
 - Not written to audit logs, results or evidence.
+
+
+## Slow or truncated responses, and pinned certificates
+
+Plain "is it up" checks miss problems that only hit big responses or one region. These options help; pair them with agents in several regions (a check can be pinned to one with `{"region":"eu"}`).
+
+HTTP checks:
+
+- `max_ttfb_ms`: fail when the first byte takes longer than this. Separate from `max_response_ms` (total time), so a slow edge in front of a quick origin, or the reverse, shows up as its own message.
+- `min_body_bytes`: fail unless at least this many bytes arrive (up to 64 MiB). The body is counted and discarded beyond the first 1 MiB, which is all that keyword and JSON assertions see. A download that is cut off before reaching the minimum fails with "cut off".
+- `min_kbps`: fail when the body arrives slower than this many kilobits per second, measured from the first byte to the last. It needs `min_body_bytes` of at least 65536, because a rate over a few bytes only measures connection setup.
+
+Example, a 1 MiB file that must start within half a second and arrive at 2 Mbit/s or better:
+
+```json
+{"max_ttfb_ms": 500, "min_body_bytes": 1048576, "min_kbps": 2000}
+```
+
+TLS checks:
+
+- `pin_txt`: name of a DNS TXT record holding the certificate's SHA-256 (hex, with or without colons, or base64; may follow `sha256=` or `sha256:`). The check fails if the live certificate's hash is not in the record, if the record cannot be read, or if it holds no hash. Publish both the old and new hash while rotating. `resolvers` picks the DNS servers; the system's are used otherwise. The hash is of the leaf certificate as sent, so the pin changes on every renewal unless the key and certificate are reused.
