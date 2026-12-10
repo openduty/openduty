@@ -1,0 +1,36 @@
+package notify
+
+import (
+	"os"
+	"sort"
+)
+
+// FromEnv builds the adapter set from OPENDUTY_* environment variables.
+// Adapters that need a credential are enabled only when it is present.
+func FromEnv(cfg Config) map[string]Notifier {
+	n := map[string]Notifier{}
+	add := func(x Notifier) { n[x.Kind()] = x }
+	add(Webhook{Cfg: cfg, Secret: os.Getenv("OPENDUTY_WEBHOOK_SECRET")})
+	add(Slack{Cfg: cfg})
+	add(Ntfy{Cfg: cfg})
+	if t := os.Getenv("OPENDUTY_TELEGRAM_BOT_TOKEN"); t != "" {
+		add(Telegram{Cfg: cfg, Token: t})
+	}
+	if t := os.Getenv("OPENDUTY_PUSHOVER_APP_TOKEN"); t != "" {
+		add(Pushover{Cfg: cfg, Token: t})
+	}
+	if a := os.Getenv("OPENDUTY_SMTP_ADDR"); a != "" {
+		add(SMTP{Addr: a, From: os.Getenv("OPENDUTY_SMTP_FROM"), Username: os.Getenv("OPENDUTY_SMTP_USER"), Password: os.Getenv("OPENDUTY_SMTP_PASSWORD")})
+	}
+	return n
+}
+
+// Kinds returns the adapter kinds, sorted.
+func Kinds(n map[string]Notifier) []string {
+	out := make([]string, 0, len(n))
+	for k := range n {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}

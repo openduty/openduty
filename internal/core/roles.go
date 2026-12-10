@@ -16,6 +16,9 @@ const (
 	RoleAPI   Role = "api"   // stateless HTTP surface + agent stream
 	RoleWeb   Role = "web"   // embedded UI and server-rendered pages
 	RoleTimer Role = "timer" // durable timers, escalation, housekeeping
+	// RoleWatchdog tells a human directly when the pipeline cannot page. It is
+	// not in the default set: run it as its own process so it survives core.
+	RoleWatchdog Role = "watchdog"
 )
 
 // DefaultRoles is what a bare `openduty` runs: everything.
@@ -54,12 +57,12 @@ func ParseRoles(v string) (RoleSet, error) {
 	for _, p := range strings.Split(v, ",") {
 		p = strings.TrimSpace(p)
 		switch Role(p) {
-		case RoleAPI, RoleWeb, RoleTimer:
+		case RoleAPI, RoleWeb, RoleTimer, RoleWatchdog:
 			rs = append(rs, Role(p))
 		case "":
 			return RoleSet{}, fmt.Errorf("empty role in %q", v)
 		default:
-			return RoleSet{}, fmt.Errorf("unknown role %q (valid: api, web, timer)", p)
+			return RoleSet{}, fmt.Errorf("unknown role %q (valid: api, web, timer, watchdog)", p)
 		}
 	}
 	return NewRoleSet(rs...), nil

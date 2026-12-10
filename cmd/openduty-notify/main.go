@@ -68,25 +68,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if len(cfg.Signer.Secret) == 0 {
 		log.Warn("OPENDUTY_SIGNING_SECRET is not set: notifications will carry no acknowledge links")
 	}
-	n := map[string]notify.Notifier{}
-	add := func(x notify.Notifier) { n[x.Kind()] = x }
-	add(notify.Webhook{Cfg: cfg, Secret: os.Getenv("OPENDUTY_WEBHOOK_SECRET")})
-	add(notify.Slack{Cfg: cfg})
-	add(notify.Ntfy{Cfg: cfg})
-	if t := os.Getenv("OPENDUTY_TELEGRAM_BOT_TOKEN"); t != "" {
-		add(notify.Telegram{Cfg: cfg, Token: t})
-	}
-	if t := os.Getenv("OPENDUTY_PUSHOVER_APP_TOKEN"); t != "" {
-		add(notify.Pushover{Cfg: cfg, Token: t})
-	}
-	if a := os.Getenv("OPENDUTY_SMTP_ADDR"); a != "" {
-		add(notify.SMTP{Addr: a, From: os.Getenv("OPENDUTY_SMTP_FROM"), Username: os.Getenv("OPENDUTY_SMTP_USER"), Password: os.Getenv("OPENDUTY_SMTP_PASSWORD")})
-	}
-	kinds := make([]string, 0, len(n))
-	for k := range n {
-		kinds = append(kinds, k)
-	}
-	log.Info("adapters enabled", "kinds", strings.Join(kinds, ","))
+	n := notify.FromEnv(cfg)
+	log.Info("adapters enabled", "kinds", strings.Join(notify.Kinds(n), ","))
 
 	host, _ := os.Hostname()
 	w := &notify.Worker{ID: fmt.Sprintf("%s-%d", host, os.Getpid()), Store: tenancy.NewStore(appPool), ClaimPool: claimPool,

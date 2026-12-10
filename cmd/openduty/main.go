@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -25,9 +26,12 @@ import (
 	"github.com/openduty/openduty/internal/heartbeat"
 	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/investigate"
+	"github.com/openduty/openduty/internal/notify"
+	"github.com/openduty/openduty/internal/selfmon"
 	"github.com/openduty/openduty/internal/tenancy"
 	"github.com/openduty/openduty/internal/timerq"
 	"github.com/openduty/openduty/internal/version"
+	"github.com/openduty/openduty/internal/watchdog"
 )
 
 func main() {
@@ -93,7 +97,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		log.Info("default org ready", "org", id)
 	}
 
-	errc := make(chan error, 2)
+	errc := make(chan error, 4)
 	if roles.Has(core.RoleTimer) {
 		claimURL := os.Getenv("OPENDUTY_CLAIM_DATABASE_URL")
 		if claimURL == "" {
@@ -110,6 +114,21 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			ListenURL: os.Getenv("OPENDUTY_LISTEN_DATABASE_URL"), Log: log}
 		go func() { errc <- w.Run(ctx) }()
 	}
+	if roles.Has(core.RoleWatchdog) {
+		org := os.Getenv("OPENDUTY_WATCHDOG_ORG_ID")
+		if org == "" {
+			return errors.New("OPENDUTY_WATCHDOG_ORG_ID is required for the watchdog role")
+		}
+		cfg := notify.Config{BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"), BlockPrivate: os.Getenv("OPENDUTY_BLOCK_PRIVATE_NETS") == "true"}
+		wd := &watchdog.Watchdog{Pool: appPool, Store: store, OrgID: org, Notifiers: notify.FromEnv(cfg), Cfg: cfg, Log: log,
+			Thresholds: selfmon.Thresholds{StallAfter: envDuration("OPENDUTY_STALL_AFTER", time.Minute)}}
+		go func() { wd.Run(ctx); errc <- ctx.Err() }()
+	}
+	if u := os.Getenv("OPENDUTY_SELF_HEARTBEAT_URL"); u != "" && roles.Has(core.RoleTimer) {
+		p := &selfmon.Pinger{URL: u, Interval: envDuration("OPENDUTY_SELF_HEARTBEAT_INTERVAL", time.Minute), Pool: appPool, Log: log,
+			Thresholds: selfmon.Thresholds{StallAfter: envDuration("OPENDUTY_STALL_AFTER", time.Minute)}}
+		go p.Run(ctx)
+	}
 	if roles.Has(core.RoleAPI) || roles.Has(core.RoleWeb) {
 		secret := os.Getenv("OPENDUTY_SIGNING_SECRET")
 		if secret == "" {
@@ -125,6 +144,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TelegramSecret: os.Getenv("OPENDUTY_TELEGRAM_WEBHOOK_SECRET")}
 		mux := http.NewServeMux()
 		mux.Handle("/", apiSrv.Handler())
+		mux.Handle("/metrics", metricsAuth(os.Getenv("OPENDUTY_METRICS_TOKEN"), selfmon.MetricsHandler(appPool)))
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 			c, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			defer cancel()
@@ -198,4 +218,29 @@ func handlers(engine *incident.Engine) map[string]timerq.Handler {
 	h[heartbeat.TimerKind] = heartbeat.Handler(engine)
 	h[investigate.TimerEvidenceExpiry] = investigate.ExpireHandler
 	return h
+}
+
+func envDuration(k string, def time.Duration) time.Duration {
+	if v := os.Getenv(k); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
+	return def
+}
+
+// metricsAuth requires a bearer token when one is configured. The gauges hold
+// no tenant data, so with no token the endpoint is open (bind it to a private
+// network).
+func metricsAuth(token string, next http.Handler) http.Handler {
+	if token == "" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
