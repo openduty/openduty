@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,8 +18,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/openduty/openduty/internal/ackurl"
+	"github.com/openduty/openduty/internal/api"
 	"github.com/openduty/openduty/internal/core"
 	"github.com/openduty/openduty/internal/db"
+	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/tenancy"
 	"github.com/openduty/openduty/internal/timerq"
 	"github.com/openduty/openduty/internal/version"
@@ -78,6 +83,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 	}
 	defer appPool.Close()
 	store := tenancy.NewStore(appPool)
+	engine := &incident.Engine{}
 
 	if id, err := store.EnsureDefaultOrg(ctx); err != nil {
 		return fmt.Errorf("default org: %w", err)
@@ -103,7 +109,20 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		go func() { errc <- w.Run(ctx) }()
 	}
 	if roles.Has(core.RoleAPI) || roles.Has(core.RoleWeb) {
+		secret := os.Getenv("OPENDUTY_SIGNING_SECRET")
+		if secret == "" {
+			// Without a stable secret, ack links stop working across restarts
+			// and replicas. Fine for a trial; set it for anything else.
+			b := make([]byte, 32)
+			_, _ = rand.Read(b)
+			secret = hex.EncodeToString(b)
+			log.Warn("OPENDUTY_SIGNING_SECRET is not set; using a random per-process secret (ack links will not survive restarts)")
+		}
+		apiSrv := &api.Server{Store: store, Engine: engine, Signer: ackurl.Signer{Secret: []byte(secret)}, Log: log,
+			BaseURL:     env("OPENDUTY_BASE_URL", "http://localhost:8080"),
+			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TelegramSecret: os.Getenv("OPENDUTY_TELEGRAM_WEBHOOK_SECRET")}
 		mux := http.NewServeMux()
+		mux.Handle("/", apiSrv.Handler())
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 			c, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			defer cancel()

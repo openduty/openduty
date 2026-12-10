@@ -1,0 +1,269 @@
+package notify
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/openduty/openduty/internal/tenancy"
+)
+
+// Worker claims due notifications and delivers them. Any number of workers can
+// run concurrently; each row is leased with FOR UPDATE SKIP LOCKED.
+type Worker struct {
+	ID        string
+	Store     *tenancy.Store
+	ClaimPool *pgxpool.Pool
+	Notifiers map[string]Notifier
+	Cfg       Config
+	Batch     int           // default 50
+	Lease     time.Duration // default 60s
+	Poll      time.Duration // default 1s
+	ListenURL string        // optional direct URL for LISTEN wake-ups
+	Log       *slog.Logger
+}
+
+func (w *Worker) defaults() {
+	if w.Batch == 0 {
+		w.Batch = 50
+	}
+	if w.Lease == 0 {
+		w.Lease = 60 * time.Second
+	}
+	if w.Poll == 0 {
+		w.Poll = time.Second
+	}
+	if w.Log == nil {
+		w.Log = slog.Default()
+	}
+}
+
+// Claim leases up to limit due notifications. It runs as the claim role.
+func Claim(ctx context.Context, pool *pgxpool.Pool, workerID string, limit int, lease time.Duration) ([]Notification, error) {
+	rows, err := pool.Query(ctx, `
+		UPDATE notification
+		   SET claimed_by = $1, claimed_until = now() + make_interval(secs => $2::float8),
+		       lease_token = gen_random_uuid(), attempts = attempts + 1
+		 WHERE id IN (
+		   SELECT id FROM notification
+		    WHERE state = 'pending' AND send_after <= now()
+		      AND (claimed_until IS NULL OR claimed_until < now()) AND attempts < max_attempts
+		    ORDER BY send_after LIMIT $3
+		    FOR UPDATE SKIP LOCKED)
+		RETURNING id::text, org_id::text, incident_id::text, user_id::text, contact_method_id::text,
+		          kind, urgency, step_index, attempts, lease_token::text`, workerID, lease.Seconds(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Notification
+	for rows.Next() {
+		var n Notification
+		if err := rows.Scan(&n.ID, &n.OrgID, &n.IncidentID, &n.UserID, &n.ContactMethodID, &n.Kind, &n.Urgency, &n.StepIndex, &n.Attempts, &n.LeaseToken); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// Run blocks until ctx is done.
+func (w *Worker) Run(ctx context.Context) error {
+	w.defaults()
+	wake := make(chan struct{}, 1)
+	if w.ListenURL != "" {
+		go w.listen(ctx, wake)
+	}
+	tick := time.NewTicker(w.Poll)
+	defer tick.Stop()
+	for {
+		if _, err := w.RunOnce(ctx); err != nil && ctx.Err() == nil {
+			w.Log.Error("notification batch failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		case <-wake:
+		}
+	}
+}
+
+// RunOnce claims and delivers one batch; returns the number claimed.
+func (w *Worker) RunOnce(ctx context.Context) (int, error) {
+	w.defaults()
+	claimed, err := Claim(ctx, w.ClaimPool, w.ID, w.Batch, w.Lease)
+	if err != nil {
+		return 0, err
+	}
+	sort.SliceStable(claimed, func(i, j int) bool { return claimed[i].OrgID < claimed[j].OrgID })
+	for _, n := range claimed {
+		w.deliver(ctx, n)
+	}
+	return len(claimed), nil
+}
+
+type prepared struct {
+	d      Delivery
+	skip   bool   // nothing to do (cancelled / lease lost)
+	failed string // permanent failure discovered while preparing
+}
+
+func (w *Worker) deliver(ctx context.Context, n Notification) {
+	var p prepared
+	err := w.Store.InTenant(ctx, n.OrgID, "", func(tx tenancy.TenantTx) error {
+		var state, title, incState string
+		err := tx.QueryRow(ctx, `SELECT state FROM notification WHERE id = $1::uuid AND lease_token = $2::uuid FOR UPDATE`,
+			n.ID, n.LeaseToken).Scan(&state)
+		if errors.Is(err, pgx.ErrNoRows) {
+			p.skip = true // lease lost to another worker
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if state != "pending" { // cancelled by an ack/resolve after we claimed it
+			p.skip = true
+			return nil
+		}
+		if err := tx.QueryRow(ctx, `SELECT title, state FROM incident WHERE id = $1::uuid`, n.IncidentID).Scan(&title, &incState); err != nil {
+			return err
+		}
+		if incState != "triggered" { // belt and braces: never page for a handled incident
+			_, err := tx.Exec(ctx, `UPDATE notification SET state = 'cancelled' WHERE id = $1::uuid`, n.ID)
+			p.skip = true
+			return err
+		}
+		kind, addr, ok, err := tx.ResolveAddress(ctx, n.UserID, n.ContactMethodID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			p.failed = "contact method is no longer reachable for this organisation"
+			return nil
+		}
+		_ = kind
+		var now time.Time
+		if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
+			return err
+		}
+		p.d = Delivery{Notification: n, Address: addr, Message: w.Cfg.BuildMessage(n, title, now)}
+		return nil
+	})
+	if err != nil {
+		w.Log.Error("prepare notification", "id", n.ID, "err", err)
+		return // lease expires and the row is retried
+	}
+	if p.skip {
+		return
+	}
+	if p.failed != "" {
+		w.finish(ctx, n, "", Permanent{errors.New(p.failed)})
+		return
+	}
+	nf, ok := w.Notifiers[n.Kind]
+	if !ok {
+		w.finish(ctx, n, "", Permanent{fmt.Errorf("no adapter for contact kind %q", n.Kind)})
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ref, sendErr := nf.Send(sctx, p.d)
+	cancel()
+	w.finish(ctx, n, ref, sendErr)
+}
+
+func (w *Worker) finish(ctx context.Context, n Notification, ref string, sendErr error) {
+	err := w.Store.InTenant(ctx, n.OrgID, "", func(tx tenancy.TenantTx) error {
+		if sendErr == nil {
+			tag, err := tx.Exec(ctx, `UPDATE notification SET state = 'sent', delivered_at = now(), provider_ref = nullif($3,''), last_error = NULL
+			                           WHERE id = $1::uuid AND lease_token = $2::uuid AND state = 'pending'`, n.ID, n.LeaseToken, ref)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return nil // cancelled while sending; the page already went out, nothing to record
+			}
+			return event(ctx, tx, n, "notification_sent", map[string]any{"kind": n.Kind, "step": n.StepIndex, "user": n.UserID})
+		}
+		var perm Permanent
+		permanent := errors.As(sendErr, &perm)
+		var maxed bool
+		if err := tx.QueryRow(ctx, `SELECT attempts >= max_attempts FROM notification WHERE id = $1::uuid AND lease_token = $2::uuid`,
+			n.ID, n.LeaseToken).Scan(&maxed); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		msg := sendErr.Error()
+		if permanent || maxed {
+			if _, err := tx.Exec(ctx, `UPDATE notification SET state = 'failed', last_error = $3
+			                            WHERE id = $1::uuid AND lease_token = $2::uuid AND state = 'pending'`, n.ID, n.LeaseToken, msg); err != nil {
+				return err
+			}
+			return event(ctx, tx, n, "notification_failed", map[string]any{"kind": n.Kind, "step": n.StepIndex, "user": n.UserID, "error": msg, "attempts": n.Attempts})
+		}
+		// Retry with exponential backoff (5s, 10s, 20s, ... capped at 5 minutes).
+		_, err := tx.Exec(ctx, `UPDATE notification SET last_error = $3,
+		                          claimed_until = now() + make_interval(secs => least(300, 5 * power(2, $4::int - 1)))
+		                        WHERE id = $1::uuid AND lease_token = $2::uuid AND state = 'pending'`, n.ID, n.LeaseToken, msg, n.Attempts)
+		return err
+	})
+	if err != nil {
+		w.Log.Error("record notification result", "id", n.ID, "err", err)
+	}
+	if sendErr != nil {
+		w.Log.Warn("notification send failed", "id", n.ID, "kind", n.Kind, "attempt", n.Attempts, "err", sendErr)
+	}
+}
+
+func event(ctx context.Context, tx tenancy.TenantTx, n Notification, kind string, detail any) error {
+	b, _ := json.Marshal(detail)
+	_, err := tx.Exec(ctx, `INSERT INTO incident_event (org_id, incident_id, kind, actor, detail_json)
+	                         VALUES ($1::uuid, $2::uuid, $3, 'notify', $4::jsonb)`, n.OrgID, n.IncidentID, kind, b)
+	return err
+}
+
+func (w *Worker) listen(ctx context.Context, wake chan<- struct{}) {
+	for ctx.Err() == nil {
+		conn, err := pgx.Connect(ctx, w.ListenURL)
+		if err == nil {
+			_, err = conn.Exec(ctx, `LISTEN notification_due`)
+		}
+		for err == nil {
+			_, err = conn.WaitForNotification(ctx)
+			if err == nil {
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			}
+		}
+		if conn != nil {
+			conn.Close(context.Background())
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// Stats are the delivery-queue gauges for /metrics and the dashboard.
+type Stats struct {
+	Pending, DueUnclaimed, Failed int64
+	OldestDueAgeSeconds           float64
+	LastDeliveredAt               *time.Time
+}
+
+func GetStats(ctx context.Context, appPool *pgxpool.Pool) (s Stats, err error) {
+	err = appPool.QueryRow(ctx, `SELECT depth, due_unclaimed, oldest_due_age_seconds, failed, last_delivered_at FROM notification_stats()`).
+		Scan(&s.Pending, &s.DueUnclaimed, &s.OldestDueAgeSeconds, &s.Failed, &s.LastDeliveredAt)
+	return
+}

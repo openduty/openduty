@@ -1,0 +1,485 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/openduty/openduty/internal/incident"
+	"github.com/openduty/openduty/internal/schedule"
+	"github.com/openduty/openduty/internal/tenancy"
+)
+
+type apiError struct {
+	Code int
+	Msg  string
+}
+
+func (e apiError) Error() string { return e.Msg }
+
+func bad(msg string) error      { return apiError{http.StatusBadRequest, msg} }
+func notFound(msg string) error { return apiError{http.StatusNotFound, msg} }
+
+// handler is a REST handler body running inside a tenant transaction.
+type handler func(ctx context.Context, tx tenancy.TenantTx, userID string, r *http.Request) (any, int, error)
+
+// with authenticates the session, selects the org (X-OpenDuty-Org, or the
+// user's only org), enforces the role, runs fn in a tenant transaction and
+// writes JSON.
+func (s *Server) with(need tenancy.Action, fn handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		tok := bearer(r)
+		if tok == "" {
+			httpErr(w, http.StatusUnauthorized, "missing session token")
+			return
+		}
+		userID, err := s.Store.ResolveSession(ctx, tok)
+		if err != nil {
+			httpErr(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		if userID == "" {
+			httpErr(w, http.StatusUnauthorized, "invalid or expired session")
+			return
+		}
+		orgID := r.Header.Get("X-OpenDuty-Org")
+		if orgID == "" {
+			orgs, err := s.Store.ListUserOrgs(ctx, userID)
+			if err != nil {
+				httpErr(w, http.StatusInternalServerError, "internal error")
+				return
+			}
+			if len(orgs) != 1 {
+				httpErr(w, http.StatusBadRequest, "X-OpenDuty-Org header is required")
+				return
+			}
+			orgID = orgs[0].ID
+		}
+		var out any
+		status := http.StatusOK
+		err = s.Store.InTenant(ctx, orgID, userID, func(tx tenancy.TenantTx) error {
+			role, err := tx.RoleOf(ctx, userID)
+			if err != nil {
+				return err
+			}
+			if !tenancy.Can(role, need) {
+				return apiError{http.StatusForbidden, "forbidden"}
+			}
+			out, status, err = fn(ctx, tx, userID, r)
+			return err
+		})
+		var ae apiError
+		switch {
+		case errors.As(err, &ae):
+			httpErr(w, ae.Code, ae.Msg)
+		case errors.Is(err, incident.ErrNotFound):
+			httpErr(w, http.StatusNotFound, "not found")
+		case errors.Is(err, incident.ErrInvalidState):
+			httpErr(w, http.StatusConflict, err.Error())
+		case err != nil:
+			s.log().Error("rest", "path", r.URL.Path, "err", err)
+			httpErr(w, http.StatusInternalServerError, "internal error")
+		default:
+			writeJSON(w, status, out)
+		}
+	}
+}
+
+func newToken(prefix string) string {
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	return prefix + hex.EncodeToString(b)
+}
+
+func (s *Server) restRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
+
+	mux.HandleFunc("GET /api/v1/incidents", s.with(tenancy.ActionRead, s.listIncidents))
+	mux.HandleFunc("GET /api/v1/incidents/{id}", s.with(tenancy.ActionRead, s.getIncident))
+	mux.HandleFunc("POST /api/v1/incidents/{id}/ack", s.with(tenancy.ActionRespond, s.ackIncident))
+	mux.HandleFunc("POST /api/v1/incidents/{id}/snooze", s.with(tenancy.ActionRespond, s.snoozeIncident))
+	mux.HandleFunc("POST /api/v1/incidents/{id}/resolve", s.with(tenancy.ActionRespond, s.resolveIncident))
+
+	mux.HandleFunc("GET /api/v1/services", s.with(tenancy.ActionRead, s.listServices))
+	mux.HandleFunc("POST /api/v1/services", s.with(tenancy.ActionManage, s.createService))
+	mux.HandleFunc("POST /api/v1/services/{id}/tokens", s.with(tenancy.ActionManage, s.rotateServiceToken))
+
+	mux.HandleFunc("GET /api/v1/escalation-policies", s.with(tenancy.ActionRead, s.listPolicies))
+	mux.HandleFunc("POST /api/v1/escalation-policies", s.with(tenancy.ActionManage, s.createPolicy))
+
+	mux.HandleFunc("GET /api/v1/schedules", s.with(tenancy.ActionRead, s.listSchedules))
+	mux.HandleFunc("POST /api/v1/schedules", s.with(tenancy.ActionManage, s.createSchedule))
+	mux.HandleFunc("POST /api/v1/schedules/{id}/layers", s.with(tenancy.ActionManage, s.addLayer))
+	mux.HandleFunc("POST /api/v1/schedules/{id}/overrides", s.with(tenancy.ActionManage, s.addOverride))
+	mux.HandleFunc("GET /api/v1/oncall", s.with(tenancy.ActionRead, s.oncall))
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Email, Password string }
+	if !s.decode(w, r, &in) {
+		return
+	}
+	tok, uid, err := s.Store.Login(r.Context(), in.Email, in.Password, s.sessionTTL())
+	if errors.Is(err, tenancy.ErrInvalidCredentials) {
+		httpErr(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+	if err != nil {
+		httpErr(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	orgs, _ := s.Store.ListUserOrgs(r.Context(), uid)
+	writeJSON(w, http.StatusOK, map[string]any{"token": tok, "user_id": uid, "orgs": orgs, "show_org_switcher": len(orgs) > 1})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if tok := bearer(r); tok != "" {
+		_ = s.Store.Logout(r.Context(), tok)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- incidents ----
+
+type incidentJSON struct {
+	ID          string     `json:"id"`
+	ServiceID   string     `json:"service_id"`
+	Title       string     `json:"title"`
+	State       string     `json:"state"`
+	Urgency     string     `json:"urgency"`
+	Source      string     `json:"source"`
+	TriggeredAt time.Time  `json:"triggered_at"`
+	AckedAt     *time.Time `json:"acked_at,omitempty"`
+	ResolvedAt  *time.Time `json:"resolved_at,omitempty"`
+	Note        *string    `json:"resolution_note,omitempty"`
+}
+
+const incidentCols = `id::text, service_id::text, title, state, urgency, source, triggered_at, acked_at, resolved_at, resolution_note`
+
+func scanIncident(row pgx.Row) (i incidentJSON, err error) {
+	err = row.Scan(&i.ID, &i.ServiceID, &i.Title, &i.State, &i.Urgency, &i.Source, &i.TriggeredAt, &i.AckedAt, &i.ResolvedAt, &i.Note)
+	return
+}
+
+func (s *Server) listIncidents(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	limit := 50
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 200 {
+			return nil, 0, bad("limit must be 1-200")
+		}
+		limit = n
+	}
+	state := r.URL.Query().Get("state")
+	rows, err := tx.Query(ctx, `SELECT `+incidentCols+` FROM incident WHERE ($1 = '' OR state = $1) ORDER BY triggered_at DESC LIMIT $2`, state, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []incidentJSON{}
+	for rows.Next() {
+		i, err := scanIncident(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, i)
+	}
+	return map[string]any{"incidents": out}, http.StatusOK, rows.Err()
+}
+
+func (s *Server) getIncident(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	id := r.PathValue("id")
+	inc, err := scanIncident(tx.QueryRow(ctx, `SELECT `+incidentCols+` FROM incident WHERE id = $1::uuid`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, notFound("incident not found")
+	}
+	if err != nil {
+		return nil, 0, bad("invalid incident id")
+	}
+	rows, err := tx.Query(ctx, `SELECT ts, kind, actor, detail_json FROM incident_event WHERE incident_id = $1::uuid ORDER BY ts, id`, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	events := []map[string]any{}
+	for rows.Next() {
+		var ts time.Time
+		var kind, actor string
+		var detail map[string]any
+		if err := rows.Scan(&ts, &kind, &actor, &detail); err != nil {
+			return nil, 0, err
+		}
+		events = append(events, map[string]any{"ts": ts, "kind": kind, "actor": actor, "detail": detail})
+	}
+	return map[string]any{"incident": inc, "timeline": events}, http.StatusOK, rows.Err()
+}
+
+func (s *Server) ackIncident(ctx context.Context, tx tenancy.TenantTx, uid string, r *http.Request) (any, int, error) {
+	return map[string]string{"status": "acknowledged"}, http.StatusOK, s.Engine.Ack(ctx, tx, r.PathValue("id"), uid, "user:"+uid)
+}
+
+func (s *Server) snoozeIncident(ctx context.Context, tx tenancy.TenantTx, uid string, r *http.Request) (any, int, error) {
+	var in struct{ Minutes int }
+	if err := decodeBody(r, &in); err != nil {
+		return nil, 0, bad(err.Error())
+	}
+	if in.Minutes <= 0 || in.Minutes > 24*60 {
+		return nil, 0, bad("minutes must be between 1 and 1440")
+	}
+	return map[string]string{"status": "snoozed"}, http.StatusOK,
+		s.Engine.Snooze(ctx, tx, r.PathValue("id"), uid, "user:"+uid, time.Duration(in.Minutes)*time.Minute)
+}
+
+func (s *Server) resolveIncident(ctx context.Context, tx tenancy.TenantTx, uid string, r *http.Request) (any, int, error) {
+	var in struct{ Note string }
+	_ = decodeBody(r, &in) // body is optional
+	return map[string]string{"status": "resolved"}, http.StatusOK, s.Engine.Resolve(ctx, tx, r.PathValue("id"), uid, "user:"+uid, in.Note)
+}
+
+// ---- services ----
+
+func (s *Server) listServices(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
+	rows, err := tx.Query(ctx, `SELECT id::text, name, slug, escalation_policy_id::text, auto_resolve FROM service ORDER BY name`)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name, slug, pol string
+		var auto bool
+		if err := rows.Scan(&id, &name, &slug, &pol, &auto); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, map[string]any{"id": id, "name": name, "slug": slug, "escalation_policy_id": pol, "auto_resolve": auto})
+	}
+	return map[string]any{"services": out}, http.StatusOK, rows.Err()
+}
+
+func mintServiceToken(ctx context.Context, tx tenancy.TenantTx, serviceID string) (string, error) {
+	tok := newToken("odk_")
+	_, err := tx.Exec(ctx, `INSERT INTO service_token (org_id, service_id, token_hash) VALUES ($1::uuid, $2::uuid, $3)`,
+		tx.OrgID(), serviceID, hashToken(tok))
+	return tok, err
+}
+
+func (s *Server) createService(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in struct {
+		Name, Slug         string
+		EscalationPolicyID string `json:"escalation_policy_id"`
+		AutoResolve        *bool  `json:"auto_resolve"`
+	}
+	if err := decodeBody(r, &in); err != nil || in.Name == "" || in.Slug == "" || in.EscalationPolicyID == "" {
+		return nil, 0, bad("name, slug and escalation_policy_id are required")
+	}
+	auto := true
+	if in.AutoResolve != nil {
+		auto = *in.AutoResolve
+	}
+	var id string
+	if err := tx.QueryRow(ctx, `INSERT INTO service (org_id, name, slug, escalation_policy_id, auto_resolve)
+	                            VALUES ($1::uuid,$2,$3,$4::uuid,$5) RETURNING id::text`, tx.OrgID(), in.Name, in.Slug, in.EscalationPolicyID, auto).Scan(&id); err != nil {
+		return nil, 0, bad("could not create service (duplicate slug or unknown policy)")
+	}
+	tok, err := mintServiceToken(ctx, tx, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	// The token is shown exactly once; only its hash is stored.
+	return map[string]any{"id": id, "ingest_token": tok}, http.StatusCreated, nil
+}
+
+func (s *Server) rotateServiceToken(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in struct {
+		RevokeExisting bool `json:"revoke_existing"`
+	}
+	_ = decodeBody(r, &in)
+	id := r.PathValue("id")
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM service WHERE id = $1::uuid)`, id).Scan(&exists); err != nil || !exists {
+		return nil, 0, notFound("service not found")
+	}
+	tok, err := mintServiceToken(ctx, tx, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	if in.RevokeExisting {
+		if _, err := tx.Exec(ctx, `UPDATE service_token SET revoked_at = now() WHERE service_id = $1::uuid AND token_hash <> $2 AND revoked_at IS NULL`, id, hashToken(tok)); err != nil {
+			return nil, 0, err
+		}
+	}
+	return map[string]any{"ingest_token": tok}, http.StatusCreated, nil
+}
+
+// ---- escalation policies ----
+
+func (s *Server) listPolicies(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
+	rows, err := tx.Query(ctx, `SELECT p.id::text, p.name, p.repeat_count,
+	    coalesce((SELECT json_agg(json_build_object('step_index', step_index, 'delay_seconds', delay_seconds,
+	        'target_kind', target_kind, 'target_id', target_id) ORDER BY step_index)
+	      FROM escalation_step s WHERE s.policy_id = p.id), '[]'::json) FROM escalation_policy p ORDER BY p.name`)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name string
+		var repeat int
+		var steps any
+		if err := rows.Scan(&id, &name, &repeat, &steps); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, map[string]any{"id": id, "name": name, "repeat_count": repeat, "steps": steps})
+	}
+	return map[string]any{"escalation_policies": out}, http.StatusOK, rows.Err()
+}
+
+func (s *Server) createPolicy(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in struct {
+		Name        string
+		RepeatCount int `json:"repeat_count"`
+		Steps       []struct {
+			DelaySeconds int    `json:"delay_seconds"`
+			TargetKind   string `json:"target_kind"`
+			TargetID     string `json:"target_id"`
+		}
+	}
+	if err := decodeBody(r, &in); err != nil || in.Name == "" || len(in.Steps) == 0 {
+		return nil, 0, bad("name and at least one step are required")
+	}
+	var id string
+	if err := tx.QueryRow(ctx, `INSERT INTO escalation_policy (org_id, name, repeat_count) VALUES ($1::uuid,$2,$3) RETURNING id::text`,
+		tx.OrgID(), in.Name, in.RepeatCount).Scan(&id); err != nil {
+		return nil, 0, bad("could not create policy (duplicate name?)")
+	}
+	for i, st := range in.Steps {
+		if st.TargetKind != "user" && st.TargetKind != "schedule" {
+			return nil, 0, bad(fmt.Sprintf("step %d: target_kind must be user or schedule", i))
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO escalation_step (org_id, policy_id, step_index, delay_seconds, target_kind, target_id)
+		                            VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6::uuid)`, tx.OrgID(), id, i, st.DelaySeconds, st.TargetKind, st.TargetID); err != nil {
+			return nil, 0, bad(fmt.Sprintf("step %d is invalid", i))
+		}
+	}
+	return map[string]any{"id": id}, http.StatusCreated, nil
+}
+
+// ---- schedules ----
+
+func (s *Server) listSchedules(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
+	rows, err := tx.Query(ctx, `SELECT id::text, name, timezone FROM schedule ORDER BY name`)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []map[string]string{}
+	for rows.Next() {
+		var id, name, tz string
+		if err := rows.Scan(&id, &name, &tz); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, map[string]string{"id": id, "name": name, "timezone": tz})
+	}
+	return map[string]any{"schedules": out}, http.StatusOK, rows.Err()
+}
+
+func (s *Server) createSchedule(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in struct{ Name, Timezone string }
+	if err := decodeBody(r, &in); err != nil || in.Name == "" {
+		return nil, 0, bad("name is required")
+	}
+	if in.Timezone == "" {
+		in.Timezone = "UTC"
+	}
+	if _, err := time.LoadLocation(in.Timezone); err != nil {
+		return nil, 0, bad("unknown timezone")
+	}
+	var id string
+	if err := tx.QueryRow(ctx, `INSERT INTO schedule (org_id, name, timezone) VALUES ($1::uuid,$2,$3) RETURNING id::text`, tx.OrgID(), in.Name, in.Timezone).Scan(&id); err != nil {
+		return nil, 0, bad("could not create schedule (duplicate name?)")
+	}
+	return map[string]any{"id": id}, http.StatusCreated, schedule.EnsureNightlyJob(ctx, tx)
+}
+
+func (s *Server) addLayer(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in struct {
+		RotationKind       string    `json:"rotation_kind"`
+		ShiftLengthSeconds int       `json:"shift_length_seconds"`
+		HandoffAt          time.Time `json:"handoff_at"`
+		Users              []string  `json:"users"`
+	}
+	if err := decodeBody(r, &in); err != nil || len(in.Users) == 0 || in.HandoffAt.IsZero() {
+		return nil, 0, bad("rotation_kind, handoff_at and users are required")
+	}
+	id := r.PathValue("id")
+	var next int
+	if err := tx.QueryRow(ctx, `SELECT coalesce(max(layer_index) + 1, 0) FROM schedule_layer WHERE schedule_id = $1::uuid`, id).Scan(&next); err != nil {
+		return nil, 0, bad("invalid schedule id")
+	}
+	users := "["
+	for i, u := range in.Users {
+		if i > 0 {
+			users += ","
+		}
+		users += strconv.Quote(u)
+	}
+	users += "]"
+	if _, err := tx.Exec(ctx, `INSERT INTO schedule_layer (org_id, schedule_id, layer_index, rotation_kind, shift_length_seconds, handoff_at_utc, users_json)
+	                            VALUES ($1::uuid,$2::uuid,$3,$4,nullif($5,0),$6,$7::jsonb)`,
+		tx.OrgID(), id, next, in.RotationKind, in.ShiftLengthSeconds, in.HandoffAt, users); err != nil {
+		return nil, 0, bad("invalid layer")
+	}
+	if err := schedule.Regenerate(ctx, tx, id, time.Now()); err != nil {
+		return nil, 0, bad(err.Error())
+	}
+	return map[string]any{"layer_index": next}, http.StatusCreated, nil
+}
+
+func (s *Server) addOverride(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in struct {
+		UserID string    `json:"user_id"`
+		Start  time.Time `json:"starts_at"`
+		End    time.Time `json:"ends_at"`
+	}
+	if err := decodeBody(r, &in); err != nil || in.UserID == "" || !in.End.After(in.Start) {
+		return nil, 0, bad("user_id, starts_at and ends_at (after starts_at) are required")
+	}
+	if err := schedule.AddOverride(ctx, tx, r.PathValue("id"), in.UserID, in.Start, in.End, time.Now()); err != nil {
+		return nil, 0, bad("could not add override")
+	}
+	return map[string]string{"status": "ok"}, http.StatusCreated, nil
+}
+
+func (s *Server) oncall(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	sid := r.URL.Query().Get("schedule")
+	if sid == "" {
+		return nil, 0, bad("schedule is required")
+	}
+	at := time.Now()
+	if v := r.URL.Query().Get("at"); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			return nil, 0, bad("at must be RFC 3339")
+		}
+		at = t
+	}
+	u, ok, err := schedule.OnCall(ctx, tx, sid, at)
+	if err != nil {
+		return nil, 0, bad("invalid schedule id")
+	}
+	if !ok {
+		return map[string]any{"schedule": sid, "at": at, "user": nil}, http.StatusOK, nil
+	}
+	var name, email string
+	_ = tx.QueryRow(ctx, `SELECT name, email FROM app_user WHERE id = $1::uuid`, u).Scan(&name, &email)
+	return map[string]any{"schedule": sid, "at": at, "user": map[string]string{"id": u, "name": name, "email": email}}, http.StatusOK, nil
+}

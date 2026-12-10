@@ -1,0 +1,166 @@
+// Package api is core's HTTP surface: ingest, acknowledgement callbacks and
+// the REST API. Everything here runs through tenancy.Store, so every query is
+// scoped by row-level security.
+package api
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/openduty/openduty/internal/ackurl"
+	"github.com/openduty/openduty/internal/incident"
+	"github.com/openduty/openduty/internal/tenancy"
+)
+
+type Server struct {
+	Store  *tenancy.Store
+	Engine *incident.Engine
+	Signer ackurl.Signer
+	Log    *slog.Logger
+
+	BaseURL        string
+	SessionTTL     time.Duration // default 7 days
+	SlackSecret    string        // Slack signing secret for interactivity callbacks
+	TelegramSecret string        // value Telegram sends in X-Telegram-Bot-Api-Secret-Token
+	MaxBody        int64         // default 1 MiB
+	Now            func() time.Time
+	Extra          func(mux *http.ServeMux) // optional: extra routes (heartbeats, GitHub, ...)
+}
+
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+func (s *Server) maxBody() int64 {
+	if s.MaxBody > 0 {
+		return s.MaxBody
+	}
+	return 1 << 20
+}
+func (s *Server) sessionTTL() int {
+	if s.SessionTTL > 0 {
+		return int(s.SessionTTL.Seconds())
+	}
+	return 7 * 24 * 3600
+}
+func (s *Server) log() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
+}
+
+// Handler returns the full route table.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	// Ingest
+	mux.HandleFunc("POST /v2/enqueue", s.handleEnqueue)
+	mux.HandleFunc("POST /api/v1/alerts", s.handleNativeAlert)
+	mux.HandleFunc("POST /api/v1/alertmanager", s.handleAlertmanager)
+	// Acknowledgement from the notification itself
+	mux.HandleFunc("GET /a/{token}", s.handleActionPage)
+	mux.HandleFunc("POST /a/{token}", s.handleActionPerform)
+	mux.HandleFunc("POST /webhooks/slack", s.handleSlack)
+	mux.HandleFunc("POST /webhooks/telegram", s.handleTelegram)
+	// REST
+	s.restRoutes(mux)
+	if s.Extra != nil {
+		s.Extra(mux)
+	}
+	return securityHeaders(mux)
+}
+
+func securityHeaders(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+		h.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func httpErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+// decode reads a size-limited JSON body. Unknown fields are allowed because
+// compatible senders include many we ignore.
+func (s *Server) decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.maxBody()))
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			httpErr(w, http.StatusRequestEntityTooLarge, "request body too large")
+		} else {
+			httpErr(w, http.StatusBadRequest, "could not read body")
+		}
+		return false
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		httpErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return false
+	}
+	return true
+}
+
+func hashToken(tok string) []byte { h := sha256.Sum256([]byte(tok)); return h[:] }
+
+// bearer extracts a token from Authorization (Bearer or "Token token=") or
+// the X-OpenDuty-Token header.
+func bearer(r *http.Request) string {
+	if h := r.Header.Get("Authorization"); h != "" {
+		h = strings.TrimSpace(h)
+		switch {
+		case strings.HasPrefix(strings.ToLower(h), "bearer "):
+			return strings.TrimSpace(h[7:])
+		case strings.HasPrefix(strings.ToLower(h), "token token="):
+			return strings.TrimSpace(h[12:])
+		}
+	}
+	return r.Header.Get("X-OpenDuty-Token")
+}
+
+// resolveService authenticates an ingest token. The org comes from the token,
+// never from the payload: an alert cannot assert its own tenant.
+func (s *Server) resolveService(ctx context.Context, token string) (org, svc string, ok bool, err error) {
+	if token == "" {
+		return "", "", false, nil
+	}
+	return s.Store.ResolveIngestToken(ctx, hashToken(token))
+}
+
+func hmacHex(secret, msg string) string {
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte(msg))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// decodeBody is decode for handlers that already have the request but no
+// ResponseWriter (REST handlers run inside the tenant-transaction wrapper).
+func decodeBody(r *http.Request, v any) error {
+	b, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if len(b) == 0 {
+		return errors.New("empty body")
+	}
+	return json.Unmarshal(b, v)
+}

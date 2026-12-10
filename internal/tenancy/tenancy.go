@@ -130,3 +130,26 @@ func (s *Store) ListUserOrgs(ctx context.Context, userID string) ([]OrgRef, erro
 	}
 	return out, rows.Err()
 }
+
+// ResolveIngestToken maps the SHA-256 of an ingest token to (org, service).
+// ok is false for unknown or revoked tokens.
+func (s *Store) ResolveIngestToken(ctx context.Context, tokenHash []byte) (orgID, serviceID string, ok bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT org_id::text, service_id::text FROM resolve_ingest_token($1)`, tokenHash).Scan(&orgID, &serviceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	return orgID, serviceID, err == nil, err
+}
+
+// IncidentOrg returns the org owning an incident (for callbacks that verified
+// an HMAC over the incident id but carry no org).
+func (s *Store) IncidentOrg(ctx context.Context, incidentID string) (string, error) {
+	var org *string
+	if err := s.pool.QueryRow(ctx, `SELECT incident_org($1::uuid)::text`, incidentID).Scan(&org); err != nil {
+		return "", err
+	}
+	if org == nil {
+		return "", errors.New("unknown incident")
+	}
+	return *org, nil
+}

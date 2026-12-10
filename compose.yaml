@@ -8,6 +8,10 @@ x-passwords: &passwords
   OPENDUTY_APP_PASSWORD: ${OPENDUTY_APP_PASSWORD:-dev-app-change-me}
   OPENDUTY_CLAIM_PASSWORD: ${OPENDUTY_CLAIM_PASSWORD:-dev-claim-change-me}
 
+x-links: &links
+  OPENDUTY_BASE_URL: ${OPENDUTY_BASE_URL:-http://localhost:8080}
+  OPENDUTY_SIGNING_SECRET: ${OPENDUTY_SIGNING_SECRET:-dev-signing-secret-change-me}
+
 x-db-urls: &db-urls
   OPENDUTY_DATABASE_URL: postgres://openduty_app:${OPENDUTY_APP_PASSWORD:-dev-app-change-me}@postgres:5432/openduty
   OPENDUTY_CLAIM_DATABASE_URL: postgres://openduty_claim:${OPENDUTY_CLAIM_PASSWORD:-dev-claim-change-me}@postgres:5432/openduty
@@ -37,7 +41,7 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
     environment:
-      <<: *db-urls
+      <<: [*db-urls, *links]
       # Migrations run as the owner role at startup. Remove this line after the
       # first start (or run a dedicated migrate job) in locked-down deployments.
       OPENDUTY_OWNER_DATABASE_URL: postgres://openduty_owner:${OPENDUTY_OWNER_PASSWORD:-dev-owner-change-me}@postgres:5432/openduty
@@ -59,7 +63,7 @@ services:
     depends_on:
       openduty: { condition: service_healthy }
     environment:
-      <<: *db-urls
+      <<: [*db-urls, *links]
     cap_drop: [ALL]
     read_only: true
     security_opt: ["no-new-privileges:true"]

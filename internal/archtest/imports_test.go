@@ -65,9 +65,18 @@ var rules = []rule{
 		},
 	},
 	{
-		why:    "core must not link the notify delivery adapters (vendor SDKs live only in openduty-notify)",
-		from:   "cmd/openduty",
-		forbid: []string{"internal/notify"},
+		// The plain HTTP/SMTP adapters in internal/notify are allowed in core
+		// (the watchdog's direct-notification path needs them). Anything that
+		// pulls in a vendor SDK lives under internal/notify/vendor.
+		why:  "core must not link vendor SDKs (they live under internal/notify/vendor, openduty-notify only)",
+		from: "cmd/openduty",
+		forbid: []string{"internal/notify/vendor", "github.com/twilio", "github.com/slack-go",
+			"github.com/go-telegram-bot-api", "github.com/sideshow/apns2", "firebase.google.com"},
+	},
+	{
+		why:    "the agent must never link notification adapters",
+		from:   "cmd/openduty-agent",
+		forbid: []string{"internal/notify", "internal/api"},
 	},
 	{
 		why:    "notify must not link the DNS/check stack or the incident engine",
