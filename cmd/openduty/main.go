@@ -110,6 +110,16 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 	if u := os.Getenv("OPENDUTY_INVESTIGATOR_URL"); u != "" {
 		invs = append(invs, investigate.External{URL: u, Secret: os.Getenv("OPENDUTY_INVESTIGATOR_SECRET"), Label: os.Getenv("OPENDUTY_INVESTIGATOR_LABEL")})
 	}
+	// Last on purpose: it explains what the investigators above collected.
+	// Off unless explicitly enabled AND configured.
+	if os.Getenv("OPENDUTY_LLM_ENABLED") == "true" {
+		if ep, model := os.Getenv("OPENDUTY_LLM_ENDPOINT"), os.Getenv("OPENDUTY_LLM_MODEL"); ep != "" && model != "" {
+			invs = append(invs, investigate.LLM{Endpoint: ep, Model: model, APIKey: os.Getenv("OPENDUTY_LLM_API_KEY")})
+			log.Info("LLM explanations enabled", "model", model)
+		} else {
+			log.Warn("OPENDUTY_LLM_ENABLED=true but OPENDUTY_LLM_ENDPOINT or OPENDUTY_LLM_MODEL is missing; LLM stays off")
+		}
+	}
 	engine := &incident.Engine{Enrich: investigate.NewEnricher(invs)}
 
 	if id, err := store.EnsureDefaultOrg(ctx); err != nil {

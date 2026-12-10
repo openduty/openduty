@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -284,5 +285,104 @@ func TestExternalInvestigatorFailureNeverBlocksPaging(t *testing.T) {
 	s := string(b)
 	if !strings.Contains(s, "enrichment_failed") || !strings.Contains(s, `"escalated"`) {
 		t.Fatalf("want a recorded failure and an unaffected page: %s", s)
+	}
+}
+
+func TestLLMExplanationIsLabelledShowsPromptRedactsAndNeverBlocksPaging(t *testing.T) {
+	e := newEnv(t)
+	var gotAuth, gotBody string
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		gotAuth, gotBody = r.Header.Get("Authorization"), string(b)
+		w.Write([]byte(`{"choices":[{"message":{"content":"Two earlier incidents on this service.\nLook at the last deploy."}}]}`))
+	}))
+	defer llm.Close()
+	e.s.Engine.Enrich = investigate.NewEnricher([]investigate.Investigator{investigate.History{}, investigate.LLM{Endpoint: llm.URL + "/v1", Model: "test-model", APIKey: "k-123"}})
+
+	// Prior history so the deterministic investigator has something to say, and a secret in the title.
+	for i := 0; i < 2; i++ {
+		e.enqueue(trigger(e.svcTok, "llm-same-key"), 202)
+		for _, inc := range e.openIncidents() {
+			e.call("POST", "/api/v1/incidents/"+inc.ID+"/resolve", e.token, map[string]any{}, 200, nil)
+		}
+	}
+	body := trigger(e.svcTok, "llm-same-key")
+	body["payload"] = map[string]any{"summary": "db down token=hunter2secret", "source": "t", "severity": "critical"}
+	e.enqueue(body, 202)
+
+	tw := e.timerWorker()
+	e.fastForward("enrich")
+	e.drain(tw)
+
+	var d struct {
+		Evidence []struct {
+			Investigator string
+			Body         map[string]any
+		}
+	}
+	id := e.openIncidents()[0].ID
+	e.call("GET", "/api/v1/incidents/"+id, e.token, nil, 200, &d)
+	var llmEv map[string]any
+	for _, ev := range d.Evidence {
+		if ev.Investigator == "llm_explain" {
+			llmEv = ev.Body
+		}
+	}
+	if llmEv == nil {
+		t.Fatalf("no llm evidence: %+v", d.Evidence)
+	}
+	if llmEv["generated"] != true || !strings.Contains(llmEv["response"].(string), "Look at the last deploy") {
+		t.Fatalf("evidence: %+v", llmEv)
+	}
+	prompt := llmEv["prompt"].(map[string]any)
+	if !strings.Contains(prompt["system"].(string), "do not make decisions") && !strings.Contains(prompt["system"].(string), "You do not make decisions") {
+		t.Fatalf("prompt not stored: %+v", prompt)
+	}
+	if gotAuth != "Bearer k-123" || strings.Contains(gotBody, "hunter2secret") || strings.Contains(prompt["user"].(string), "hunter2secret") {
+		t.Fatalf("secret reached the model or key missing: auth=%q", gotAuth)
+	}
+	// The web UI labels it as generated and shows the prompt beside the response.
+	br := newBrowser(t, e)
+	br.do("POST", "/login", url.Values{"email": {e.email}, "password": {"correct-horse-1"}}, br.base)
+	code, page, _ := br.do("GET", "/incidents/"+id, nil, "")
+	if code != 200 || !strings.Contains(page, "AI generated") || !strings.Contains(page, "You help an on-call engineer") || !strings.Contains(page, "Look at the last deploy") {
+		t.Fatalf("detail page: %d", code)
+	}
+}
+
+func TestLLMEndpointDownNeverBlocksOrFailsTheIncident(t *testing.T) {
+	e := newEnv(t)
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	dead.Close() // nothing listens any more
+	e.s.Engine.Enrich = investigate.NewEnricher([]investigate.Investigator{investigate.History{}, investigate.Related{}, investigate.LLM{Endpoint: dead.URL, Model: "m"}})
+	e.enqueue(trigger(e.svcTok, uniq("a")), 202)
+	e.enqueue(trigger(e.svcTok, uniq("b")), 202) // gives Related something to report
+	tw := e.timerWorker()
+	e.fastForward("enrich")
+	e.drain(tw)
+	for _, inc := range e.openIncidents() {
+		if inc.State != "triggered" {
+			t.Fatalf("incident disturbed: %+v", inc)
+		}
+	}
+	id := e.openIncidents()[0].ID
+	var d struct {
+		Evidence []struct{ Investigator string }
+		Timeline []struct{ Kind string }
+	}
+	e.call("GET", "/api/v1/incidents/"+id, e.token, nil, 200, &d)
+	failed := false
+	for _, ev := range d.Timeline {
+		if ev.Kind == "enrichment_failed" {
+			failed = true
+		}
+	}
+	for _, ev := range d.Evidence {
+		if ev.Investigator == "llm_explain" {
+			t.Fatal("llm evidence recorded despite the endpoint being down")
+		}
+	}
+	if !failed {
+		t.Fatalf("failure not recorded on the timeline: %+v", d.Timeline)
 	}
 }

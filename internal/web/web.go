@@ -260,6 +260,12 @@ func (s *Server) agents(w http.ResponseWriter, r *http.Request, se session) {
 	render(w, 200, "agents", map[string]any{"Rows": rows, "S": se})
 }
 
+type evidenceRow struct {
+	Name, Body string
+	At         time.Time
+	Generated  bool
+}
+
 type evRow struct {
 	At          time.Time
 	Kind, Actor string
@@ -270,6 +276,7 @@ func (s *Server) detail(w http.ResponseWriter, r *http.Request, se session) {
 	id := r.PathValue("id")
 	var inc incRow
 	var events []evRow
+	var evidence []evidenceRow
 	err := s.Store.InTenant(r.Context(), se.OrgID, se.UserID, func(tx tenancy.TenantTx) error {
 		if err := tx.QueryRow(r.Context(), `SELECT id::text, title, state, urgency, triggered_at FROM incident WHERE id = $1::uuid`, id).
 			Scan(&inc.ID, &inc.Title, &inc.State, &inc.Urgency, &inc.At); err != nil {
@@ -287,7 +294,23 @@ func (s *Server) detail(w http.ResponseWriter, r *http.Request, se session) {
 			}
 			events = append(events, e)
 		}
-		return rs.Err()
+		if err := rs.Err(); err != nil {
+			return err
+		}
+		rs.Close()
+		ev, err := tx.Query(r.Context(), `SELECT investigator, collected_at, jsonb_pretty(body_json), coalesce(body_json->>'generated','') = 'true' FROM evidence WHERE incident_id = $1::uuid ORDER BY collected_at`, id)
+		if err != nil {
+			return err
+		}
+		defer ev.Close()
+		for ev.Next() {
+			var e evidenceRow
+			if err := ev.Scan(&e.Name, &e.At, &e.Body, &e.Generated); err != nil {
+				return err
+			}
+			evidence = append(evidence, e)
+		}
+		return ev.Err()
 	})
 	if errors.Is(err, pgx.ErrNoRows) || (err != nil && strings.Contains(err.Error(), "invalid input syntax")) {
 		http.NotFound(w, r)
@@ -297,7 +320,7 @@ func (s *Server) detail(w http.ResponseWriter, r *http.Request, se session) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	render(w, 200, "detail", map[string]any{"Inc": inc, "Events": events, "S": se, "CanAct": tenancy.Can(tenancy.Role(se.Role), tenancy.ActionRespond)})
+	render(w, 200, "detail", map[string]any{"Inc": inc, "Events": events, "Evidence": evidence, "S": se, "CanAct": tenancy.Can(tenancy.Role(se.Role), tenancy.ActionRespond)})
 }
 
 func (s *Server) act(w http.ResponseWriter, r *http.Request, se session) {
@@ -391,5 +414,6 @@ button{font:inherit;padding:.6rem 1rem;margin:.2rem .2rem .2rem 0}input,select{f
 {{if .CanAct}}{{if eq .Inc.State "triggered"}}<form method="post" action="/incidents/{{.Inc.ID}}/ack" style="display:inline"><button>Acknowledge</button></form>{{end}}
 {{if ne .Inc.State "resolved"}}<form method="post" action="/incidents/{{.Inc.ID}}/snooze" style="display:inline"><button>Snooze 1h</button></form>
 <form method="post" action="/incidents/{{.Inc.ID}}/resolve"><input name="note" placeholder="What fixed it? (optional)"><button>Resolve</button></form>{{end}}{{end}}
+{{if .Evidence}}<h2>Evidence</h2>{{range .Evidence}}<details><summary>{{.Name}}{{if .Generated}} <span class="pill">AI generated</span>{{end}} · {{ts .At}}</summary><pre style="white-space:pre-wrap;overflow-x:auto">{{.Body}}</pre></details>{{end}}{{end}}
 <h2>Timeline</h2><table>{{range .Events}}<tr><td>{{ts .At}}</td><td>{{.Kind}}</td><td>{{.Actor}}</td><td>{{.Summary}}</td></tr>{{end}}</table></body></html>{{end}}
 `))

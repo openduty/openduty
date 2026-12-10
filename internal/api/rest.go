@@ -227,7 +227,28 @@ func (s *Server) getIncident(ctx context.Context, tx tenancy.TenantTx, _ string,
 		}
 		events = append(events, map[string]any{"ts": ts, "kind": kind, "actor": actor, "detail": detail})
 	}
-	return map[string]any{"incident": inc, "timeline": events}, http.StatusOK, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	rows.Close()
+	// Evidence is already redacted at capture. For a generated explanation the
+	// body carries the exact prompt beside the response.
+	ev, err := tx.Query(ctx, `SELECT investigator, collected_at, expires_at, body_json FROM evidence WHERE incident_id = $1::uuid ORDER BY collected_at`, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer ev.Close()
+	evidence := []map[string]any{}
+	for ev.Next() {
+		var name string
+		var at, exp time.Time
+		var body any
+		if err := ev.Scan(&name, &at, &exp, &body); err != nil {
+			return nil, 0, err
+		}
+		evidence = append(evidence, map[string]any{"investigator": name, "collected_at": at, "expires_at": exp, "body": body})
+	}
+	return map[string]any{"incident": inc, "timeline": events, "evidence": evidence}, http.StatusOK, ev.Err()
 }
 
 func (s *Server) ackIncident(ctx context.Context, tx tenancy.TenantTx, uid string, r *http.Request) (any, int, error) {
