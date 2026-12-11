@@ -22,6 +22,7 @@ import (
 	"github.com/openduty/openduty/internal/github"
 	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/tenancy"
+	"github.com/openduty/openduty/internal/webpush"
 )
 
 type Server struct {
@@ -32,6 +33,8 @@ type Server struct {
 
 	// Push is the relay client (nil = push not configured).
 	Push *relay.Client
+	// WebPush is this instance's Web Push identity (nil = web push not configured).
+	WebPush *webpush.Config
 	// TwilioAuthToken verifies inbound SMS/voice webhooks (Twilio-compatible providers).
 	TwilioAuthToken string
 	// Vonage inbound SMS and voice webhooks (account signature secret and the
@@ -109,6 +112,7 @@ func (s *Server) Handler() http.Handler {
 	s.agentRoutes(mux)
 	s.contactRoutes(mux)
 	s.deviceRoutes(mux)
+	s.webPushRoutes(mux)
 	s.smsRoutes(mux)
 	s.meRoutes(mux)
 	s.inboundRoutes(mux)

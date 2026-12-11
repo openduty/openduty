@@ -3,6 +3,7 @@ package notify
 import (
 	"github.com/openduty/openduty/internal/relay"
 	"github.com/openduty/openduty/internal/vonage"
+	"github.com/openduty/openduty/internal/webpush"
 	"os"
 	"sort"
 )
@@ -53,6 +54,10 @@ func FromEnv(cfg Config) map[string]Notifier {
 	}
 	if rc, err := relay.ClientFromEnv(); err == nil && rc != nil {
 		add(Push{Client: rc})
+	}
+	// Web Push needs no outside account: only our own VAPID key (see guides/push-and-mobile.md).
+	if wp, err := webpush.FromEnv(cfg.BlockPrivate); err == nil && wp != nil {
+		add(WebPush{WP: wp})
 	}
 	return n
 }

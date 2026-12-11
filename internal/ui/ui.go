@@ -55,6 +55,10 @@ func handler(root fs.FS, built bool) http.Handler {
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
+		// The operating system's type table may not know .webmanifest; browsers want this exact type.
+		if strings.HasSuffix(p, ".webmanifest") {
+			w.Header().Set("Content-Type", "application/manifest+json")
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		http.ServeFileFS(w, r, root, p)

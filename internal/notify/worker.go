@@ -229,10 +229,25 @@ func (w *Worker) finish(ctx context.Context, n Notification, ref string, sendErr
 			                            WHERE id = $1::uuid AND lease_token = $2::uuid AND state = 'pending'`, n.ID, n.LeaseToken, msg); err != nil {
 				return err
 			}
+			// A subscription the push service has forgotten will never work: remove it, so the person's
+			// settings stop listing a device that cannot ring.
+			var gone AddressGone
+			removed := false
+			if errors.As(sendErr, &gone) {
+				ok, err := tx.DropGoneContact(ctx, n.UserID, n.ContactMethodID)
+				if err != nil {
+					return err
+				}
+				removed = ok
+			}
 			if n.IncidentID == "" {
 				return nil
 			}
-			return event(ctx, tx, n, "notification_failed", map[string]any{"kind": n.Kind, "step": n.StepIndex, "user": n.UserID, "error": msg, "attempts": n.Attempts})
+			detail := map[string]any{"kind": n.Kind, "step": n.StepIndex, "user": n.UserID, "error": msg, "attempts": n.Attempts}
+			if removed {
+				detail["contact_removed"] = true
+			}
+			return event(ctx, tx, n, "notification_failed", detail)
 		}
 		// Retry with exponential backoff (5s, 10s, 20s, ... capped at 5 minutes).
 		_, err := tx.Exec(ctx, `UPDATE notification SET last_error = $3,

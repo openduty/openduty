@@ -6,10 +6,111 @@
 |---|---|
 | Push relay (`openduty-relay`): signed API, rate limits, fixed payload, APNs and FCM senders | Built and unit-tested against local mocks. **Not run against Apple or Google**: that needs credentials (an APNs key, a Firebase service account) this repository does not have. |
 | Core side: `push` delivery adapter, device registration API, `openduty push register` | Built and tested |
+| Web app on a phone: installable, with Web Push (no app store, no relay, no vendor account) | Built and tested. **Verified only against desktop Chrome and Google's push service**; not on Android, iOS, Firefox, Safari or Edge. See [Web Push](#web-push-the-web-app-on-a-phone). |
 | Native iOS and Android apps | **Not built.** This page is the contract an app must follow. |
 | Critical alerts on iOS | Requires an Apple entitlement granted to *your* app; the relay sends the critical-alert fields, the OS decides. |
 
-## How push works
+## Web Push: the web app on a phone
+
+OpenDuty's web app can be installed to a phone's Home Screen (or a desktop) and can receive pages as
+notifications, with nothing to publish in an app store. The instance talks straight to the browser vendor's
+push service (Google's for Chrome, Mozilla's for Firefox, Apple's for Safari). There is no relay and no
+account with anyone: the only thing you create is a key pair of your own.
+
+### Turn it on
+
+```sh
+openduty webpush keygen --out /secrets/webpush.pem     # prints the public key; never overwrites an existing file
+```
+
+Set on **both** `openduty` (it serves the public key and sends the "test" notification) and `openduty-notify`
+(it sends the pages):
+
+| Variable | |
+|---|---|
+| `OPENDUTY_WEBPUSH_KEY_FILE` | path to that PEM file, **or** |
+| `OPENDUTY_WEBPUSH_KEY` | the PEM itself (for a Kubernetes Secret through `extraEnv`); set one, not both |
+| `OPENDUTY_WEBPUSH_SUBJECT` | `mailto:you@example.com` or an `https://` URL. Push services use it to contact you if your server misbehaves. |
+| `OPENDUTY_WEBPUSH_EXTRA_HOSTS` | optional: more push services, as host names or `.suffix` entries (a self-hosted autopush, for example) |
+
+A half-configured setup (a bad key, a missing subject) stops the process at start-up instead of quietly
+turning the channel off. Keep the key: if you replace it, every subscribed browser has to enable
+notifications again, because a subscription is bound to the key it was made with.
+
+A subscription is only accepted for a real push service: `fcm.googleapis.com`, `*.push.services.mozilla.com`,
+`web.push.apple.com` and `*.push.apple.com`, `*.notify.windows.com`, on port 443, over https (plus your
+`EXTRA_HOSTS`). Anything else, including internal addresses, is refused when it is registered and again
+when it is used. With `OPENDUTY_BLOCK_PRIVATE_NETS=true` the sender also refuses private addresses when it
+connects.
+
+### Use it
+
+1. **Install the app** (recommended). Android and desktop Chrome or Edge: the browser menu, *Install app*.
+   iPhone and iPad (iOS 16.4 or later): Share, *Add to Home Screen*, then open OpenDuty **from the Home
+   Screen**. iOS only offers push to an installed app, and the settings page says so if you are in a plain tab.
+2. Open **My settings**, find **Notifications on this device**, and choose **Enable on this device**.
+   The browser asks for permission. It appears in your contact methods as, for example, *Chrome on Android
+   via fcm.googleapis.com*. Up to 10 devices per person.
+3. Add a **notification rule** that uses it. As with every push channel, you need a rule for a phone number,
+   email or chat first: the API refuses a push rule otherwise, and refuses to delete your last non-push
+   contact method while push rules remain.
+4. **Send a test** from the same card to see it arrive.
+
+### What arrives
+
+A notification with the incident title (cut to 140 characters), "High urgency" or "Low urgency", and, on
+browsers that show action buttons, **Acknowledge** and **Snooze 1h**. Tapping the notification opens the
+incident. A page for the same incident replaces its earlier notification and rings again. A high-urgency
+page stays on screen until you deal with it and vibrates; a low-urgency one is quiet.
+
+The buttons post to the same signed, expiring links that chat messages carry, because a service worker cannot
+hold your login. **Resolve is deliberately not offered**: a stray tap on a lock screen should not close an
+incident. If acknowledging fails (the link expired, no connection) the notification says so and tapping it
+opens the incident.
+
+The message is encrypted for your browser alone (RFC 8291) and signed as coming from your instance (VAPID,
+RFC 8292). The push service sees that a message was sent, its size and its timing, and your `OPENDUTY_WEBPUSH_SUBJECT`
+contact; it cannot read the title or the links. High-urgency pages ask the push service to deliver at once and
+to drop the message after an hour; low-urgency pages may wait up to six.
+
+### Expired subscriptions
+
+When a push service answers 404 or 410, the browser has unsubscribed or the subscription has expired. The
+contact method and its rules are removed, and the incident timeline says so. **A new subscription is given 10
+minutes first**: against Google's service a subscription made a fraction of a second earlier was reported
+gone in roughly one attempt in three, and later worked, so an early "gone" is retried with the usual
+backoff and never deletes anything. The test button answers "try again in a minute" in that case.
+
+### Limits, stated plainly
+
+- **No critical alerts.** A web page cannot override Do Not Disturb, silent mode or a Focus. A push can be
+  missed. Only a native app with the right platform entitlement can ring through (see #48). This is why push is
+  never your only method.
+- **Delivery is the vendor's and the phone's.** Power saving, a closed browser on some devices, and the push
+  service itself can delay or drop a message. What was measured, against Google's service from a desktop
+  Chrome: on a subscription that had been up for a minute, 12 of 12 pushes arrived within seconds, whatever
+  the urgency. A page sent within seconds of *creating* the subscription, in a brand-new browser profile,
+  did not show within 40 seconds in about 5 of 18 attempts although the push service had accepted it, and 3
+  more took 8 to 20 seconds. The cause was not found. Real use rarely pages a device moments after it was
+  enabled, but use **Send a test** after enabling, and do not count on a page in the first minute.
+- **iOS shows no action buttons**, only the notification; tapping it opens the incident.
+- **A browser that replaces its subscription** (rare; it fires `pushsubscriptionchange`) is not handled:
+  the old one expires and you enable notifications again. The worker holds no login, so it cannot re-register by itself.
+- **The app is not an offline app.** The service worker caches nothing and intercepts no request, so the app
+  always loads fresh from your instance.
+- Tested against **desktop Chrome and Google's push service only**. Android, iOS, Firefox, Safari and Edge
+  follow the same standards but have not been tried here.
+
+### API
+
+| | |
+|---|---|
+| `GET /api/v1/webpush/key` | `{"enabled": bool, "public_key": "..."}`: the key a browser subscribes with |
+| `POST /api/v1/me/webpush` | the browser's `PushSubscription` (`endpoint`, `keys.p256dh`, `keys.auth`) and an optional `label`; subscribing again from the same browser refreshes it |
+| `POST /api/v1/me/webpush/{id}/test` | send a test to one of your own devices (one per 10 s) |
+| `DELETE /api/v1/me/contact-methods/{id}` | remove a device |
+
+## How push works (native apps through the relay)
 
 ```
 phone app ──token──▶ your OpenDuty ──token──▶ relay (stores token, returns opaque handle)

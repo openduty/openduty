@@ -48,3 +48,35 @@ func TestUnbuiltBinaryExplainsItself(t *testing.T) {
 		t.Fatalf("%d %q", w.Code, w.Body)
 	}
 }
+
+// The installable app: a manifest, a service worker that is never cached, and icons.
+func TestServesTheManifestAndServiceWorker(t *testing.T) {
+	root := fstest.MapFS{
+		"index.html":           {Data: []byte("home")},
+		"manifest.webmanifest": {Data: []byte(`{"name":"OpenDuty"}`)},
+		"sw.js":                {Data: []byte("self.addEventListener('push',()=>{})")},
+		"icon-192.png":         {Data: []byte("\x89PNG")},
+	}
+	h := handler(root, true)
+	m := get(h, "/app/manifest.webmanifest")
+	if m.Code != 200 || m.Header().Get("Content-Type") != "application/manifest+json" || m.Body.String() != `{"name":"OpenDuty"}` {
+		t.Fatalf("%d %q %q", m.Code, m.Header().Get("Content-Type"), m.Body)
+	}
+	if m.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("manifest cache: %q", m.Header().Get("Cache-Control"))
+	}
+	sw := get(h, "/app/sw.js")
+	if sw.Code != 200 || sw.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("a stale worker would keep an old version running: %d %q", sw.Code, sw.Header().Get("Cache-Control"))
+	}
+	if ct := sw.Header().Get("Content-Type"); ct != "text/javascript; charset=utf-8" && ct != "application/javascript" {
+		t.Fatalf("worker content type %q: browsers refuse to register a worker that is not JavaScript", ct)
+	}
+	if w := get(h, "/app/icon-192.png"); w.Code != 200 || w.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("%d %q", w.Code, w.Header().Get("Content-Type"))
+	}
+	// A manifest-looking name elsewhere is not special-cased into a wrong type.
+	if w := get(h, "/app/"); w.Header().Get("Content-Type") == "application/manifest+json" {
+		t.Fatal("home page served as a manifest")
+	}
+}

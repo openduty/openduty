@@ -50,3 +50,12 @@ func (t TenantTx) ResolveAddress(ctx context.Context, userID, contactMethodID st
 	}
 	return kind, address, ok, rows.Err()
 }
+
+// DropGoneContact removes a web push contact method whose subscription the push service has said no
+// longer exists. It only removes a web push method that is in the person's plan for this org; anything
+// else (another kind, another person's, another org's plan) is left alone and reported as false.
+func (t TenantTx) DropGoneContact(ctx context.Context, userID, contactMethodID string) (bool, error) {
+	var ok bool
+	err := t.QueryRow(ctx, `SELECT drop_gone_contact($1::uuid, $2::uuid, $3::uuid)`, t.orgID, userID, contactMethodID).Scan(&ok)
+	return ok, err
+}

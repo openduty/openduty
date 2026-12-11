@@ -18,6 +18,7 @@ import (
 	"github.com/openduty/openduty/internal/notify"
 	"github.com/openduty/openduty/internal/tenancy"
 	"github.com/openduty/openduty/internal/version"
+	"github.com/openduty/openduty/internal/webpush"
 )
 
 func main() {
@@ -69,6 +70,9 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	if len(cfg.Signer.Secret) == 0 {
 		log.Warn("OPENDUTY_SIGNING_SECRET is not set: notifications will carry no acknowledge links")
+	}
+	if _, err := webpush.FromEnv(cfg.BlockPrivate); err != nil {
+		return err // a half-configured channel must not quietly turn itself off
 	}
 	n := notify.FromEnv(cfg)
 	log.Info("adapters enabled", "kinds", strings.Join(notify.Kinds(n), ","))

@@ -44,6 +44,7 @@ import (
 	"github.com/openduty/openduty/internal/version"
 	"github.com/openduty/openduty/internal/watchdog"
 	"github.com/openduty/openduty/internal/web"
+	"github.com/openduty/openduty/internal/webpush"
 	"google.golang.org/grpc"
 )
 
@@ -53,6 +54,9 @@ func main() {
 	}
 	if len(os.Args) > 2 && os.Args[1] == "push" && os.Args[2] == "register" {
 		os.Exit(runPushRegister(os.Args[3:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "webpush" {
+		os.Exit(runWebPush(os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "auth" {
 		os.Exit(runAuth(os.Args[2:]))
@@ -242,6 +246,12 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			return err
 		} else if rc != nil {
 			apiSrv.Push = rc
+		}
+		if wp, err := webpush.FromEnv(os.Getenv("OPENDUTY_BLOCK_PRIVATE_NETS") == "true"); err != nil {
+			log.Error("web push config", "err", err)
+			return err
+		} else if wp != nil {
+			apiSrv.WebPush = wp
 		}
 		mux := http.NewServeMux()
 		mux.Handle("/", apiSrv.Handler())

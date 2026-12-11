@@ -91,7 +91,7 @@ func (s *Server) listContacts(ctx context.Context, tx tenancy.TenantTx, _ string
 		if err := rows.Scan(&id, &kind, &addr); err != nil {
 			return nil, 0, err
 		}
-		out = append(out, map[string]any{"id": id, "kind": kind, "address": mask(addr)})
+		out = append(out, map[string]any{"id": id, "kind": kind, "address": maskFor(kind, addr)})
 	}
 	return map[string]any{"contact_methods": out}, http.StatusOK, rows.Err()
 }
@@ -100,6 +100,9 @@ func (s *Server) createContact(ctx context.Context, tx tenancy.TenantTx, userID 
 	var in struct{ Kind, Address string }
 	if err := decodeBody(r, &in); err != nil {
 		return nil, 0, bad("kind and address are required")
+	}
+	if in.Kind == "webpush" {
+		return nil, 0, bad("add a browser with POST /api/v1/me/webpush")
 	}
 	if err := validateAddress(in.Kind, in.Address); err != nil {
 		return nil, 0, err
@@ -113,6 +116,25 @@ func (s *Server) createContact(ctx context.Context, tx tenancy.TenantTx, userID 
 }
 
 func (s *Server) deleteContact(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	// Removing a way of being reached must not leave a push channel as the only one: its rules would
+	// stay, and a phone or browser that is off or out of reach would be the whole plan.
+	var leaves bool
+	if err := tx.QueryRow(ctx, `
+	  SELECT EXISTS (
+	    SELECT 1
+	      FROM notification_rule r
+	      JOIN contact_method c ON c.id = r.contact_method_id AND c.user_id = r.user_id
+	     WHERE c.id::text = lower($1) AND c.kind NOT IN ('push','webpush')
+	       AND EXISTS (SELECT 1 FROM notification_rule p JOIN contact_method pc ON pc.id = p.contact_method_id AND pc.user_id = p.user_id
+	                    WHERE p.user_id = r.user_id AND p.org_id IS NOT DISTINCT FROM r.org_id AND pc.kind IN ('push','webpush'))
+	       AND NOT EXISTS (SELECT 1 FROM notification_rule o JOIN contact_method oc ON oc.id = o.contact_method_id AND oc.user_id = o.user_id
+	                        WHERE o.user_id = r.user_id AND o.org_id IS NOT DISTINCT FROM r.org_id AND oc.kind NOT IN ('push','webpush') AND oc.id <> c.id))`,
+		r.PathValue("id")).Scan(&leaves); err != nil {
+		return nil, 0, bad("invalid id")
+	}
+	if leaves {
+		return nil, 0, bad("this is the last non-push contact method in use; remove the push rules first")
+	}
 	tag, err := tx.Exec(ctx, `DELETE FROM contact_method WHERE id = $1::uuid`, r.PathValue("id"))
 	if err != nil {
 		return nil, 0, bad("invalid id")
@@ -161,7 +183,7 @@ func (s *Server) listRules(ctx context.Context, tx tenancy.TenantTx, _ string, _
 
 // nonPushRules counts the user's rules in a scope that are not push.
 func nonPushRules(ctx context.Context, tx tenancy.TenantTx, org any, exclude string) (nonPush, push int, err error) {
-	err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE c.kind <> 'push'), count(*) FILTER (WHERE c.kind = 'push')
+	err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE c.kind NOT IN ('push','webpush')), count(*) FILTER (WHERE c.kind IN ('push','webpush'))
 	                          FROM notification_rule r JOIN contact_method c ON c.id = r.contact_method_id AND c.user_id = r.user_id
 	                         WHERE r.org_id IS NOT DISTINCT FROM $1::uuid AND ($2 = '' OR r.id <> $2::uuid)`, org, exclude).Scan(&nonPush, &push)
 	return
@@ -193,7 +215,7 @@ func (s *Server) createRule(ctx context.Context, tx tenancy.TenantTx, userID str
 	}
 	// Push is never the sole way to reach someone: it depends on a phone, a
 	// vendor and a relay. Require a non-push method in the same plan first.
-	if kind == "push" {
+	if pushClass(kind) {
 		if np, _, err := nonPushRules(ctx, tx, org, ""); err != nil {
 			return nil, 0, err
 		} else if np == 0 {
@@ -215,7 +237,7 @@ func (s *Server) deleteRule(ctx context.Context, tx tenancy.TenantTx, _ string, 
 	if err := tx.QueryRow(ctx, `SELECT c.kind, r.org_id::text FROM notification_rule r JOIN contact_method c ON c.id = r.contact_method_id AND c.user_id = r.user_id WHERE r.id = $1::uuid`, id).Scan(&kind, &org); err != nil {
 		return nil, 0, notFound("rule not found")
 	}
-	if kind != "push" {
+	if !pushClass(kind) {
 		var o any
 		if org != nil {
 			o = *org

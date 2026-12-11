@@ -7,6 +7,7 @@ import { Badge, Button, Card, CardHeader, CopyField, EmptyState, ErrorNote, Fiel
 import { api, fetcher } from "@/lib/api";
 import type { ContactMethod, NotificationRule, TwoFactorStatus } from "@/lib/api";
 import { dur } from "@/lib/format";
+import { DeviceNotifications } from "@/components/device-notifications";
 
 const kinds = [
   ["email", "Email", "you@example.com"], ["sms", "SMS", "+4915112345678"], ["voice", "Phone call", "+4915112345678"],
@@ -35,6 +36,7 @@ export default function Settings() {
     <>
       <PageHeader title="My settings" description="How and when OpenDuty reaches you. Addresses are shown masked." />
       <div className="grid gap-6 lg:grid-cols-2">
+        <div className="space-y-6">
         <Card>
           <CardHeader title="Contact methods" />
           {!cm ? <Spinner /> : methods.length === 0 ? <EmptyState title="None yet">Add at least one so you can be notified.</EmptyState> : (
@@ -59,6 +61,8 @@ export default function Settings() {
             <Button type="submit" size="sm">Add</Button>
           </form>
         </Card>
+        <DeviceNotifications methods={methods} rules={nr?.notification_rules ?? []} refresh={mcm} />
+        </div>
 
         <Card>
           <CardHeader title="Notification rules" subtitle="Applied in order after an incident reaches you." />
