@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import useSWR from "swr";
 import { Button, ErrorNote, Field, Input, Select, Textarea } from "@/components/ui";
-import { api } from "@/lib/api";
-import type { Check, Service } from "@/lib/api";
+import { api, fetcher } from "@/lib/api";
+import type { Check, HostedLocations, Service } from "@/lib/api";
 
 type Row = { name: string; value: string };
 // Header names that look like credentials are stored encrypted and never shown
@@ -71,10 +72,12 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
     tls: cfg.tls === true, requireTls: cfg.require_tls === true,
     hostMetric: (existing?.kind === "host" ? String(existing.target).split(":")[0] : "cpu") as "cpu" | "memory" | "disk",
     hostPath: existing?.kind === "host" && existing.target.startsWith("disk:") ? existing.target.slice(5) : "/",
-    maxPercent: cfg.max_percent === undefined ? "" : String(cfg.max_percent), agentLabels: "",
+    maxPercent: cfg.max_percent === undefined ? "" : String(cfg.max_percent), agentLabels: "", runFrom: "own",
     service_name: String(cfg.service ?? ""), warnDays: cfg.warn_days === undefined ? "" : String(cfg.warn_days),
     expectHeaders: Object.entries((cfg.expect_headers ?? {}) as Record<string, string>).map(([k, v]) => `${k}: ${v}`).join("\n"),
   });
+  const { data: hostedData } = useSWR<HostedLocations>(existing ? null : "/hosted/locations", fetcher);
+  const hostedOn = (hostedData?.locations ?? []).filter((l) => l.enabled);
   const [rows, setRows] = useState<Row[]>(
     Object.entries((cfg.headers ?? {}) as Record<string, string>).map(([name, value]) => ({ name, value })),
   );
@@ -200,6 +203,10 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
           }
           if (Object.keys(sel).length === 0) throw new Error("Give the label that identifies the machine, for example host=db1");
           extra.agent_selector = sel;
+        } else if (f.runFrom === "hosted") {
+          extra.agent_selector = { hosted: "true" };
+        } else if (f.runFrom.startsWith("loc:")) {
+          extra.agent_selector = { hosted_location: f.runFrom.slice(4) };
         }
         await api("POST", "/checks", { ...body, ...extra, kind: f.kind, target, service_id: f.service || services[0]?.id });
       }
@@ -245,6 +252,17 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
       <Field label="Target" hint={existing ? "The target cannot be changed; create a new check instead." : http ? "Do not put credentials in the URL; use Authentication below." : kindHelp[f.kind]}>
         {(id) => <Input id={id} required disabled={!!existing} placeholder={placeholder[f.kind]} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />}
       </Field>
+      )}
+      {!existing && f.kind !== "host" && f.kind !== "libp2p" && hostedData && hostedData.locations.length > 0 && (
+        <Field label="Run from" hint={f.runFrom === "own" ? "Your own agents, or any agent that can reach the target." : "Shared locations only reach public addresses, at most once a minute. Turn locations on from the Agents page."}>
+          {(id) => (
+            <Select id={id} value={f.runFrom} onChange={(e) => setF({ ...f, runFrom: e.target.value })}>
+              <option value="own">My own agents</option>
+              {hostedOn.length > 1 && <option value="hosted">All my hosted locations ({hostedOn.length})</option>}
+              {hostedOn.map((l) => <option key={l.slug} value={`loc:${l.slug}`}>Hosted: {l.name}</option>)}
+            </Select>
+          )}
+        </Field>
       )}
       {!existing && (
         <Field label="Service" hint="Incidents from this check open on this service.">{(id) => <Select id={id} value={f.service || services[0]?.id || ""} onChange={(e) => setF({ ...f, service: e.target.value })}>{services.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>}</Field>

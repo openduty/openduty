@@ -68,6 +68,7 @@ database records it can send that one page twice, never zero times.
 - [Web Push, the installable web app, and the mobile app contract](guides/push-and-mobile.md)
 - [Slack chat-ops: acknowledge and resolve from Slack](guides/slack-chatops.md)
 - [Change events: show deploys next to incidents](guides/changes.md)
+- [Hosted locations: shared agents that check your public sites](guides/hosted-locations.md)
 - [SMS, voice and LLM explanations](guides/notifications.md)
 
 ## Develop

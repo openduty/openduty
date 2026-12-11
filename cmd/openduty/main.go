@@ -32,6 +32,7 @@ import (
 	"github.com/openduty/openduty/internal/db"
 	"github.com/openduty/openduty/internal/github"
 	"github.com/openduty/openduty/internal/heartbeat"
+	"github.com/openduty/openduty/internal/hosted"
 	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/investigate"
 	"github.com/openduty/openduty/internal/notify"
@@ -233,6 +234,11 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			StatusSingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true", StatusSubscribers: os.Getenv("OPENDUTY_SIGNING_SECRET") != "",
 			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TwilioAuthToken: os.Getenv("OPENDUTY_TWILIO_AUTH_TOKEN"),
 			VonageSignatureSecret: os.Getenv("OPENDUTY_VONAGE_SIGNATURE_SECRET"), VonageSignatureMethod: os.Getenv("OPENDUTY_VONAGE_SIGNATURE_METHOD"), TelegramSecret: os.Getenv("OPENDUTY_TELEGRAM_WEBHOOK_SECRET")}
+		catalog, err := hosted.Parse(os.Getenv("OPENDUTY_HOSTED_LOCATIONS"))
+		if err != nil {
+			return err
+		}
+		apiSrv.Hosted = catalog
 		sso, err := ssoFromEnv(ctx, log, store, apiSrv.BaseURL, os.Getenv("OPENDUTY_MULTI_TENANT") == "true")
 		if err != nil {
 			return err

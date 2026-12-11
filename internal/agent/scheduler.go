@@ -20,6 +20,8 @@ type Scheduler struct {
 	Now         func() time.Time
 	// IntervalOverride (tests only) replaces every check interval.
 	IntervalOverride time.Duration
+	// PublicOnly limits every probe to public internet addresses. A hosted location sets it.
+	PublicOnly bool
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
@@ -121,7 +123,7 @@ func (s *Scheduler) loop(ctx context.Context, sp Spec) {
 		select {
 		case s.sem <- struct{}{}:
 			start := s.now()
-			r := probe.Run(ctx, probe.Spec{ID: sp.ID, Kind: sp.Kind, Target: sp.Target, Timeout: timeout, Config: cfg})
+			r := probe.Run(ctx, probe.Spec{ID: sp.ID, Kind: sp.Kind, Target: sp.Target, Timeout: timeout, Config: cfg, Public: s.PublicOnly})
 			<-s.sem
 			if ctx.Err() != nil {
 				return

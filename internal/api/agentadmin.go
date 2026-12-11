@@ -14,6 +14,7 @@ import (
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/openduty/openduty/internal/agentsrv"
 	"github.com/openduty/openduty/internal/checks"
+	"github.com/openduty/openduty/internal/hosted"
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
@@ -42,6 +43,11 @@ func (s *Server) createEnrolment(ctx context.Context, tx tenancy.TenantTx, _ str
 	}
 	if in.Labels == nil {
 		in.Labels = map[string]string{}
+	}
+	for _, k := range hosted.Reserved { // only an operator's hosted agents may carry these
+		if _, taken := in.Labels[k]; taken {
+			return nil, 0, bad("the label " + k + " is reserved for hosted locations")
+		}
 	}
 	lb, _ := json.Marshal(in.Labels)
 	tok := agentsrv.NewEnrolmentToken()
@@ -205,6 +211,32 @@ func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 	}
 	if err := s.validateSecrets(in.Kind, in.Secrets); err != nil {
 		return nil, 0, err
+	}
+	if selectsHosted(in.AgentSelector) {
+		on := map[string]bool{}
+		rows, err := tx.Query(ctx, `SELECT location FROM hosted_enable`)
+		if err != nil {
+			return nil, 0, err
+		}
+		for rows.Next() {
+			var l string
+			if err := rows.Scan(&l); err != nil {
+				rows.Close()
+				return nil, 0, err
+			}
+			on[l] = true
+		}
+		rows.Close()
+		if why := hostedCheckProblem(in.Kind, in.Target, in.Config, in.IntervalSeconds, in.AgentSelector, on); why != "" {
+			return nil, 0, bad(why)
+		}
+		var have int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM check_def WHERE agent_selector_json ? 'hosted' OR agent_selector_json ? 'hosted_location'`).Scan(&have); err != nil {
+			return nil, 0, err
+		}
+		if have >= maxHostedChecks {
+			return nil, 0, conflict("an organization can have at most 25 checks that run from hosted locations")
+		}
 	}
 	sel, _ := json.Marshal(in.AgentSelector)
 	cfg, _ := json.Marshal(in.Config)

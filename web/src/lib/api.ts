@@ -334,3 +334,6 @@ export interface Slo {
   enabled: boolean;
   status: SloStatus;
 }
+
+export interface HostedLocation { slug: string; name: string; enabled: boolean; connected: boolean; last_seen_at?: string | null }
+export interface HostedLocations { locations: HostedLocation[]; max_enabled: number }

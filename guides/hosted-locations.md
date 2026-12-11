@@ -1,0 +1,73 @@
+# Hosted locations
+
+A hosted location is a shared agent run by whoever operates your OpenDuty. It checks your **public** sites
+and servers from outside your network, so you don't have to run an agent just to answer "is my website up
+from the internet?". Your own agents (inside your network, seeing only your data) work exactly as before.
+
+## For users
+
+1. **Agents → Hosted locations**: turn on the locations you want (up to 5).
+2. When you create a check, choose **Run from**: one location, or all the ones you turned on.
+
+Or with the API:
+
+```sh
+curl -X PUT https://duty.example.com/api/v1/hosted/locations/eu-west \
+  -H "Authorization: Bearer $TOKEN" -d '{"enabled":true}'
+
+curl -X POST https://duty.example.com/api/v1/checks -H "Authorization: Bearer $TOKEN" \
+  -d '{"service_id":"…","name":"site","kind":"http","target":"https://example.com",
+       "agent_selector":{"hosted_location":"eu-west"}}'
+```
+
+`{"hosted":"true"}` selects every location you turned on; `{"hosted_location":"<slug>"}` selects one.
+
+### What hosted locations will and won't do
+
+- **Public addresses only.** Loopback, private ranges, link-local (including cloud metadata addresses),
+  carrier-grade NAT and other reserved ranges are refused. This is enforced at connection time on the address
+  actually dialled, so DNS tricks and redirects to internal addresses are refused too. For private targets, use
+  your own agent.
+- **Kinds.** `host` (machine usage) and `libp2p` can't run from hosted locations, and neither can DNS checks
+  with custom resolvers.
+- **Limits.** At most once a minute per check, 25 hosted checks per organization, 5 locations per organization.
+- **Isolation.** Each organization gets its own agent identity at the location. It only receives that
+  organization's checks, and results are stored under that organization alone. Turning a location off revokes
+  that identity and the location deletes its state for you. Customers can't give their own agents the
+  `hosted` or `hosted_location` labels.
+- If you turn a location off, checks that use it stop, and the response says how many were using it.
+
+## For operators
+
+Each location is one `openduty-agent` process in hosted mode. Core knows the locations by slug, display name
+and the **SHA-256 of a token** (the token itself never goes in core's configuration):
+
+```sh
+TOKEN=$(openssl rand -hex 32)
+echo -n "$TOKEN" | shasum -a 256          # the hash goes into core's configuration
+
+# core
+OPENDUTY_HOSTED_LOCATIONS='eu-west|Frankfurt|<sha256 of its token>;us-east|Virginia|<sha256>'
+
+# the agent at that location
+OPENDUTY_HOSTED_API=https://duty.example.com OPENDUTY_HOSTED_TOKEN=$TOKEN OPENDUTY_HOSTED_LOCATION=eu-west \
+  openduty-agent --server duty.example.com:9090 --state-dir /var/lib/openduty-hosted
+```
+
+Slugs are 2–24 characters of `a-z`, `0-9`, `-`. A bad value stops core from starting.
+
+How it works: every 30 seconds the location asks core which organizations turned it on, and for each new one
+requests a single-use enrolment and enrols as an ordinary agent of that organization (name `hosted-<slug>`,
+labels `hosted=true`, `hosted_location=<slug>`). One state directory per organization sits under `--state-dir`.
+The location's token can do two things only: list its tenants and request their enrolments. Nothing a
+location is told lets it do more than run those organizations' checks.
+
+Run the location's host with outbound access only; it needs no inbound ports. Treat it as running other
+people's target URLs: keep it in a network that has no route to anything internal, as a second line behind
+the address filter.
+
+## Not covered yet
+
+- Verifying that someone owns a domain before checking it. Today anyone can point a hosted check at any
+  public site, once a minute at most, so the limits above are the only brake on abuse.
+- Per-plan quotas; the limits above are fixed.

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"regexp"
@@ -64,7 +63,7 @@ func runHTTP(ctx context.Context, s Spec) Result {
 		// Tuned per check: a fresh connection every time (we measure the path, not a pooled
 		// connection), no shared state between checks, and the check's own deadline.
 		Transport: &http.Transport{
-			DialContext:           (&net.Dialer{Timeout: s.Timeout}).DialContext,
+			DialContext:           dialerWithTimeout(s).DialContext,
 			TLSHandshakeTimeout:   s.Timeout,
 			ResponseHeaderTimeout: s.Timeout,
 			DisableKeepAlives:     true,

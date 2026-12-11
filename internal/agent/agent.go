@@ -35,6 +35,8 @@ type Agent struct {
 	// IntervalOverride replaces every check interval (and its random offset).
 	FlushEvery       time.Duration
 	IntervalOverride time.Duration
+	// PublicOnly limits every probe to public internet addresses (hosted locations).
+	PublicOnly bool
 
 	sched     Scheduler
 	connected bool
@@ -83,7 +85,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.Version == "" {
 		a.Version = version.Version
 	}
-	a.sched = Scheduler{Emit: a.emit, IntervalOverride: a.IntervalOverride, Now: a.now}
+	a.sched = Scheduler{Emit: a.emit, IntervalOverride: a.IntervalOverride, Now: a.now, PublicOnly: a.PublicOnly}
 	_, _, _, cached := a.State.Snapshot()
 	if len(cached) > 0 {
 		a.sched.Apply(ctx, cached)

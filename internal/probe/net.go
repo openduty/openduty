@@ -20,8 +20,7 @@ import (
 // and privileges the agent deliberately does not have.
 func runTCP(ctx context.Context, s Spec) Result {
 	start := time.Now()
-	var d net.Dialer
-	c, err := d.DialContext(ctx, "tcp", s.Target)
+	c, err := dialerFor(s).DialContext(ctx, "tcp", s.Target)
 	if err != nil {
 		return Result{Error: oneLine(err.Error())}
 	}
@@ -37,7 +36,7 @@ func runTLS(ctx context.Context, s Spec) Result {
 	}
 	name := cfgString(s.Config, "server_name", host)
 	start := time.Now()
-	d := tls.Dialer{NetDialer: &net.Dialer{}, Config: &tls.Config{ServerName: name, InsecureSkipVerify: true}}
+	d := tls.Dialer{NetDialer: dialerFor(s), Config: &tls.Config{ServerName: name, InsecureSkipVerify: true}}
 	conn, err := d.DialContext(ctx, "tcp", s.Target)
 	if err != nil {
 		return Result{Error: oneLine(err.Error())}

@@ -17,6 +17,8 @@ type Spec struct {
 	Target  string
 	Timeout time.Duration
 	Config  map[string]any
+	// Public limits the probe to public internet addresses: see public.go.
+	Public bool
 }
 
 // Result is one outcome.
@@ -43,6 +45,11 @@ func (r Result) DetailJSON() string {
 func Run(ctx context.Context, s Spec) Result {
 	if s.Timeout <= 0 {
 		s.Timeout = 10 * time.Second
+	}
+	if s.Public {
+		if why := refusePublic(s); why != "" {
+			return Result{Error: why}
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.Timeout)
 	defer cancel()

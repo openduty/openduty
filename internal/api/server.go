@@ -20,6 +20,7 @@ import (
 	"github.com/openduty/openduty/internal/ackurl"
 	"github.com/openduty/openduty/internal/checks"
 	"github.com/openduty/openduty/internal/github"
+	"github.com/openduty/openduty/internal/hosted"
 	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/tenancy"
 	"github.com/openduty/openduty/internal/webpush"
@@ -59,6 +60,7 @@ type Server struct {
 	SessionTTL     time.Duration   // default 7 days
 	GitHub         *github.Handler // nil disables /webhooks/github
 	SlackSecret    string          // Slack signing secret for interactivity callbacks
+	Hosted         hosted.Catalog  // shared check locations this instance offers (none by default)
 	TelegramSecret string          // value Telegram sends in X-Telegram-Bot-Api-Secret-Token
 	MaxBody        int64           // default 1 MiB
 	Now            func() time.Time
@@ -115,6 +117,7 @@ func (s *Server) Handler() http.Handler {
 	s.webPushRoutes(mux)
 	s.slackRoutes(mux)
 	s.changeRoutes(mux)
+	s.hostedRoutes(mux)
 	s.smsRoutes(mux)
 	s.meRoutes(mux)
 	s.inboundRoutes(mux)

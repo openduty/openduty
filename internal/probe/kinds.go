@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"github.com/openduty/openduty/internal/publicnet"
 	"io"
 	"net"
 	"net/http"
@@ -39,10 +40,10 @@ func dialConn(ctx context.Context, s Spec, useTLS bool) (net.Conn, error) {
 	}
 	var conn net.Conn
 	if useTLS {
-		d := tls.Dialer{NetDialer: &net.Dialer{}, Config: &tls.Config{ServerName: cfgString(s.Config, "server_name", host), InsecureSkipVerify: cfgBool(s.Config, "insecure_skip_verify")}}
+		d := tls.Dialer{NetDialer: dialerFor(s), Config: &tls.Config{ServerName: cfgString(s.Config, "server_name", host), InsecureSkipVerify: cfgBool(s.Config, "insecure_skip_verify")}}
 		conn, err = d.DialContext(ctx, "tcp", s.Target)
 	} else {
-		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", s.Target)
+		conn, err = dialerFor(s).DialContext(ctx, "tcp", s.Target)
 	}
 	if err != nil {
 		return nil, err
@@ -97,6 +98,18 @@ func runICMP(ctx context.Context, s Spec) Result {
 	ips, err := net.DefaultResolver.LookupIPAddr(ctx, s.Target)
 	if err != nil || len(ips) == 0 {
 		return Result{Error: "cannot resolve " + s.Target}
+	}
+	if s.Public { // only ever echo a public address
+		var ok []net.IPAddr
+		for _, a := range ips {
+			if publicnet.IsPublic(a.IP) {
+				ok = append(ok, a)
+			}
+		}
+		if len(ok) == 0 {
+			return Result{Error: ErrNotPublic.Error()}
+		}
+		ips = ok
 	}
 	dst := ips[0].IP
 	for _, a := range ips { // prefer IPv4: it is the one most networks answer
@@ -344,7 +357,10 @@ func runGRPC(ctx context.Context, s Spec) Result {
 	if cfgBool(s.Config, "tls") {
 		creds = credentials.NewTLS(&tls.Config{ServerName: cfgString(s.Config, "server_name", host), InsecureSkipVerify: cfgBool(s.Config, "insecure_skip_verify")})
 	}
-	conn, err := grpc.NewClient(s.Target, grpc.WithTransportCredentials(creds))
+	conn, err := grpc.NewClient(s.Target, grpc.WithTransportCredentials(creds),
+		grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+			return dialerFor(s).DialContext(ctx, "tcp", addr)
+		}))
 	if err != nil {
 		return Result{Error: oneLine(err.Error())}
 	}
@@ -388,7 +404,7 @@ func runDomain(ctx context.Context, s Spec) Result {
 	req.Header.Set("Accept", "application/rdap+json, application/json")
 	req.Header.Set("User-Agent", "OpenDuty-Agent/1")
 	start := time.Now()
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := (&http.Client{Transport: publicTransportIf(s)}).Do(req)
 	if err != nil {
 		return Result{Error: oneLine(err.Error())}
 	}

@@ -1,11 +1,11 @@
 "use client";
 
-import { Plus, ServerOff } from "lucide-react";
+import { Globe, Plus, ServerOff } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
 import { Badge, Button, Card, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Spinner, useToast, DataTable } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
-import type { Agent } from "@/lib/api";
+import type { Agent, HostedLocations } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { timeAgo, when } from "@/lib/format";
 
@@ -17,6 +17,16 @@ export default function Agents() {
   const [token, setToken] = useState("");
   const [labels, setLabels] = useState("region=eu");
   const [err, setErr] = useState<unknown>(null);
+  const { data: hosted, mutate: reloadHosted } = useSWR<HostedLocations>("/hosted/locations", fetcher, { refreshInterval: 15000 });
+  async function toggle(slug: string, enabled: boolean) {
+    if (!enabled && !confirm("Turn this location off? Checks that run only from it stop until you turn it back on.")) return;
+    try {
+      const r = await api<{ checks_using?: number }>("PUT", `/hosted/locations/${slug}`, { enabled });
+      toast(enabled ? "Location turned on" : r.checks_using ? `Location turned off. ${r.checks_using} check(s) were using it` : "Location turned off");
+      reloadHosted();
+      mutate();
+    } catch (x) { toast(x instanceof Error ? x.message : "Failed", "err"); }
+  }
 
   async function enrol(e: React.FormEvent) {
     e.preventDefault();
@@ -61,6 +71,29 @@ export default function Agents() {
           ]} />
         )}
       </Card>
+      {hosted && hosted.locations.length > 0 && (
+        <Card className="mt-6">
+          <div className="border-b border-slate-200 p-4 dark:border-slate-800">
+            <h2 className="flex items-center gap-2 font-semibold"><Globe className="h-4 w-4" />Hosted locations</h2>
+            <p className="mt-1 text-sm text-slate-500">Shared agents run by the operator of this service. They check public sites and servers from outside your network, once a minute at most. They only ever see your own checks, and only connect to public addresses. Up to {hosted.max_enabled} locations.</p>
+          </div>
+          <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+            {hosted.locations.map((l) => (
+              <li key={l.slug} className="flex items-center justify-between gap-3 p-4">
+                <div>
+                  <p className="font-medium">{l.name} <span className="font-mono text-xs text-slate-500">{l.slug}</span></p>
+                  <p className="mt-1 flex gap-1">
+                    {!l.enabled ? <Badge tone="slate">Off</Badge> : l.connected ? <Badge tone="green">Connected</Badge> : <Badge tone="amber">Waiting for the location to connect</Badge>}
+                  </p>
+                </div>
+                {me.can.manage && (l.enabled
+                  ? <Button variant="ghost" size="sm" onClick={() => toggle(l.slug, false)}>Turn off</Button>
+                  : <Button size="sm" onClick={() => toggle(l.slug, true)}>Turn on</Button>)}
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
       <Modal open={open} onClose={() => { setOpen(false); mutate(); }} title="Enrol an agent">
         {token ? (
           <div className="space-y-3 text-sm">
