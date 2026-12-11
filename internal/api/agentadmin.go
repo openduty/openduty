@@ -253,8 +253,8 @@ func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM check_def WHERE agent_selector_json ? 'hosted' OR agent_selector_json ? 'hosted_location'`).Scan(&have); err != nil {
 			return nil, 0, err
 		}
-		if have >= maxHostedChecks {
-			return nil, 0, conflict("an organization can have at most 25 checks that run from hosted locations")
+		if have >= s.limits().Checks {
+			return nil, 0, conflict(fmt.Sprintf("an organization can have at most %d checks that run from hosted locations", s.limits().Checks))
 		}
 	}
 	sel, _ := json.Marshal(in.AgentSelector)

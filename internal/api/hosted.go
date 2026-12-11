@@ -26,7 +26,15 @@ import (
 // for their organization, and the operator's agent then serves them through an ordinary agent of their own
 // (see migration 0036). The operator side of this file is how that agent learns who to serve.
 
-const maxHostedPerOrg = 5
+// catalog is the locations on offer now.
+func (s *Server) catalog() hosted.Catalog {
+	if s.HostedSource != nil {
+		return s.HostedSource.Catalog()
+	}
+	return s.Hosted
+}
+
+func (s *Server) limits() hosted.Limits { return s.HostedLimits.With() }
 
 func (s *Server) hostedRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/hosted/locations", s.with(tenancy.ActionRead, s.listHostedLocations))
@@ -73,7 +81,7 @@ func (s *Server) listHostedLocations(ctx context.Context, tx tenancy.TenantTx, _
 	}
 	rows.Close()
 	out := []map[string]any{}
-	for _, l := range s.Hosted {
+	for _, l := range s.catalog() {
 		e := map[string]any{"slug": l.Slug, "name": l.Name, "enabled": on[l.Slug], "connected": false, "last_seen": nil}
 		if t := seen[l.Slug]; on[l.Slug] && t != nil {
 			e["last_seen"] = t
@@ -81,12 +89,12 @@ func (s *Server) listHostedLocations(ctx context.Context, tx tenancy.TenantTx, _
 		}
 		out = append(out, e)
 	}
-	return map[string]any{"locations": out, "max_enabled": maxHostedPerOrg}, http.StatusOK, nil
+	return map[string]any{"locations": out, "max_enabled": s.limits().Locations}, http.StatusOK, nil
 }
 
 func (s *Server) setHostedLocation(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
 	slug := r.PathValue("slug")
-	if _, ok := s.Hosted.Get(slug); !ok {
+	if _, ok := s.catalog().Get(slug); !ok {
 		return nil, 0, notFound("no such location")
 	}
 	var in struct {
@@ -100,8 +108,8 @@ func (s *Server) setHostedLocation(ctx context.Context, tx tenancy.TenantTx, _ s
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM hosted_enable WHERE location <> $1`, slug).Scan(&n); err != nil {
 			return nil, 0, err
 		}
-		if n >= maxHostedPerOrg {
-			return nil, 0, conflict("an organization can use at most 5 hosted locations")
+		if n >= s.limits().Locations {
+			return nil, 0, conflict(fmt.Sprintf("an organization can use at most %d hosted locations", s.limits().Locations))
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO hosted_enable (org_id, location) VALUES ($1::uuid, $2) ON CONFLICT DO NOTHING`, tx.OrgID(), slug); err != nil {
 			return nil, 0, err
@@ -128,7 +136,7 @@ func (s *Server) setHostedLocation(ctx context.Context, tx tenancy.TenantTx, _ s
 var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func (s *Server) hostedLocation(w http.ResponseWriter, r *http.Request) (hosted.Location, bool) {
-	loc, ok := s.Hosted.ByToken(bearer(r))
+	loc, ok := s.catalog().ByToken(bearer(r))
 	if !ok {
 		httpErr(w, http.StatusUnauthorized, "invalid token")
 	}
@@ -182,7 +190,6 @@ func (s *Server) handleHostedEnrolment(w http.ResponseWriter, r *http.Request) {
 // ---- checks that run from hosted locations ----
 
 const (
-	maxHostedChecks      = 25 // checks per organization that run from hosted locations
 	minHostedIntervalSec = 60 // shared agents probe other people's sites: not more often than this
 )
 
@@ -280,8 +287,7 @@ func coveredBy(host string, verified map[string]bool) bool {
 // ---- domain ownership ----
 
 const (
-	maxHostedDomains = 20
-	verifyPrefix     = "_openduty-verify."
+	verifyPrefix = "_openduty-verify."
 )
 
 var domainLabelRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -328,7 +334,7 @@ func (s *Server) listHostedDomains(ctx context.Context, tx tenancy.TenantTx, _ s
 		e["domain"], e["verified"], e["verified_at"] = d, at != nil, at
 		out = append(out, e)
 	}
-	return map[string]any{"domains": out, "required": s.HostedVerify, "max": maxHostedDomains}, http.StatusOK, rows.Err()
+	return map[string]any{"domains": out, "required": s.HostedVerify, "max": s.limits().Domains}, http.StatusOK, rows.Err()
 }
 
 func (s *Server) addHostedDomain(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
@@ -356,8 +362,8 @@ func (s *Server) addHostedDomain(ctx context.Context, tx tenancy.TenantTx, _ str
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM hosted_domain`).Scan(&n); err != nil {
 		return nil, 0, err
 	}
-	if n >= maxHostedDomains {
-		return nil, 0, conflict("an organization can have at most 20 domains")
+	if n >= s.limits().Domains {
+		return nil, 0, conflict(fmt.Sprintf("an organization can have at most %d domains", s.limits().Domains))
 	}
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)

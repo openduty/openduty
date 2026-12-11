@@ -234,11 +234,27 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			StatusSingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true", StatusSubscribers: os.Getenv("OPENDUTY_SIGNING_SECRET") != "",
 			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TwilioAuthToken: os.Getenv("OPENDUTY_TWILIO_AUTH_TOKEN"),
 			VonageSignatureSecret: os.Getenv("OPENDUTY_VONAGE_SIGNATURE_SECRET"), VonageSignatureMethod: os.Getenv("OPENDUTY_VONAGE_SIGNATURE_METHOD"), TelegramSecret: os.Getenv("OPENDUTY_TELEGRAM_WEBHOOK_SECRET")}
-		catalog, err := hosted.Parse(os.Getenv("OPENDUTY_HOSTED_LOCATIONS"))
+		if f := os.Getenv("OPENDUTY_HOSTED_LOCATIONS_FILE"); f != "" {
+			src, err := hosted.NewSource(f)
+			if err != nil {
+				return err
+			}
+			src.OnError = func(err error) {
+				log.Error("hosted locations file not reloaded; keeping the previous list", "err", err)
+			}
+			apiSrv.HostedSource = src
+		} else {
+			catalog, err := hosted.Parse(os.Getenv("OPENDUTY_HOSTED_LOCATIONS"))
+			if err != nil {
+				return err
+			}
+			apiSrv.Hosted = catalog
+		}
+		lim, err := hosted.ParseLimits(os.Getenv)
 		if err != nil {
 			return err
 		}
-		apiSrv.Hosted = catalog
+		apiSrv.HostedLimits = lim
 		apiSrv.HostedVerify = os.Getenv("OPENDUTY_HOSTED_VERIFY_DOMAINS") != "false"
 		sso, err := ssoFromEnv(ctx, log, store, apiSrv.BaseURL, os.Getenv("OPENDUTY_MULTI_TENANT") == "true")
 		if err != nil {

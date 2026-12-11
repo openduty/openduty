@@ -64,6 +64,8 @@ type Server struct {
 	HostedVerify bool
 	// LookupTXT is for tests; nil uses the system resolver.
 	LookupTXT      func(ctx context.Context, name string) ([]string, error)
+	HostedSource   *hosted.Source // when set, the catalog is read from here and follows edits to its file
+	HostedLimits   hosted.Limits  // per-organization caps; zero fields mean the defaults
 	Hosted         hosted.Catalog // shared check locations this instance offers (none by default)
 	TelegramSecret string         // value Telegram sends in X-Telegram-Bot-Api-Secret-Token
 	MaxBody        int64          // default 1 MiB

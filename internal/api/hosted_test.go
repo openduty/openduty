@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/openduty/openduty/internal/agentsrv"
@@ -623,4 +626,104 @@ func TestADomainCannotBeRemovedWhileASubdomainCheckUsesIt(t *testing.T) {
 	e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": "sub", "kind": "http", "target": "https://www." + dom + "/", "interval_seconds": 60,
 		"agent_selector": map[string]string{"hosted": "true"}}, 201, nil)
 	e.call("DELETE", "/api/v1/hosted/domains/"+dom, e.token, nil, 409, nil)
+}
+
+// The operator can raise (or lower) every cap; the message and the number the UI is told follow it.
+func TestTheOperatorCanSetTheHostedLimits(t *testing.T) {
+	e := newEnv(t)
+	e.withDomainRules(nil)
+	e.s.HostedLimits = hosted.Limits{Locations: 1, Checks: 2, Domains: 1}
+
+	e.call("PUT", "/api/v1/hosted/locations/eu-west", e.token, map[string]any{"enabled": true}, 200, nil)
+	var cf conflictResp
+	e.call("PUT", "/api/v1/hosted/locations/us-east", e.token, map[string]any{"enabled": true}, 409, &cf)
+	if !strings.Contains(cf.Error, "at most 1 hosted locations") {
+		t.Fatalf("%q", cf.Error)
+	}
+	var l hostedList
+	e.call("GET", "/api/v1/hosted/locations", e.token, nil, 200, &l)
+	if l.MaxEnabled != 1 {
+		t.Fatalf("max_enabled %d", l.MaxEnabled)
+	}
+
+	mk := func(n string, want int) conflictResp {
+		var c conflictResp
+		e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": uniq(n), "kind": "http", "target": "https://example.com",
+			"interval_seconds": 60, "agent_selector": map[string]string{"hosted_location": "eu-west"}}, want, &c)
+		return c
+	}
+	e.call("POST", "/api/v1/hosted/domains", e.token, map[string]any{"domain": "example.com"}, 201, nil)
+	e.call("POST", "/api/v1/hosted/domains", e.token, map[string]any{"domain": "example.org"}, 409, &cf)
+	if !strings.Contains(cf.Error, "at most 1 domains") {
+		t.Fatalf("%q", cf.Error)
+	}
+	var d struct{ Max int }
+	e.call("GET", "/api/v1/hosted/domains", e.token, nil, 200, &d)
+	if d.Max != 1 {
+		t.Fatalf("domains max %d", d.Max)
+	}
+	e.s.HostedVerify = false
+	mk("a", 201)
+	mk("b", 201)
+	if c := mk("c", 409); !strings.Contains(c.Error, "at most 2 checks") {
+		t.Fatalf("%q", c.Error)
+	}
+
+	// A raised cap lets a sixth location in.
+	e2 := newEnv(t)
+	var parts []string
+	for i := 1; i <= 8; i++ {
+		s := fmt.Sprintf("loc-%d", i)
+		parts = append(parts, s+"|"+s+"|"+hosted.HashToken("t-"+s))
+	}
+	cat, err := hosted.Parse(strings.Join(parts, ";"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2.s.Hosted = cat
+	e2.s.HostedLimits = hosted.Limits{Locations: 8}
+	for i := 1; i <= 8; i++ {
+		e2.call("PUT", fmt.Sprintf("/api/v1/hosted/locations/loc-%d", i), e2.token, map[string]any{"enabled": true}, 200, nil)
+	}
+}
+
+// With a locations file, adding a location needs no restart: the next request after the file changes sees it.
+func TestLocationsFollowTheFileWithoutARestart(t *testing.T) {
+	e := newEnv(t)
+	path := filepath.Join(t.TempDir(), "locations")
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Make the change visible even on a coarse file clock.
+		_ = os.Chtimes(path, time.Now(), time.Now().Add(time.Duration(len(s))*time.Second))
+	}
+	write("# our locations\neu-west|Frankfurt|" + hosted.HashToken(tokWest) + "\n")
+	src, err := hosted.NewSource(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Every = time.Nanosecond
+	var reported []error
+	src.OnError = func(err error) { reported = append(reported, err) }
+	e.s.HostedSource = src
+
+	e.call("PUT", "/api/v1/hosted/locations/us-east", e.token, map[string]any{"enabled": true}, 404, nil)
+	e.call("GET", "/hosted/v1/tenants", tokEast, nil, 401, nil)
+
+	write("# our locations\neu-west|Frankfurt|" + hosted.HashToken(tokWest) + "\nus-east|Virginia|" + hosted.HashToken(tokEast) + "\n")
+	e.call("PUT", "/api/v1/hosted/locations/us-east", e.token, map[string]any{"enabled": true}, 200, nil)
+	e.call("GET", "/hosted/v1/tenants", tokEast, nil, 200, nil)
+
+	// A broken edit changes nothing, is reported once, and a later good edit applies.
+	write("us-east|Virginia|not-a-hash\n")
+	e.call("GET", "/hosted/v1/tenants", tokEast, nil, 200, nil)
+	e.call("GET", "/hosted/v1/tenants", tokEast, nil, 200, nil)
+	if len(reported) != 1 {
+		t.Fatalf("reported %d times: %v", len(reported), reported)
+	}
+	write("eu-west|Frankfurt|" + hosted.HashToken(tokWest) + "\n")
+	e.call("GET", "/hosted/v1/tenants", tokEast, nil, 401, nil) // the removed location's token stops working
+	e.call("GET", "/hosted/v1/tenants", tokWest, nil, 200, nil)
 }

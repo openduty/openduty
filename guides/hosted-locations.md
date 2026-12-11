@@ -72,6 +72,39 @@ OPENDUTY_HOSTED_API=https://duty.example.com OPENDUTY_HOSTED_TOKEN=$TOKEN OPENDU
 
 Slugs are 2–24 characters of `a-z`, `0-9`, `-`. A bad value stops core from starting.
 
+### Adding a location without a restart
+
+Put the locations in a file instead and point core at it:
+
+```sh
+OPENDUTY_HOSTED_LOCATIONS_FILE=/etc/openduty/locations     # used instead of OPENDUTY_HOSTED_LOCATIONS
+```
+
+```
+# slug|Display name|sha256 of the token      (one per line; lines starting with # are comments)
+eu-west|Frankfurt|<sha256>
+us-east|Virginia|<sha256>
+```
+
+Core looks at the file every 5 seconds and picks up a change on its own: a new location appears in every
+organization's list, and a removed one stops being offered and its token stops working. A file that does not
+parse is ignored and logged (`hosted locations file not reloaded`), and the previous list stays in force. The
+file must be valid when core starts. In Kubernetes, mount it from a ConfigMap or Secret (those update in
+place; allow a minute for the mount to refresh).
+
+### Limits per organization
+
+| Setting | Default | What it caps |
+| --- | --- | --- |
+| `OPENDUTY_HOSTED_MAX_LOCATIONS` | 5 | locations one organization can turn on |
+| `OPENDUTY_HOSTED_MAX_CHECKS` | 25 | checks one organization can run from hosted locations |
+| `OPENDUTY_HOSTED_MAX_DOMAINS` | 20 | verified domains one organization can hold |
+
+Each is a whole number from 1 to 1000; anything else stops core from starting, so a typo cannot lift a cap by
+accident. Raising them is a capacity decision: a check that runs from N locations produces N results per
+interval (see [check capacity](check-capacity.md)), so locations × checks × organizations is what your database
+and agents have to carry. The minimum interval for hosted checks stays at 60 seconds.
+
 Domain verification is on by default. An operator who trusts all users (a private install) can turn it off
 with `OPENDUTY_HOSTED_VERIFY_DOMAINS=false`; the address filter stays on either way.
 
@@ -87,5 +120,5 @@ the address filter.
 
 ## Not covered yet
 
-- Per-plan quotas; the limits above are fixed.
+- Per-plan quotas: the limits are the same for every organization on the instance.
 - Domains are not re-verified over time: a domain that is later sold keeps working for existing checks.
