@@ -399,7 +399,7 @@ func TestHostChecksMeasureExactlyOneMachine(t *testing.T) {
 	_ = one
 
 	// Targets.
-	for _, bad := range []string{"gpu", "cpu:", "cpu:0", "disk", "disk:", "disk:relative", "memory:/", ""} {
+	for _, bad := range []string{"gpu", "cpu:", "cpu:0", "disk", "disk:", "disk:relative", "memory:/", "load:1", "load1", "loads", ""} {
 		mk(400, bad, map[string]string{"host": label}, nil, nil)
 	}
 	// A selector is mandatory: with none, the check would run on every agent.
@@ -418,6 +418,12 @@ func TestHostChecksMeasureExactlyOneMachine(t *testing.T) {
 		t.Fatalf("%+v", ok)
 	}
 	mk(201, "memory", map[string]string{"host": label}, nil, nil)
+	for _, tgt := range []string{"load", "load5", "load15"} {
+		mk(201, tgt, map[string]string{"host": label}, map[string]any{"config": map[string]any{"max_per_cpu": 1.5}}, nil)
+	}
+	for _, bad := range []any{0, 0.01, 1001, "2", true} {
+		mk(400, "load", map[string]string{"host": label}, map[string]any{"config": map[string]any{"max_per_cpu": bad}}, nil)
+	}
 	mk(201, "cpu", map[string]string{"host": label}, map[string]any{"config": map[string]any{"max_percent": 95, "sample_ms": 2000}}, nil)
 
 	// Two agents with the same label make it ambiguous, and the error says why.

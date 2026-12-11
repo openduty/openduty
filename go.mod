@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
+	github.com/ebitengine/purego v0.11.3
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/libp2p/go-libp2p v0.52.0
 	github.com/libp2p/go-msgio v0.3.0
@@ -13,6 +14,7 @@ require (
 	golang.org/x/crypto v0.61.0
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
+	golang.org/x/sys v0.51.0
 	google.golang.org/grpc v1.85.1
 	google.golang.org/protobuf v1.36.12
 )
@@ -96,7 +98,6 @@ require (
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/telemetry v0.0.0-20261116191925-e77a43154acb // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect

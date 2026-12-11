@@ -9,19 +9,23 @@ import (
 	"time"
 )
 
-// A host check reads the agent's own machine: CPU, memory or disk usage, and
+// A host check reads the agent's own machine: CPU, memory, disk or load, and
 // fails when it passes a threshold. There is no metrics store: each probe is one
 // reading, compared and thrown away, and the check's normal history records it.
 //
-// target: "cpu", "memory" or "disk:/absolute/path".
-// config: max_percent (default 90), sample_ms for cpu (default 1000).
+// target: "cpu", "memory", "disk:/absolute/path", "load" (1 minute), "load5" or "load15".
+// config: max_percent (default 90), sample_ms for cpu (default 1000); for load,
+// max_per_cpu (default 1.0): the load average divided by the number of logical CPUs.
 //
-// CPU and memory are read from /proc, so they are Linux-only. Disk works on
-// Linux and macOS. Inside a container, /proc describes the host, not the
-// container's own limits.
+// Linux reads /proc; macOS reads sysctl and Mach's host_statistics (see host_darwin.go).
+// Other systems support disk only. Inside a container, /proc describes the host,
+// not the container's own limits.
 
 // runHost dispatches on the target.
 func runHost(ctx context.Context, s Spec) Result {
+	if strings.HasPrefix(s.Target, "load") {
+		return runLoad(s)
+	}
 	max := cfgInt(s.Config, "max_percent", 90)
 	if max < 1 || max > 100 {
 		max = 90
@@ -42,7 +46,7 @@ func runHost(ctx context.Context, s Spec) Result {
 	case "disk":
 		pct, detail, err = sampleDisk(arg)
 	default:
-		return Result{Error: fmt.Sprintf("unknown host metric %q (use cpu, memory or disk:/path)", s.Target)}
+		return Result{Error: fmt.Sprintf("unknown host metric %q (use cpu, memory, load, load5, load15 or disk:/path)", s.Target)}
 	}
 	if err != nil {
 		return Result{Error: oneLine(err.Error())}
@@ -200,4 +204,58 @@ func diskPercent(used, avail uint64) (float64, error) {
 		return 0, fmt.Errorf("filesystem reports no capacity")
 	}
 	return 100 * float64(used) / float64(used+avail), nil
+}
+
+// runLoad reads this machine's load average and judges it.
+func runLoad(s Spec) Result {
+	l, cpus, err := readLoadAvg()
+	if err != nil {
+		if _, ok := loadIndex[s.Target]; !ok {
+			return Result{Error: fmt.Sprintf("unknown host metric %q (use cpu, memory, load, load5, load15 or disk:/path)", s.Target)}
+		}
+		return Result{Error: oneLine(err.Error())}
+	}
+	return evalLoad(s.Target, s.Config, l, cpus)
+}
+
+var loadIndex = map[string]int{"load": 0, "load5": 1, "load15": 2}
+
+// evalLoad compares one of the three averages, per logical CPU, with max_per_cpu. A load of 1.0 per CPU means every
+// CPU always has something to run: the usual point where work starts to queue.
+func evalLoad(target string, cfg map[string]any, l [3]float64, cpus int) Result {
+	idx, known := loadIndex[target]
+	if !known {
+		return Result{Error: fmt.Sprintf("unknown host metric %q (use cpu, memory, load, load5, load15 or disk:/path)", target)}
+	}
+	max := cfgFloat(cfg, "max_per_cpu", 1.0)
+	if max <= 0 || max > 1000 {
+		max = 1.0
+	}
+	if cpus < 1 {
+		cpus = 1
+	}
+	per := l[idx] / float64(cpus)
+	detail := map[string]any{"load1": round2(l[0]), "load5": round2(l[1]), "load15": round2(l[2]), "cpus": cpus, "per_cpu": round2(per), "max_per_cpu": max}
+	if round2(per) <= max {
+		return Result{OK: true, Detail: detail}
+	}
+	return Result{Error: fmt.Sprintf("%s average %.2f on %d CPUs (%.2f per CPU), above the %.2f limit", [3]string{"1-minute", "5-minute", "15-minute"}[idx], l[idx], cpus, per, max), Detail: detail}
+}
+
+func round2(f float64) float64 { return float64(int(f*100+0.5)) / 100 }
+
+// parseLoadAvg reads /proc/loadavg: "0.52 0.58 0.59 1/467 12345".
+func parseLoadAvg(content string) (l [3]float64, err error) {
+	f := strings.Fields(content)
+	if len(f) < 3 {
+		return l, fmt.Errorf("unreadable /proc/loadavg")
+	}
+	for i := 0; i < 3; i++ {
+		v, perr := strconv.ParseFloat(f[i], 64)
+		if perr != nil || v < 0 {
+			return l, fmt.Errorf("unreadable /proc/loadavg")
+		}
+		l[i] = v
+	}
+	return l, nil
 }

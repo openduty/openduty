@@ -109,6 +109,16 @@ func cfgInt(c map[string]any, k string, def int) int {
 	return def
 }
 
+func cfgFloat(c map[string]any, k string, def float64) float64 {
+	switch v := c[k].(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	}
+	return def
+}
+
 func cfgStrings(c map[string]any, k string) []string {
 	var out []string
 	if arr, ok := c[k].([]any); ok {

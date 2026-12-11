@@ -157,13 +157,13 @@ func TestHostDiskReadsThisMachine(t *testing.T) {
 	}
 }
 
-func TestHostCPUAndMemoryOnLinux(t *testing.T) {
-	if runtime.GOOS != "linux" {
+func TestHostCPUAndMemoryOnThisMachine(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		r := run("host", "memory", time.Second, nil)
-		if r.OK || !strings.Contains(r.Error, "only supported on Linux") {
+		if r.OK || !strings.Contains(r.Error, "only supported on Linux and macOS") {
 			t.Fatalf("on %s a memory check must say it is unsupported, got %+v", runtime.GOOS, r)
 		}
-		t.Skip("CPU and memory readers need /proc")
+		t.Skip("CPU and memory readers need Linux or macOS")
 	}
 	mem := run("host", "memory", 3*time.Second, map[string]any{"max_percent": 100.0})
 	if !mem.OK || mem.Detail["total_bytes"].(uint64) == 0 {
@@ -179,6 +179,98 @@ func TestHostCPUAndMemoryOnLinux(t *testing.T) {
 	}
 	// A deadline shorter than the sample must fail cleanly, not hang.
 	if r := run("host", "cpu", 100*time.Millisecond, map[string]any{"sample_ms": 2000.0}); r.OK || r.Error == "" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestParseLoadAvg(t *testing.T) {
+	l, err := parseLoadAvg("0.52 1.50 12.25 1/467 12345\n")
+	if err != nil || l != [3]float64{0.52, 1.5, 12.25} {
+		t.Fatalf("%v %v", l, err)
+	}
+	for _, bad := range []string{"", "1 2", "a b c", "1 2 -3", "1 x 3"} {
+		if _, err := parseLoadAvg(bad); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+}
+
+func TestHostLoadOnThisMachine(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		if r := run("host", "load", time.Second, nil); r.OK || !strings.Contains(r.Error, "only supported on Linux and macOS") {
+			t.Fatalf("%+v", r)
+		}
+		t.Skip("load needs Linux or macOS")
+	}
+	for _, target := range []string{"load", "load5", "load15"} {
+		r := run("host", target, 3*time.Second, map[string]any{"max_per_cpu": 1000.0})
+		if !r.OK {
+			t.Fatalf("%s at a limit of 1000 per CPU must pass: %+v", target, r)
+		}
+		if r.Detail["cpus"].(int) < 1 {
+			t.Fatalf("%s: no CPU count: %+v", target, r.Detail)
+		}
+		for _, k := range []string{"load1", "load5", "load15", "per_cpu"} {
+			if v, ok := r.Detail[k].(float64); !ok || v < 0 || v > 100000 {
+				t.Fatalf("%s: implausible %s in %+v", target, k, r.Detail)
+			}
+		}
+	}
+	// Each target reads its own average.
+	one := run("host", "load", time.Second, map[string]any{"max_per_cpu": 1000.0}).Detail
+	if run("host", "load15", time.Second, map[string]any{"max_per_cpu": 1000.0}).Detail["per_cpu"] == nil || one["load1"] == nil {
+		t.Fatal("missing figures")
+	}
+	// A limit below any real reading fails with a message that names the average, the CPUs and the limit. An idle
+	// machine can read 0.00, so tolerate a pass only when the reading really is zero.
+	r := run("host", "load5", time.Second, map[string]any{"max_per_cpu": 0.05})
+	if !r.OK && !(strings.Contains(r.Error, "5-minute average") && strings.Contains(r.Error, "CPUs") && strings.Contains(r.Error, "above the 0.05 limit")) {
+		t.Fatalf("%+v", r)
+	}
+	if r.OK && r.Detail["per_cpu"].(float64) > 0.05 {
+		t.Fatalf("passed above the limit: %+v", r)
+	}
+	// A nonsense limit falls back to the default of 1 per CPU.
+	if r := run("host", "load", time.Second, map[string]any{"max_per_cpu": -3.0}); r.Detail["max_per_cpu"].(float64) != 1.0 {
+		t.Fatalf("%+v", r)
+	}
+	if r := run("host", "loadx", time.Second, nil); r.OK || !strings.Contains(r.Error, "unknown host metric") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestEvalLoad(t *testing.T) {
+	l := [3]float64{2, 4, 8}
+	for _, c := range []struct {
+		target string
+		cfg    map[string]any
+		cpus   int
+		ok     bool
+		want   string // in the error message, or the per-CPU figure when ok
+	}{
+		{"load", nil, 4, true, ""},                                 // 0.5 per CPU against the default of 1
+		{"load", nil, 2, true, ""},                                 // exactly 1.0 passes
+		{"load", nil, 1, false, "1-minute average 2.00 on 1 CPUs"}, // 2.0 per CPU
+		{"load5", nil, 4, true, ""},                                // 1.0
+		{"load5", nil, 3, false, "5-minute average 4.00 on 3 CPUs (1.33 per CPU), above the 1.00 limit"},
+		{"load15", nil, 8, true, ""},
+		{"load15", nil, 4, false, "15-minute average 8.00 on 4 CPUs (2.00 per CPU)"},
+		{"load15", map[string]any{"max_per_cpu": 2.0}, 4, true, ""}, // exactly at a configured limit passes
+		{"load15", map[string]any{"max_per_cpu": 1.99}, 4, false, "above the 1.99 limit"},
+		{"load", map[string]any{"max_per_cpu": 0.0}, 1, false, "above the 1.00 limit"}, // a nonsense limit means the default
+		{"load", map[string]any{"max_per_cpu": 5000.0}, 1, false, "above the 1.00 limit"},
+		{"load", nil, 0, false, "on 1 CPUs"}, // no CPU count: treat as one rather than divide by zero
+	} {
+		r := evalLoad(c.target, c.cfg, l, c.cpus)
+		if r.OK != c.ok || (!c.ok && !strings.Contains(r.Error, c.want)) {
+			t.Errorf("%s cpus=%d cfg=%v: %+v", c.target, c.cpus, c.cfg, r)
+		}
+	}
+	r := evalLoad("load5", nil, l, 8)
+	if r.Detail["load1"] != 2.0 || r.Detail["load5"] != 4.0 || r.Detail["load15"] != 8.0 || r.Detail["cpus"] != 8 || r.Detail["per_cpu"] != 0.5 {
+		t.Fatalf("%+v", r.Detail)
+	}
+	if r := evalLoad("load2", nil, l, 1); r.OK || !strings.Contains(r.Error, "unknown host metric") {
 		t.Fatalf("%+v", r)
 	}
 }

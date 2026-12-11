@@ -2,7 +2,10 @@
 
 package probe
 
-import "os"
+import (
+	"os"
+	"runtime"
+)
 
 func readCPUTimes() (idle, total uint64, err error) {
 	b, err := os.ReadFile("/proc/stat")
@@ -18,4 +21,14 @@ func readMemory() (total, avail uint64, err error) {
 		return 0, 0, err
 	}
 	return parseMeminfo(string(b))
+}
+
+// readLoadAvg returns the 1, 5 and 15 minute load averages and the number of logical CPUs.
+func readLoadAvg() (l [3]float64, cpus int, err error) {
+	b, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return l, 0, err
+	}
+	l, err = parseLoadAvg(string(b))
+	return l, runtime.NumCPU(), err
 }

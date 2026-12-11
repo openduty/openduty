@@ -21,7 +21,7 @@ saying so, and a TCP check against a port you care about is the alternative.
 | `postgres` | `host:port` | The process speaks the PostgreSQL protocol. No login or credentials. Option: `require_tls`. |
 | `redis` | `host:port` | Answers `PING`. A password-protected server still counts as up. Option: `tls`. |
 | `domain` | bare domain | Registration expiry, read from RDAP. Option: `warn_days` (default 30). Runs at most hourly. |
-| `host` | `cpu`, `memory` or `disk:/path` | Usage of the machine the agent runs on, against `max_percent` (default 90). CPU is sampled over `sample_ms` (default 1000). See below. |
+| `host` | `cpu`, `memory`, `disk:/path`, `load`, `load5` or `load15` | Usage of the machine the agent runs on. CPU, memory and disk are compared with `max_percent` (default 90); CPU is sampled over `sample_ms` (default 1000). Load averages are compared per CPU with `max_per_cpu` (default 1). See below. |
 
 ### Host checks
 
@@ -39,7 +39,15 @@ curl -X POST $OPENDUTY/api/v1/checks -H "Authorization: Bearer $TOKEN" -d '{
 
 - There is no metrics store. Each probe is one reading, compared with the limit and
   recorded in the check's normal history. This is a threshold alert, not a graph.
-- `cpu` and `memory` read `/proc` and are **Linux only**. `disk` works on Linux and macOS.
+- `cpu`, `memory` and `load` work on **Linux and macOS**; `disk` on Linux and macOS too. On other systems the check reports that it is unsupported.
+- `load`, `load5` and `load15` are the 1, 5 and 15 minute load averages divided by the number of logical CPUs, so
+  one limit suits machines of any size. 1.0 per CPU means every CPU always has work waiting; for paging, a
+  `load5` above 1.5 or 2 is a common starting point. The result lists all three averages and the CPU count.
+- On macOS, `memory` counts free, purgeable and file-cache pages as available, so file cache is not "used" (the
+  "used" figure of `top` includes it). It sits within a few points of Activity Monitor's "memory used". macOS CPU
+  comes from Mach's `host_statistics`, called through libSystem without cgo.
+- An agent older than this release does not know the `load` targets and reports "unknown host metric" for them:
+  upgrade the agent before adding a load check.
   Anywhere else the check fails with a message saying it is unsupported.
 - Memory is "used" as total minus `MemAvailable`, so cache does not count. Disk matches
   `df`: used divided by used plus the space available to ordinary users.

@@ -158,10 +158,10 @@ func validateTarget(kind, target string) error {
 	case "host":
 		metric, path, _ := strings.Cut(target, ":")
 		switch {
-		case (metric == "cpu" || metric == "memory") && !strings.Contains(target, ":"):
+		case (metric == "cpu" || metric == "memory" || metric == "load" || metric == "load5" || metric == "load15") && !strings.Contains(target, ":"):
 		case metric == "disk" && strings.HasPrefix(path, "/") && len(path) <= 256 && !strings.ContainsRune(path, 0):
 		default:
-			return fmt.Errorf("host target must be cpu, memory or disk:/absolute/path")
+			return fmt.Errorf("host target must be cpu, memory, load, load5, load15 or disk:/absolute/path")
 		}
 	case "external":
 		// Not probed: handled by createExternalCheck.

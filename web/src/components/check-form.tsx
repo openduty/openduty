@@ -28,7 +28,7 @@ const kindHelp: Partial<Record<Check["kind"], string>> = {
   domain: "The bare domain name. Registration expiry is read from the registry (RDAP), at most hourly.",
   libp2p: "A hostname with a _dnsaddr record (or a multiaddr). Every listed peer is dialled over TCP and asked to identify itself. Needs a current agent; peers that only offer QUIC or websockets are counted as unsupported, not down.",
   external: "Nothing is probed. Your script, cron job or function posts ok, warning or critical to this check. If it goes quiet for twice the interval, it alerts.",
-  host: "Usage of the machine an agent runs on. CPU and memory need a Linux agent; disk works on Linux and macOS.",
+  host: "Usage of the machine an agent runs on: CPU, memory, disk or load average. Works on Linux and macOS agents.",
 };
 // Config keys each kind's fields own. Anything else already stored on a check
 // (for example a DNS baseline) is preserved when the check is edited.
@@ -41,7 +41,7 @@ const managedKeys: Record<string, string[]> = {
   postgres: ["require_tls"],
   redis: ["tls"],
   domain: ["warn_days"],
-  host: ["max_percent"],
+  host: ["max_percent", "max_per_cpu"],
   libp2p: ["min_up", "min_peers"],
   external: [],
 };
@@ -74,9 +74,9 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
     count: String(cfg.count ?? ""), maxLoss: cfg.max_loss_percent === undefined ? "" : String(cfg.max_loss_percent), maxRtt: cfg.max_rtt_ms === undefined ? "" : String(cfg.max_rtt_ms),
     smtpMode: cfg.tls === true ? "tls" : cfg.starttls === true ? "starttls" : "none",
     tls: cfg.tls === true, requireTls: cfg.require_tls === true,
-    hostMetric: (existing?.kind === "host" ? String(existing.target).split(":")[0] : "cpu") as "cpu" | "memory" | "disk",
+    hostMetric: (existing?.kind === "host" ? String(existing.target).split(":")[0] : "cpu") as "cpu" | "memory" | "disk" | "load" | "load5" | "load15",
     hostPath: existing?.kind === "host" && existing.target.startsWith("disk:") ? existing.target.slice(5) : "/",
-    maxPercent: cfg.max_percent === undefined ? "" : String(cfg.max_percent), agentLabels: "", runFrom: "own",
+    maxPercent: cfg.max_percent === undefined ? "" : String(cfg.max_percent), maxPerCpu: cfg.max_per_cpu === undefined ? "" : String(cfg.max_per_cpu), agentLabels: "", runFrom: "own",
     service_name: String(cfg.service ?? ""), warnDays: cfg.warn_days === undefined ? "" : String(cfg.warn_days),
     expectHeaders: Object.entries((cfg.expect_headers ?? {}) as Record<string, string>).map(([k, v]) => `${k}: ${v}`).join("\n"),
   });
@@ -118,7 +118,13 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
     } else if (f.kind === "redis") {
       if (f.tls) config.tls = true;
     } else if (f.kind === "host") {
-      if (f.maxPercent !== "") config.max_percent = whole("Alert above (%)", f.maxPercent, 1, 100);
+      if (f.hostMetric.startsWith("load")) {
+        if (f.maxPerCpu !== "") {
+          const n = Number(f.maxPerCpu);
+          if (!Number.isFinite(n) || n < 0.05 || n > 1000) throw new Error("Alert above (load per CPU) must be a number from 0.05 to 1000");
+          config.max_per_cpu = n;
+        }
+      } else if (f.maxPercent !== "") config.max_percent = whole("Alert above (%)", f.maxPercent, 1, 100);
     } else if (f.kind === "libp2p") {
       if (f.minUp !== "") config.min_up = whole("Peers that must answer", f.minUp, 1, 50);
       if (f.minPeers !== "") config.min_peers = whole("Peers the list must name", f.minPeers, 1, 50);
@@ -250,7 +256,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       {f.kind === "host" && !existing ? (
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Measure">{(id) => <Select id={id} value={f.hostMetric} onChange={(e) => setF({ ...f, hostMetric: e.target.value as typeof f.hostMetric })}><option value="cpu">CPU</option><option value="memory">Memory</option><option value="disk">Disk</option></Select>}</Field>
+            <Field label="Measure">{(id) => <Select id={id} value={f.hostMetric} onChange={(e) => setF({ ...f, hostMetric: e.target.value as typeof f.hostMetric })}><option value="cpu">CPU</option><option value="memory">Memory</option><option value="disk">Disk</option><option value="load">Load average (1 min)</option><option value="load5">Load average (5 min)</option><option value="load15">Load average (15 min)</option></Select>}</Field>
             {f.hostMetric === "disk" && <Field label="Path">{(id) => <Input id={id} className="font-mono" value={f.hostPath} onChange={(e) => setF({ ...f, hostPath: e.target.value })} />}</Field>}
           </div>
           <Field label="Machine (agent labels)" hint="Labels the agent was enrolled with, like host=db1. They must select exactly one agent, so give each machine its own label.">{(id) => <Input id={id} required className="font-mono" placeholder="host=db1" value={f.agentLabels} onChange={(e) => setF({ ...f, agentLabels: e.target.value })} />}</Field>
@@ -299,7 +305,9 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.tls} onChange={(e) => setF({ ...f, tls: e.target.checked })} /> Use TLS</label>
       )}
       {f.kind === "host" && (
-        <Field label="Alert above (% used)" hint="Default 90.">{(id) => <Input id={id} inputMode="numeric" placeholder="90" value={f.maxPercent} onChange={(e) => setF({ ...f, maxPercent: e.target.value })} />}</Field>
+        f.hostMetric.startsWith("load")
+          ? <Field label="Alert above (load per CPU)" hint="The load average divided by the number of CPUs. 1 means every CPU is always busy. Default 1.">{(id) => <Input id={id} inputMode="decimal" placeholder="1" value={f.maxPerCpu} onChange={(e) => setF({ ...f, maxPerCpu: e.target.value })} />}</Field>
+          : <Field label="Alert above (% used)" hint="Default 90.">{(id) => <Input id={id} inputMode="numeric" placeholder="90" value={f.maxPercent} onChange={(e) => setF({ ...f, maxPercent: e.target.value })} />}</Field>
       )}
       {f.kind === "libp2p" && (
         <div className="grid grid-cols-2 gap-3">

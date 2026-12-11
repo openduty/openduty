@@ -24,7 +24,7 @@ var allowedConfig = map[string][]string{
 	"postgres": {"require_tls"},
 	"redis":    {"tls", "server_name", "insecure_skip_verify"},
 	"domain":   {"warn_days", "rdap_base"},
-	"host":     {"max_percent", "sample_ms"},
+	"host":     {"max_percent", "sample_ms", "max_per_cpu"},
 	"libp2p":   {"min_up", "min_peers", "resolvers"},
 }
 
@@ -152,6 +152,12 @@ func ValidateConfig(kind string, cfg map[string]any) error {
 			}
 		}
 		return nil
+	}
+	if v, ok := cfg["max_per_cpu"]; ok {
+		n, isNum := v.(float64)
+		if !isNum || n < 0.05 || n > 1000 {
+			return fmt.Errorf("config.max_per_cpu must be a number from 0.05 to 1000 (load average per logical CPU)")
+		}
 	}
 	for _, f := range []error{whole("count", 1, 10), whole("max_loss_percent", 0, 100), whole("max_rtt_ms", 1, 60000), whole("warn_days", 1, 365), whole("max_percent", 1, 100), whole("sample_ms", 200, 5000), whole("min_up", 1, 50), whole("min_peers", 1, 50)} {
 		if f != nil {
