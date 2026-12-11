@@ -244,6 +244,7 @@ export interface Check {
   state: string;
   confirm_quorum: number;
   interval_seconds: number;
+  enabled?: boolean;
   assigned_agents: number;
   timeout_seconds: number;
   config?: Record<string, unknown>;

@@ -154,10 +154,10 @@ func applyExternal(ctx context.Context, tx tenancy.TenantTx, rz core.Raiser, che
 // its interval (an interval is at least 30 seconds, so never under a minute). The next ok result resolves it like any other recovery.
 func ExternalFreshnessHandler(rz core.Raiser) timerq.Handler {
 	return func(ctx context.Context, h timerq.Handle) (timerq.Outcome, error) {
-		rows, err := h.Tx.Query(ctx, `SELECT c.id::text, extract(epoch FROM now() - coalesce(s.last_result_at, c.created_at))::bigint
+		rows, err := h.Tx.Query(ctx, `SELECT c.id::text, extract(epoch FROM now() - greatest(coalesce(s.last_result_at, c.created_at), coalesce(c.resumed_at, c.created_at)))::bigint
 		    FROM check_def c LEFT JOIN check_agent_state s ON s.check_id = c.id AND s.agent_id = c.id
 		   WHERE c.kind = 'external' AND c.enabled AND c.state <> 'down'
-		     AND coalesce(s.last_result_at, c.created_at) < now() - make_interval(secs => 2 * c.interval_seconds)`)
+		     AND greatest(coalesce(s.last_result_at, c.created_at), coalesce(c.resumed_at, c.created_at)) < now() - make_interval(secs => 2 * c.interval_seconds)`)
 		if err != nil {
 			return timerq.Done, err
 		}

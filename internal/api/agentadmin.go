@@ -350,6 +350,7 @@ func (s *Server) updateCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 		Config          map[string]any  `json:"config"`
 		Secrets         *checks.Secrets `json:"secrets"`
 		ClearSecrets    bool            `json:"clear_secrets"`
+		Enabled         *bool           `json:"enabled"`
 	}
 	if err := decodeBody(r, &in); err != nil {
 		return nil, 0, bad("invalid body")
@@ -392,12 +393,17 @@ func (s *Server) updateCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 	    WHERE id = $1::uuid`, id, in.Name, in.IntervalSeconds, in.TimeoutSeconds, cfg, blob); err != nil {
 		return nil, 0, bad("could not update check (duplicate name, or timeout must be below the interval)")
 	}
+	if in.Enabled != nil {
+		if err := s.setCheckEnabled(ctx, tx, id, *in.Enabled); err != nil {
+			return nil, 0, err
+		}
+	}
 	return map[string]string{"status": "updated"}, http.StatusOK, nil
 }
 
 func (s *Server) listChecks(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
 	rows, err := tx.Query(ctx, `SELECT c.id::text, c.name, c.kind, c.target, c.state, c.confirm_quorum, c.interval_seconds,
-	      (SELECT count(*) FROM agent_assignment x WHERE x.check_id = c.id), c.config_json, c.secret_enc, c.timeout_seconds FROM check_def c ORDER BY c.name`)
+	      (SELECT count(*) FROM agent_assignment x WHERE x.check_id = c.id), c.config_json, c.secret_enc, c.timeout_seconds, c.enabled FROM check_def c ORDER BY c.name`)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -406,12 +412,13 @@ func (s *Server) listChecks(ctx context.Context, tx tenancy.TenantTx, _ string, 
 	for rows.Next() {
 		var id, name, kind, target, state string
 		var cq, iv, n, to int
+		var enabled bool
 		var cfg json.RawMessage
 		var enc []byte
-		if err := rows.Scan(&id, &name, &kind, &target, &state, &cq, &iv, &n, &cfg, &enc, &to); err != nil {
+		if err := rows.Scan(&id, &name, &kind, &target, &state, &cq, &iv, &n, &cfg, &enc, &to, &enabled); err != nil {
 			return nil, 0, err
 		}
-		m := map[string]any{"id": id, "name": name, "kind": kind, "target": target, "state": state, "confirm_quorum": cq,
+		m := map[string]any{"enabled": enabled, "id": id, "name": name, "kind": kind, "target": target, "state": state, "confirm_quorum": cq,
 			"interval_seconds": iv, "assigned_agents": n, "timeout_seconds": to, "config": cfg}
 		// Which credentials are set, by kind and header name. Values are never returned.
 		if len(enc) > 0 {

@@ -53,6 +53,14 @@ case $code in 0) s=ok;; 1) s=warning;; *) s=critical;; esac
 curl -fsS -X POST "$URL" -H "Authorization: Bearer $TOKEN" -d "$(printf '{"status":"%s","message":"%s"}' "$s" "$(echo "$out" | head -1 | tr -d '"')")"
 ```
 
+## Pause or delete
+
+Pause a check you do not want to run for a while with `PATCH /api/v1/checks/{id}` and `{"enabled": false}`: it
+stops taking results, any open incident for it is resolved, and it will not alert on silence. Resume with
+`{"enabled": true}`; the silence clock starts again from that moment. `DELETE /api/v1/checks/{id}` removes the
+check and all of its results for good (refused while an SLO still uses it). Both need the manage role and are
+in the audit log.
+
 ## Tokens
 
 Rotate a token with `POST /api/v1/checks/{id}/rotate-token` (needs the manage role). The old token stops working

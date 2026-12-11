@@ -123,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 	s.changeRoutes(mux)
 	s.hostedRoutes(mux)
 	s.externalRoutes(mux)
+	s.lifecycleRoutes(mux)
 	s.smsRoutes(mux)
 	s.meRoutes(mux)
 	s.inboundRoutes(mux)

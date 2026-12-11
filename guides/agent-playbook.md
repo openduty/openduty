@@ -28,9 +28,11 @@ references see [Building plugins](building-plugins.md), [External checks](extern
    duplicate is a `400`, not an update. If the thing already exists, use it; do not create a variant.
 3. **Change one thing, then check it.** After every create, read it back or exercise it (section 6). Do not
    batch ten creations and verify at the end.
-4. **Most things cannot be deleted through the API** (section 8). Treat every create as permanent. Prefer
-   creating less. Never create "test" objects in a production organization; use a throwaway service named
-   `zz-agent-test-<timestamp>` and tell the person it exists.
+4. **Undoing is limited** (section 8). A service that has had an incident cannot be deleted, a policy or schedule
+   that is in use cannot be deleted, and deleting a check deletes its history for good. Treat every create as
+   hard to undo and prefer creating less. Never create "test" objects in a production organization; use a
+   throwaway service named `zz-agent-test-<timestamp>`, remove what you made when you are done, and tell the
+   person.
 5. **Secrets are shown once.** Tokens (`odk_…` service ingest tokens, `odchk_…` check result tokens,
    enrolment tokens) are returned exactly once. Put them in the secret store the person named (not a file in
    the repository, not a command line, not a log, not chat). If you cannot, say so and stop. Never print a token
@@ -248,6 +250,18 @@ POST /v2/enqueue
 Resolve it afterwards with the same `dedup_key` and `"event_action": "resolve"`. Do this only on a throwaway
 service (rule 4), because it can page people.
 
+### 4.9 Pause, resume and delete
+
+```
+PATCH  /api/v1/checks/<check id>   {"enabled": false}    pause: stops running, resolves its open incident
+PATCH  /api/v1/checks/<check id>   {"enabled": true}     resume (an external check gets a fresh silence clock)
+DELETE /api/v1/checks/<check id>                         delete the check and all of its results
+DELETE /api/v1/services/<id>   /escalation-policies/<id>   /schedules/<id>
+```
+
+Deletes are refused with `409` and a message naming what still depends on the object; remove those first.
+Prefer **pausing** when the person might want the check back. Only delete what you created in this task.
+
 ## 5. Building a custom plugin
 
 A plugin is a program plus one HTTP call (see [Building plugins](building-plugins.md)). Follow this procedure.
@@ -329,17 +343,24 @@ A `400` on create often means the name is taken. Re-read the list and use the ex
 
 ## 8. Limits of the API you must know
 
-Deleting is the exception, not the rule ([#82](https://github.com/openduty/openduty/issues/82)):
+Undoing is possible but guarded:
 
-- **No delete or disable** for checks, services, escalation policies or schedules. A check that is created keeps
-  running (or, for an external check, keeps expecting results and alerts on silence).
+- **Checks** can be paused (`enabled: false`) or deleted. Deleting removes their results and rollups, and is
+  refused while an SLO uses the check.
+- **Services** can be deleted only when nothing depends on them: no checks, heartbeats, alert rules (including
+  rules that route to them), inbound mappings, maintenance windows, status page components or GitHub routes, and
+  **never once they have had an incident or alert** (that history is kept). The organization's fallback service
+  cannot be deleted.
+- **Escalation policies** can be deleted only when no service uses them and no incident was paged with them.
+  **Schedules** only when no policy step targets them.
 - **Can be deleted:** heartbeats, SLOs, alert rules, maintenance windows, status pages, inbound mappings, overrides.
-- **Can be paused:** nothing generic yet; remove the rule or window instead.
+- **A service cannot be moved to another escalation policy through the API.** Create the service with the right
+  policy.
 - **Agent identities and scoped tokens do not exist yet** ([#81](https://github.com/openduty/openduty/issues/81)).
   You act as a member. Every change you make is attributed to that member in the audit log.
 - **There is no OpenAPI description yet.** This document and the guides are the contract.
 
-Because of this: confirm before creating, create once, and record every id you create.
+Because of this: confirm before creating, create once, record every id you create, and remove only what you created.
 
 ## 9. What to report back
 
@@ -360,6 +381,6 @@ Not verified / needs a person
 Secrets
 - <name>: stored in <where>   (or: shown once and NOT stored: needs action)
 
-Cannot be undone through the API
-- <list of what you created that has no delete (checks, services, policies, schedules)>
+Left in place
+- <what you created that is still there, and anything that could not be removed (for example a service with incident history)>
 ```
