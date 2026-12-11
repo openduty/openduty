@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, BookOpen, FileText, Sparkles } from "lucide-react";
+import { ArrowLeft, BookOpen, ExternalLink, FileText, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
@@ -10,6 +10,7 @@ import { StateBadge, UrgencyBadge } from "@/components/status";
 import { api, fetcher } from "@/lib/api";
 import type { IncidentDetail, ReviewResp } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { kindLabel, offsetText } from "@/lib/changes";
 import { fullTime, timeAgo } from "@/lib/format";
 
 const eventLabel: Record<string, string> = {
@@ -17,6 +18,7 @@ const eventLabel: Record<string, string> = {
   escalated: "Escalated", notified: "Notification sent", ack_expired: "Acknowledgement expired",
   deduped: "Duplicate alert merged", reopened: "Reopened", flapping: "Flap control engaged",
   held: "Held for maintenance (not paged)", maintenance_ended: "Maintenance ended, still open: escalating",
+  changes_nearby: "Recent changes to this service",
 };
 
 function Detail() {
@@ -32,6 +34,7 @@ function Detail() {
   if (error) return <ErrorNote error={error} />;
   if (!data) return <Spinner />;
   const { incident: inc, timeline, evidence } = data;
+  const changes = data.changes ?? [];
 
   async function act(action: "ack" | "resolve" | "snooze", body?: unknown) {
     setBusy(action);
@@ -87,7 +90,13 @@ function Detail() {
                 <div className="min-w-0">
                   <p className="text-sm font-medium">{eventLabel[e.kind] ?? e.kind}{e.actor && <span className="font-normal text-slate-500"> · {e.actor}</span>}</p>
                   <p className="text-xs text-slate-500" title={fullTime(e.ts)}>{timeAgo(e.ts)}</p>
-                  {e.detail && Object.keys(e.detail).length > 0 && (
+                  {e.kind === "changes_nearby" && Array.isArray((e.detail as { changes?: unknown }).changes) ? (
+                    <ul className="mt-1 space-y-0.5 text-sm">
+                      {((e.detail as { changes: { title: string; kind: string; minutes_before: number }[] }).changes).map((c, k) => (
+                        <li key={k}>{kindLabel[c.kind] ?? c.kind}: {c.title} <span className="text-slate-500">· {offsetText(c.minutes_before)}</span></li>
+                      ))}
+                    </ul>
+                  ) : e.detail && Object.keys(e.detail).length > 0 && (
                     <pre className="mt-1 overflow-x-auto rounded bg-slate-100 p-2 font-mono text-xs dark:bg-slate-800">{JSON.stringify(e.detail, null, 2)}</pre>
                   )}
                 </div>
@@ -106,6 +115,22 @@ function Detail() {
               {inc.resolution_note && <Row k="Note" v={inc.resolution_note} />}
             </dl>
           </Card>
+          {changes.length > 0 && (
+            <Card>
+              <CardHeader title="Changes around this incident" subtitle="Posted by your tools for this service. Order, not cause." />
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                {changes.map((c) => (
+                  <li key={c.id} className="p-4 text-sm">
+                    <p className="font-medium">{c.title}</p>
+                    <p className="text-xs text-slate-500">
+                      {kindLabel[c.kind] ?? c.kind} · {offsetText(c.offset_minutes)}{c.actor && ` · ${c.actor}`}
+                    </p>
+                    {c.url && <a href={c.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-brand-500 hover:underline">Open<ExternalLink className="h-3 w-3" aria-hidden /></a>}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
           {evidence.length > 0 && (
             <Card>
               <CardHeader title="Evidence" subtitle="Collected automatically when the incident opened" />

@@ -133,10 +133,33 @@ export interface Evidence {
   body: Record<string, unknown>;
 }
 
+export interface ChangeEvent {
+  id: string;
+  service_id: string;
+  service_name: string;
+  time: string;
+  kind: string;
+  title: string;
+  url: string;
+  actor: string;
+}
+
+// A change near an incident: offset_minutes is how long before it opened (negative: after).
+export interface NearbyChange {
+  id: string;
+  time: string;
+  kind: string;
+  title: string;
+  url: string;
+  actor: string;
+  offset_minutes: number;
+}
+
 export interface IncidentDetail {
   incident: Incident;
   timeline: TimelineEvent[];
   evidence: Evidence[];
+  changes: NearbyChange[];
 }
 
 export interface Service {

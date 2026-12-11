@@ -262,7 +262,12 @@ func (s *Server) getIncident(ctx context.Context, tx tenancy.TenantTx, _ string,
 		}
 		evidence = append(evidence, map[string]any{"investigator": name, "collected_at": at, "expires_at": exp, "body": body})
 	}
-	return map[string]any{"incident": inc, "timeline": events, "evidence": evidence}, http.StatusOK, ev.Err()
+	ev.Close()
+	changes, err := incidentChanges(ctx, tx, inc.ServiceID, inc.TriggeredAt, inc.ResolvedAt)
+	if err != nil {
+		return nil, 0, err
+	}
+	return map[string]any{"incident": inc, "timeline": events, "evidence": evidence, "changes": changes}, http.StatusOK, nil
 }
 
 func (s *Server) ackIncident(ctx context.Context, tx tenancy.TenantTx, uid string, r *http.Request) (any, int, error) {

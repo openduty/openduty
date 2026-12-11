@@ -321,6 +321,9 @@ func (e *Engine) openIncident(ctx context.Context, tx tenancy.TenantTx, serviceI
 	if err := addEvent(ctx, tx, id, "triggered", a.Source, map[string]any{"summary": a.Summary, "dedup_key": a.DedupKey}); err != nil {
 		return res, err
 	}
+	if err := noteNearbyChanges(ctx, tx, id, serviceID); err != nil {
+		return res, err
+	}
 	if err := e.armFirstStep(ctx, tx, id, policyID, 0); err != nil {
 		return res, err
 	}
@@ -484,4 +487,39 @@ func (r engineRaiser) Trigger(ctx context.Context, tx tenancy.TenantTx, a core.A
 func (r engineRaiser) Resolve(ctx context.Context, tx tenancy.TenantTx, serviceID, dedupKey, source string) error {
 	_, err := r.e.Ingest(ctx, tx, serviceID, AlertIn{Action: "resolve", Source: source, DedupKey: dedupKey})
 	return err
+}
+
+// ChangeWindow is how far back a change counts as "near" an incident.
+const ChangeWindow = 2 * time.Hour
+
+// noteNearbyChanges puts the latest changes to the service on the incident's timeline as it opens, so the
+// first person to look sees "deployed 4 minutes before" without having to go and ask.
+func noteNearbyChanges(ctx context.Context, tx tenancy.TenantTx, incidentID, serviceID string) error {
+	rows, err := tx.Query(ctx, `SELECT id::text, ts, kind, title, url, actor,
+	                                   floor(extract(epoch FROM (now() - ts)) / 60)::int
+	                              FROM change_event
+	                             WHERE service_id = $1::uuid AND ts >= now() - make_interval(secs => $2::float8) AND ts <= now()
+	                             ORDER BY ts DESC LIMIT 3`, serviceID, ChangeWindow.Seconds())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id, kind, title, link, actor string
+		var ts time.Time
+		var mins int
+		if err := rows.Scan(&id, &ts, &kind, &title, &link, &actor, &mins); err != nil {
+			return err
+		}
+		list = append(list, map[string]any{"id": id, "time": ts, "kind": kind, "title": title, "url": link, "actor": actor, "minutes_before": mins})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	if len(list) == 0 {
+		return nil
+	}
+	return addEvent(ctx, tx, incidentID, "changes_nearby", "system", map[string]any{"changes": list})
 }
