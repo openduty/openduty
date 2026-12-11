@@ -2,11 +2,18 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/openduty/openduty/internal/agentsrv"
 	"github.com/openduty/openduty/internal/checks"
@@ -24,6 +31,10 @@ const maxHostedPerOrg = 5
 func (s *Server) hostedRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/hosted/locations", s.with(tenancy.ActionRead, s.listHostedLocations))
 	mux.HandleFunc("PUT /api/v1/hosted/locations/{slug}", s.with(tenancy.ActionManage, s.setHostedLocation))
+	mux.HandleFunc("GET /api/v1/hosted/domains", s.with(tenancy.ActionRead, s.listHostedDomains))
+	mux.HandleFunc("POST /api/v1/hosted/domains", s.with(tenancy.ActionManage, s.addHostedDomain))
+	mux.HandleFunc("POST /api/v1/hosted/domains/{domain}/verify", s.with(tenancy.ActionManage, s.verifyHostedDomain))
+	mux.HandleFunc("DELETE /api/v1/hosted/domains/{domain}", s.with(tenancy.ActionManage, s.deleteHostedDomain))
 	mux.HandleFunc("GET /hosted/v1/tenants", s.handleHostedTenants)
 	mux.HandleFunc("POST /hosted/v1/tenants/{org}/enrolment", s.handleHostedEnrolment)
 }
@@ -184,7 +195,7 @@ func selectsHosted(sel map[string]string) bool {
 // hostedCheckProblem says why a check may not run from hosted locations, or "" when it may. enabled is the
 // set of locations this organization turned on. The agent enforces the address rules at connection time;
 // this is the early, readable version of them, plus the limits that belong to a shared service.
-func hostedCheckProblem(kind, target string, cfg map[string]any, interval int, sel map[string]string, enabled map[string]bool) string {
+func hostedCheckProblem(kind, target string, cfg map[string]any, interval int, sel map[string]string, enabled map[string]bool, verified map[string]bool, needVerified bool) string {
 	for k, v := range sel {
 		switch k {
 		case "hosted":
@@ -212,23 +223,225 @@ func hostedCheckProblem(kind, target string, cfg map[string]any, interval int, s
 	if interval < minHostedIntervalSec {
 		return "checks that run from hosted locations must run at most every 60 seconds"
 	}
-	host := target
-	switch kind {
-	case "http":
-		u, err := url.Parse(target)
-		if err != nil {
-			return "bad URL"
-		}
-		host = u.Hostname()
-	case "tcp", "tls", "smtp", "grpc", "postgres", "redis":
-		h, _, err := net.SplitHostPort(target)
-		if err != nil {
-			return "target must be host:port"
-		}
-		host = h
+	host, err := targetHost(kind, target)
+	if err != nil {
+		return err.Error()
 	}
 	if why := publicnet.LiteralProblem(host); why != "" {
 		return "hosted locations only check public addresses: " + why + ". Use your own agent for private targets"
 	}
+	if needVerified && !coveredBy(host, verified) {
+		if net.ParseIP(host) != nil {
+			return "hosted locations check domain names you have verified, not IP addresses: verify the domain under Agents, or use your own agent"
+		}
+		return "verify that you control " + host + " first: add it under Agents → Domains and publish the TXT record"
+	}
 	return ""
+}
+
+// targetHost extracts the host a check connects to from its target.
+func targetHost(kind, target string) (string, error) {
+	switch kind {
+	case "http":
+		u, err := url.Parse(target)
+		if err != nil {
+			return "", errors.New("bad URL")
+		}
+		return u.Hostname(), nil
+	case "tcp", "tls", "smtp", "grpc", "postgres", "redis":
+		h, _, err := net.SplitHostPort(target)
+		if err != nil {
+			return "", errors.New("target must be host:port")
+		}
+		return h, nil
+	}
+	return target, nil
+}
+
+func normHost(h string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.Trim(h, "[]"), "."))
+}
+
+// coveredBy reports whether host is one of the verified domains or a name under one.
+func coveredBy(host string, verified map[string]bool) bool {
+	h := normHost(host)
+	for {
+		if verified[h] {
+			return true
+		}
+		i := strings.IndexByte(h, '.')
+		if i < 0 {
+			return false
+		}
+		h = h[i+1:]
+	}
+}
+
+// ---- domain ownership ----
+
+const (
+	maxHostedDomains = 20
+	verifyPrefix     = "_openduty-verify."
+)
+
+var domainLabelRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// cleanDomain normalises and validates a domain a customer wants to verify.
+func cleanDomain(in string) (string, error) {
+	d := normHost(strings.TrimSpace(in))
+	labels := strings.Split(d, ".")
+	if len(d) > 253 || len(labels) < 2 {
+		return "", errors.New("give a domain name such as example.com")
+	}
+	for _, l := range labels {
+		if !domainLabelRE.MatchString(l) {
+			return "", errors.New("that is not a valid domain name")
+		}
+	}
+	if last := labels[len(labels)-1]; strings.Trim(last, "0123456789") == "" {
+		return "", errors.New("give a domain name, not an IP address")
+	}
+	if why := publicnet.LiteralProblem(d); why != "" {
+		return "", errors.New("hosted locations only check public domains: " + why)
+	}
+	return d, nil
+}
+
+func domainRecord(domain, token string) map[string]any {
+	return map[string]any{"record_type": "TXT", "record_name": verifyPrefix + domain, "record_value": "openduty-verify=" + token}
+}
+
+func (s *Server) listHostedDomains(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
+	rows, err := tx.Query(ctx, `SELECT domain, token, verified_at FROM hosted_domain ORDER BY domain`)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var d, tok string
+		var at *time.Time
+		if err := rows.Scan(&d, &tok, &at); err != nil {
+			return nil, 0, err
+		}
+		e := domainRecord(d, tok)
+		e["domain"], e["verified"], e["verified_at"] = d, at != nil, at
+		out = append(out, e)
+	}
+	return map[string]any{"domains": out, "required": s.HostedVerify, "max": maxHostedDomains}, http.StatusOK, rows.Err()
+}
+
+func (s *Server) addHostedDomain(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in struct {
+		Domain string `json:"domain"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		return nil, 0, bad(`send {"domain": "example.com"}`)
+	}
+	d, err := cleanDomain(in.Domain)
+	if err != nil {
+		return nil, 0, bad(err.Error())
+	}
+	var tok string
+	var at *time.Time
+	switch err := tx.QueryRow(ctx, `SELECT token, verified_at FROM hosted_domain WHERE domain = $1`, d).Scan(&tok, &at); {
+	case err == nil: // already added: the same answer again
+		e := domainRecord(d, tok)
+		e["domain"], e["verified"] = d, at != nil
+		return e, http.StatusOK, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, 0, err
+	}
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM hosted_domain`).Scan(&n); err != nil {
+		return nil, 0, err
+	}
+	if n >= maxHostedDomains {
+		return nil, 0, conflict("an organization can have at most 20 domains")
+	}
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	tok = hex.EncodeToString(b)
+	if _, err := tx.Exec(ctx, `INSERT INTO hosted_domain (org_id, domain, token) VALUES ($1::uuid, $2, $3)`, tx.OrgID(), d, tok); err != nil {
+		return nil, 0, err
+	}
+	e := domainRecord(d, tok)
+	e["domain"], e["verified"] = d, false
+	return e, http.StatusCreated, nil
+}
+
+func (s *Server) lookupTXT(ctx context.Context, name string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if s.LookupTXT != nil {
+		return s.LookupTXT(ctx, name)
+	}
+	return net.DefaultResolver.LookupTXT(ctx, name)
+}
+
+func (s *Server) verifyHostedDomain(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	d, err := cleanDomain(r.PathValue("domain"))
+	if err != nil {
+		return nil, 0, bad(err.Error())
+	}
+	var tok string
+	if err := tx.QueryRow(ctx, `SELECT token FROM hosted_domain WHERE domain = $1`, d).Scan(&tok); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, 0, notFound("add the domain first")
+		}
+		return nil, 0, err
+	}
+	want := "openduty-verify=" + tok
+	txt, lerr := s.lookupTXT(ctx, verifyPrefix+d)
+	found := false
+	for _, v := range txt {
+		if strings.TrimSpace(v) == want {
+			found = true
+		}
+	}
+	if !found {
+		msg := "the TXT record was not found yet; DNS changes can take a while to reach us"
+		if lerr == nil && len(txt) > 0 {
+			msg = "the TXT record exists but does not contain the expected value"
+		}
+		return map[string]any{"domain": d, "verified": false, "message": msg}, http.StatusOK, nil
+	}
+	if _, err := tx.Exec(ctx, `UPDATE hosted_domain SET verified_at = COALESCE(verified_at, now()) WHERE domain = $1`, d); err != nil {
+		return nil, 0, err
+	}
+	return map[string]any{"domain": d, "verified": true}, http.StatusOK, nil
+}
+
+func (s *Server) deleteHostedDomain(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	d, err := cleanDomain(r.PathValue("domain"))
+	if err != nil {
+		return nil, 0, bad(err.Error())
+	}
+	rows, err := tx.Query(ctx, `SELECT kind, target FROM check_def WHERE agent_selector_json ? 'hosted' OR agent_selector_json ? 'hosted_location'`)
+	if err != nil {
+		return nil, 0, err
+	}
+	using := 0
+	for rows.Next() {
+		var kind, target string
+		if err := rows.Scan(&kind, &target); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		if h, err := targetHost(kind, target); err == nil && coveredBy(h, map[string]bool{d: true}) {
+			using++
+		}
+	}
+	rows.Close()
+	if using > 0 {
+		return nil, 0, conflict(fmt.Sprintf("%d hosted check(s) target this domain; delete or move them first", using))
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM hosted_domain WHERE domain = $1`, d)
+	if err != nil {
+		return nil, 0, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, 0, notFound("no such domain")
+	}
+	return map[string]any{"deleted": true}, http.StatusOK, nil
 }

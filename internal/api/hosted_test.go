@@ -346,7 +346,7 @@ func TestHostedChecksAreHeldToWhatAHostedLocationCanDo(t *testing.T) {
 		"single label":           {"http", "http://intranet/", nil, 60, hostedSel, on, "public"},
 		"bad tcp target":         {"tcp", "example.com", nil, 60, hostedSel, on, "host:port"},
 	} {
-		got := hostedCheckProblem(c.kind, c.target, c.cfg, c.interval, c.sel, c.enabled)
+		got := hostedCheckProblem(c.kind, c.target, c.cfg, c.interval, c.sel, c.enabled, nil, false)
 		if (c.bad == "") != (got == "") || (c.bad != "" && !strings.Contains(got, c.bad)) {
 			t.Errorf("%s: %q, want %q", name, got, c.bad)
 		}
@@ -387,4 +387,240 @@ func TestAnOrganizationCanHaveAtMost25HostedChecks(t *testing.T) {
 		"interval_seconds": 60, "agent_selector": map[string]string{"hosted": "true"}}, 409, nil)
 	// Checks on the customer's own agents are not counted.
 	e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": "mine", "kind": "http", "target": "https://example.com", "interval_seconds": 60}, 201, nil)
+}
+
+// ---- domain ownership ----
+
+type domainResp struct {
+	Domain      string
+	Verified    bool
+	Message     string
+	RecordType  string `json:"record_type"`
+	RecordName  string `json:"record_name"`
+	RecordValue string `json:"record_value"`
+}
+
+func (e *env) withDomainRules(dns map[string][]string) {
+	e.withHosted()
+	e.s.HostedVerify = true
+	e.s.LookupTXT = func(_ context.Context, name string) ([]string, error) { return dns[name], nil }
+}
+
+func TestCleanDomain(t *testing.T) {
+	for in, want := range map[string]string{"example.com": "example.com", " Example.COM. ": "example.com", "a.b.example.co.uk": "a.b.example.co.uk", "xn--p1ai.xn--p1ai": "xn--p1ai.xn--p1ai"} {
+		if got, err := cleanDomain(in); err != nil || got != want {
+			t.Errorf("%q: %q, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"", "com", "localhost", "8.8.8.8", "1.2.3.4.5", "[::1]", "db.internal", "x.local", "-a.com", "a-.com", "a..com", "a b.com", "a_b.com", "exa$mple.com", strings.Repeat("a", 64) + ".com", strings.Repeat("a.", 130) + "com", "http://example.com", "example.com/x"} {
+		if got, err := cleanDomain(in); err == nil {
+			t.Errorf("%q accepted as %q", in, got)
+		}
+	}
+}
+
+func TestCoveredBy(t *testing.T) {
+	v := map[string]bool{"example.com": true, "api.shop.org": true}
+	for host, want := range map[string]bool{
+		"example.com": true, "www.example.com": true, "a.b.example.com": true, "EXAMPLE.com.": true,
+		"notexample.com": false, "example.com.evil.net": false, "com": false, "shop.org": false, "api.shop.org": true, "x.api.shop.org": true, "other.shop.org": false, "": false,
+	} {
+		if got := coveredBy(host, v); got != want {
+			t.Errorf("%q: %v, want %v", host, got, want)
+		}
+	}
+}
+
+func TestVerifyingADomainNeedsItsTXTRecord(t *testing.T) {
+	e := newEnv(t)
+	dom := fmt.Sprintf("site%d.example.com", uniqN())
+	dns := map[string][]string{}
+	e.withDomainRules(dns)
+
+	var d domainResp
+	e.call("POST", "/api/v1/hosted/domains", e.token, map[string]any{"domain": strings.ToUpper(dom) + "."}, 201, &d)
+	if d.Domain != dom || d.Verified || d.RecordType != "TXT" || d.RecordName != "_openduty-verify."+dom || !strings.HasPrefix(d.RecordValue, "openduty-verify=") || len(d.RecordValue) != len("openduty-verify=")+32 {
+		t.Fatalf("%+v", d)
+	}
+	var again domainResp
+	e.call("POST", "/api/v1/hosted/domains", e.token, map[string]any{"domain": dom}, 200, &again) // idempotent, same token
+	if again.RecordValue != d.RecordValue {
+		t.Fatalf("the token changed: %s then %s", d.RecordValue, again.RecordValue)
+	}
+
+	var v domainResp
+	e.call("POST", "/api/v1/hosted/domains/"+dom+"/verify", e.token, nil, 200, &v)
+	if v.Verified || !strings.Contains(v.Message, "not found") {
+		t.Fatalf("verified without a record: %+v", v)
+	}
+	dns[d.RecordName] = []string{"openduty-verify=" + strings.Repeat("0", 32), "unrelated"}
+	e.call("POST", "/api/v1/hosted/domains/"+dom+"/verify", e.token, nil, 200, &v)
+	if v.Verified || !strings.Contains(v.Message, "does not contain") {
+		t.Fatalf("verified with the wrong value: %+v", v)
+	}
+	dns[d.RecordName] = []string{d.RecordValue + "x"}
+	e.call("POST", "/api/v1/hosted/domains/"+dom+"/verify", e.token, nil, 200, &v)
+	if v.Verified {
+		t.Fatal("a value that merely starts with the right one was accepted")
+	}
+	// The record on the bare name (not under _openduty-verify) proves nothing.
+	dns = map[string][]string{dom: {d.RecordValue}}
+	e.s.LookupTXT = func(_ context.Context, name string) ([]string, error) { return dns[name], nil }
+	e.call("POST", "/api/v1/hosted/domains/"+dom+"/verify", e.token, nil, 200, &v)
+	if v.Verified {
+		t.Fatal("the record on the wrong name was accepted")
+	}
+	dns = map[string][]string{d.RecordName: {"something", d.RecordValue}}
+	e.call("POST", "/api/v1/hosted/domains/"+dom+"/verify", e.token, nil, 200, &v)
+	if !v.Verified {
+		t.Fatalf("%+v", v)
+	}
+
+	var list struct {
+		Domains  []domainResp
+		Required bool
+	}
+	e.call("GET", "/api/v1/hosted/domains", e.token, nil, 200, &list)
+	if !list.Required || len(list.Domains) != 1 || !list.Domains[0].Verified {
+		t.Fatalf("%+v", list)
+	}
+	e.call("POST", "/api/v1/hosted/domains/"+dom+"/verify", e.token, nil, 200, &v) // still fine once verified
+	if !v.Verified {
+		t.Fatal("a verified domain stopped verifying")
+	}
+
+	e.call("POST", "/api/v1/hosted/domains/never-added-"+dom+"/verify", e.token, nil, 404, nil)
+	e.call("POST", "/api/v1/hosted/domains", e.token, map[string]any{"domain": "8.8.8.8"}, 400, nil)
+	e.call("POST", "/api/v1/hosted/domains", e.token, map[string]any{"domain": "db.internal"}, 400, nil)
+	e.call("POST", "/api/v1/hosted/domains", e.token, map[string]any{}, 400, nil)
+
+	// Roles: anyone reads, only managers change.
+	_, _, viewer := e.newMember("viewer")
+	e.call("GET", "/api/v1/hosted/domains", viewer, nil, 200, nil)
+	e.call("POST", "/api/v1/hosted/domains", viewer, map[string]any{"domain": "other-" + dom}, 403, nil)
+	e.call("POST", "/api/v1/hosted/domains/"+dom+"/verify", viewer, nil, 403, nil)
+	e.call("DELETE", "/api/v1/hosted/domains/"+dom, viewer, nil, 403, nil)
+	e.call("GET", "/api/v1/hosted/domains", "", nil, 401, nil)
+}
+
+func TestAnotherOrganizationCannotUseMyVerifiedDomain(t *testing.T) {
+	a, b := newEnv(t), newEnv(t)
+	dom := fmt.Sprintf("mine%d.example.com", uniqN())
+	dns := map[string][]string{}
+	a.withDomainRules(dns)
+	b.withDomainRules(dns)
+	var d domainResp
+	a.call("POST", "/api/v1/hosted/domains", a.token, map[string]any{"domain": dom}, 201, &d)
+	dns[d.RecordName] = []string{d.RecordValue}
+	a.call("POST", "/api/v1/hosted/domains/"+dom+"/verify", a.token, nil, 200, &d)
+
+	// B sees nothing of A's, gets its own token, and A's record does not verify B's claim.
+	var list struct{ Domains []domainResp }
+	b.call("GET", "/api/v1/hosted/domains", b.token, nil, 200, &list)
+	if len(list.Domains) != 0 {
+		t.Fatalf("%+v", list)
+	}
+	var bd domainResp
+	b.call("POST", "/api/v1/hosted/domains", b.token, map[string]any{"domain": dom}, 201, &bd)
+	if bd.RecordValue == d.RecordValue {
+		t.Fatal("two organizations were given the same token")
+	}
+	var v domainResp
+	b.call("POST", "/api/v1/hosted/domains/"+dom+"/verify", b.token, nil, 200, &v)
+	if v.Verified {
+		t.Fatal("an organization verified a domain using another organization's record")
+	}
+	b.call("PUT", "/api/v1/hosted/locations/eu-west", b.token, map[string]any{"enabled": true}, 200, nil)
+	b.call("POST", "/api/v1/checks", b.token, map[string]any{"service_id": b.svc, "name": "x", "kind": "http", "target": "https://" + dom, "interval_seconds": 60,
+		"agent_selector": map[string]string{"hosted_location": "eu-west"}}, 400, nil)
+}
+
+func TestHostedChecksNeedAVerifiedDomain(t *testing.T) {
+	e := newEnv(t)
+	dom := fmt.Sprintf("shop%d.example.com", uniqN())
+	dns := map[string][]string{}
+	e.withDomainRules(dns)
+	e.call("PUT", "/api/v1/hosted/locations/eu-west", e.token, map[string]any{"enabled": true}, 200, nil)
+	mk := func(kind, target string, want int) {
+		every := 60
+		if kind == "domain" {
+			every = 3600
+		}
+		e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": uniq("c"), "kind": kind, "target": target, "interval_seconds": every,
+			"agent_selector": map[string]string{"hosted_location": "eu-west"}}, want, nil)
+	}
+	mk("http", "https://"+dom+"/", 400) // not added
+	var d domainResp
+	e.call("POST", "/api/v1/hosted/domains", e.token, map[string]any{"domain": dom}, 201, &d)
+	mk("http", "https://"+dom+"/", 400) // added but not verified
+	dns[d.RecordName] = []string{d.RecordValue}
+	e.call("POST", "/api/v1/hosted/domains/"+dom+"/verify", e.token, nil, 200, nil)
+
+	mk("http", "https://"+dom+"/health", 201)
+	mk("http", "https://www."+dom+"/", 201) // under the domain
+	mk("tcp", dom+":443", 201)
+	mk("tls", "api."+dom+":443", 201)
+	mk("icmp", dom, 201)
+	mk("domain", dom, 201)
+	mk("http", "https://other-"+dom+"/", 400)            // a different name
+	mk("http", "https://"+dom+".evil.example.net/", 400) // looks similar
+	mk("http", "https://not"+dom+"/", 400)               // suffix of the string, not of the name
+	mk("tcp", "8.8.8.8:53", 400)                         // addresses cannot be verified
+	mk("http", "http://127.0.0.1/", 400)
+
+	// On the customer's own agents, none of this applies.
+	e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": "own", "kind": "http", "target": "https://unverified.example.org", "interval_seconds": 60}, 201, nil)
+
+	// A domain that hosted checks use cannot be removed; one that none use can.
+	e.call("DELETE", "/api/v1/hosted/domains/"+dom, e.token, nil, 409, nil)
+	other := fmt.Sprintf("spare%d.example.net", uniqN())
+	e.call("POST", "/api/v1/hosted/domains", e.token, map[string]any{"domain": other}, 201, nil)
+	e.call("DELETE", "/api/v1/hosted/domains/"+other, e.token, nil, 200, nil)
+	e.call("DELETE", "/api/v1/hosted/domains/"+other, e.token, nil, 404, nil)
+
+	// An operator that does not want verification (a self-hosted install) can switch it off.
+	e.s.HostedVerify = false
+	mk("http", "https://anything.example.org/", 201)
+}
+
+func TestAnOrganizationCanHaveAtMost20Domains(t *testing.T) {
+	e := newEnv(t)
+	e.withDomainRules(nil)
+	base := uniqN()
+	for i := 0; i < 20; i++ {
+		e.call("POST", "/api/v1/hosted/domains", e.token, map[string]any{"domain": fmt.Sprintf("d%d-%d.example.com", i, base)}, 201, nil)
+	}
+	e.call("POST", "/api/v1/hosted/domains", e.token, map[string]any{"domain": fmt.Sprintf("d20-%d.example.com", base)}, 409, nil)
+	e.call("POST", "/api/v1/hosted/domains", e.token, map[string]any{"domain": fmt.Sprintf("d0-%d.example.com", base)}, 200, nil) // already there
+}
+
+func TestHostedCheckProblemExplainsUnverifiedTargets(t *testing.T) {
+	on := map[string]bool{"eu-west": true}
+	sel := map[string]string{"hosted_location": "eu-west"}
+	got := hostedCheckProblem("tcp", "8.8.8.8:53", nil, 60, sel, on, map[string]bool{"example.com": true}, true)
+	if !strings.Contains(got, "IP addresses") {
+		t.Fatalf("%q", got)
+	}
+	got = hostedCheckProblem("http", "https://other.example.org/", nil, 60, sel, on, map[string]bool{"example.com": true}, true)
+	if !strings.Contains(got, "verify that you control other.example.org") {
+		t.Fatalf("%q", got)
+	}
+	if got := hostedCheckProblem("http", "https://www.example.com/", nil, 60, sel, on, map[string]bool{"example.com": true}, true); got != "" {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestADomainCannotBeRemovedWhileASubdomainCheckUsesIt(t *testing.T) {
+	e := newEnv(t)
+	dom := fmt.Sprintf("under%d.example.com", uniqN())
+	dns := map[string][]string{}
+	e.withDomainRules(dns)
+	e.call("PUT", "/api/v1/hosted/locations/eu-west", e.token, map[string]any{"enabled": true}, 200, nil)
+	var d domainResp
+	e.call("POST", "/api/v1/hosted/domains", e.token, map[string]any{"domain": dom}, 201, &d)
+	dns[d.RecordName] = []string{d.RecordValue}
+	e.call("POST", "/api/v1/hosted/domains/"+dom+"/verify", e.token, nil, 200, nil)
+	e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": "sub", "kind": "http", "target": "https://www." + dom + "/", "interval_seconds": 60,
+		"agent_selector": map[string]string{"hosted": "true"}}, 201, nil)
+	e.call("DELETE", "/api/v1/hosted/domains/"+dom, e.token, nil, 409, nil)
 }

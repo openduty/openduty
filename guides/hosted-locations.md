@@ -22,6 +22,22 @@ curl -X POST https://duty.example.com/api/v1/checks -H "Authorization: Bearer $T
 
 `{"hosted":"true"}` selects every location you turned on; `{"hosted_location":"<slug>"}` selects one.
 
+### Verify your domain first
+
+Shared agents only check domains you have shown you control. On **Agents → Domains** add the domain, publish
+the TXT record shown (name `_openduty-verify.<domain>`, value `openduty-verify=<token>`), and press **Verify**.
+A verified domain covers its subdomains, so verifying `example.com` covers `www.example.com`. IP addresses
+can't be verified, so hosted checks use domain names. Checks on your own agents are not affected.
+
+```sh
+curl -X POST https://duty.example.com/api/v1/hosted/domains -H "Authorization: Bearer $TOKEN" -d '{"domain":"example.com"}'
+# publish the TXT record from the answer, then:
+curl -X POST https://duty.example.com/api/v1/hosted/domains/example.com/verify -H "Authorization: Bearer $TOKEN"
+```
+
+A domain that hosted checks use can't be removed until they are deleted. Up to 20 domains per organization.
+Verification is checked when a check is created and the domain is not re-checked afterwards.
+
 ### What hosted locations will and won't do
 
 - **Public addresses only.** Loopback, private ranges, link-local (including cloud metadata addresses),
@@ -56,6 +72,9 @@ OPENDUTY_HOSTED_API=https://duty.example.com OPENDUTY_HOSTED_TOKEN=$TOKEN OPENDU
 
 Slugs are 2–24 characters of `a-z`, `0-9`, `-`. A bad value stops core from starting.
 
+Domain verification is on by default. An operator who trusts all users (a private install) can turn it off
+with `OPENDUTY_HOSTED_VERIFY_DOMAINS=false`; the address filter stays on either way.
+
 How it works: every 30 seconds the location asks core which organizations turned it on, and for each new one
 requests a single-use enrolment and enrols as an ordinary agent of that organization (name `hosted-<slug>`,
 labels `hosted=true`, `hosted_location=<slug>`). One state directory per organization sits under `--state-dir`.
@@ -68,6 +87,5 @@ the address filter.
 
 ## Not covered yet
 
-- Verifying that someone owns a domain before checking it. Today anyone can point a hosted check at any
-  public site, once a minute at most, so the limits above are the only brake on abuse.
 - Per-plan quotas; the limits above are fixed.
+- Domains are not re-verified over time: a domain that is later sold keeps working for existing checks.

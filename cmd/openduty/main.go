@@ -239,6 +239,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			return err
 		}
 		apiSrv.Hosted = catalog
+		apiSrv.HostedVerify = os.Getenv("OPENDUTY_HOSTED_VERIFY_DOMAINS") != "false"
 		sso, err := ssoFromEnv(ctx, log, store, apiSrv.BaseURL, os.Getenv("OPENDUTY_MULTI_TENANT") == "true")
 		if err != nil {
 			return err

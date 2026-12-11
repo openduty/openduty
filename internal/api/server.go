@@ -56,13 +56,17 @@ type Server struct {
 	// when SSO works, or nobody can sign in.
 	DisablePasswordLogin bool
 
-	BaseURL        string
-	SessionTTL     time.Duration   // default 7 days
-	GitHub         *github.Handler // nil disables /webhooks/github
-	SlackSecret    string          // Slack signing secret for interactivity callbacks
-	Hosted         hosted.Catalog  // shared check locations this instance offers (none by default)
-	TelegramSecret string          // value Telegram sends in X-Telegram-Bot-Api-Secret-Token
-	MaxBody        int64           // default 1 MiB
+	BaseURL     string
+	SessionTTL  time.Duration   // default 7 days
+	GitHub      *github.Handler // nil disables /webhooks/github
+	SlackSecret string          // Slack signing secret for interactivity callbacks
+	// HostedVerify requires a verified domain before a check may run from a hosted location.
+	HostedVerify bool
+	// LookupTXT is for tests; nil uses the system resolver.
+	LookupTXT      func(ctx context.Context, name string) ([]string, error)
+	Hosted         hosted.Catalog // shared check locations this instance offers (none by default)
+	TelegramSecret string         // value Telegram sends in X-Telegram-Bot-Api-Secret-Token
+	MaxBody        int64          // default 1 MiB
 	Now            func() time.Time
 	Extra          func(mux *http.ServeMux) // optional: extra routes (heartbeats, GitHub, ...)
 }

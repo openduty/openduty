@@ -61,6 +61,7 @@ var registry = map[string]probe{
 	"alert_rule":               {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"slo":                      {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"hosted_enable":            {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"hosted_domain":            {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"change_event":             {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"incident_review":          {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"swap_request":             {`org_id = $1`, func(f fixture) string { return f.orgB }},

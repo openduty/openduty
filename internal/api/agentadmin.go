@@ -227,7 +227,21 @@ func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 			on[l] = true
 		}
 		rows.Close()
-		if why := hostedCheckProblem(in.Kind, in.Target, in.Config, in.IntervalSeconds, in.AgentSelector, on); why != "" {
+		verified := map[string]bool{}
+		drows, err := tx.Query(ctx, `SELECT domain FROM hosted_domain WHERE verified_at IS NOT NULL`)
+		if err != nil {
+			return nil, 0, err
+		}
+		for drows.Next() {
+			var d string
+			if err := drows.Scan(&d); err != nil {
+				drows.Close()
+				return nil, 0, err
+			}
+			verified[d] = true
+		}
+		drows.Close()
+		if why := hostedCheckProblem(in.Kind, in.Target, in.Config, in.IntervalSeconds, in.AgentSelector, on, verified, s.HostedVerify); why != "" {
 			return nil, 0, bad(why)
 		}
 		var have int

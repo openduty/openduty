@@ -254,7 +254,7 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
       </Field>
       )}
       {!existing && f.kind !== "host" && f.kind !== "libp2p" && hostedData && hostedData.locations.length > 0 && (
-        <Field label="Run from" hint={f.runFrom === "own" ? "Your own agents, or any agent that can reach the target." : "Shared locations only reach public addresses, at most once a minute. Turn locations on from the Agents page."}>
+        <Field label="Run from" hint={f.runFrom === "own" ? "Your own agents, or any agent that can reach the target." : "Shared locations only reach public addresses you have verified, at most once a minute. Turn locations on and verify domains from the Agents page."}>
           {(id) => (
             <Select id={id} value={f.runFrom} onChange={(e) => setF({ ...f, runFrom: e.target.value })}>
               <option value="own">My own agents</option>

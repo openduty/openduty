@@ -337,3 +337,5 @@ export interface Slo {
 
 export interface HostedLocation { slug: string; name: string; enabled: boolean; connected: boolean; last_seen_at?: string | null }
 export interface HostedLocations { locations: HostedLocation[]; max_enabled: number }
+export interface HostedDomain { domain: string; verified: boolean; verified_at?: string | null; record_type: string; record_name: string; record_value: string }
+export interface HostedDomains { domains: HostedDomain[]; required: boolean; max: number }

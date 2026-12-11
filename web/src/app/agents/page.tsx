@@ -5,7 +5,7 @@ import { useState } from "react";
 import useSWR from "swr";
 import { Badge, Button, Card, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Spinner, useToast, DataTable } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
-import type { Agent, HostedLocations } from "@/lib/api";
+import type { Agent, HostedDomains, HostedLocations } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { timeAgo, when } from "@/lib/format";
 
@@ -18,6 +18,27 @@ export default function Agents() {
   const [labels, setLabels] = useState("region=eu");
   const [err, setErr] = useState<unknown>(null);
   const { data: hosted, mutate: reloadHosted } = useSWR<HostedLocations>("/hosted/locations", fetcher, { refreshInterval: 15000 });
+  const { data: dom, mutate: reloadDomains } = useSWR<HostedDomains>(hosted && hosted.locations.length > 0 ? "/hosted/domains" : null, fetcher);
+  const [newDomain, setNewDomain] = useState("");
+  async function addDomain(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api("POST", "/hosted/domains", { domain: newDomain });
+      setNewDomain("");
+      reloadDomains();
+    } catch (x) { toast(x instanceof Error ? x.message : "Failed", "err"); }
+  }
+  async function verifyDomain(d: string) {
+    try {
+      const r = await api<{ verified: boolean; message?: string }>("POST", `/hosted/domains/${d}/verify`, {});
+      toast(r.verified ? "Domain verified" : r.message ?? "Not verified yet", r.verified ? undefined : "err");
+      reloadDomains();
+    } catch (x) { toast(x instanceof Error ? x.message : "Failed", "err"); }
+  }
+  async function removeDomain(d: string) {
+    if (!confirm(`Remove ${d}?`)) return;
+    try { await api("DELETE", `/hosted/domains/${d}`, undefined); reloadDomains(); } catch (x) { toast(x instanceof Error ? x.message : "Failed", "err"); }
+  }
   async function toggle(slug: string, enabled: boolean) {
     if (!enabled && !confirm("Turn this location off? Checks that run only from it stop until you turn it back on.")) return;
     try {
@@ -92,6 +113,45 @@ export default function Agents() {
               </li>
             ))}
           </ul>
+        </Card>
+      )}
+      {hosted && hosted.locations.length > 0 && dom && dom.required && (
+        <Card className="mt-6">
+          <div className="border-b border-slate-200 p-4 dark:border-slate-800">
+            <h2 className="font-semibold">Domains</h2>
+            <p className="mt-1 text-sm text-slate-500">Hosted locations only check domains you control. Add a domain, publish the TXT record shown, then verify. A verified domain covers its subdomains. Your own agents are not limited this way.</p>
+          </div>
+          {dom.domains.length > 0 && (
+            <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+              {dom.domains.map((d) => (
+                <li key={d.domain} className="space-y-2 p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="flex items-center gap-2 font-medium">{d.domain} {d.verified ? <Badge tone="green">Verified</Badge> : <Badge tone="amber">Not verified</Badge>}</p>
+                    {me.can.manage && (
+                      <div className="flex gap-1">
+                        {!d.verified && <Button size="sm" onClick={() => verifyDomain(d.domain)}>Verify</Button>}
+                        <Button variant="ghost" size="sm" onClick={() => removeDomain(d.domain)}>Remove</Button>
+                      </div>
+                    )}
+                  </div>
+                  {!d.verified && (
+                    <div className="space-y-1 text-xs text-slate-500">
+                      <p>Create a <b>TXT</b> record named:</p>
+                      <CopyField value={d.record_name} />
+                      <p>with the value:</p>
+                      <CopyField value={d.record_value} />
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {me.can.manage && dom.domains.length < dom.max && (
+            <form onSubmit={addDomain} className="flex gap-2 border-t border-slate-200 p-4 dark:border-slate-800">
+              <Input aria-label="Domain" placeholder="example.com" value={newDomain} onChange={(e) => setNewDomain(e.target.value)} required />
+              <Button type="submit">Add domain</Button>
+            </form>
+          )}
         </Card>
       )}
       <Modal open={open} onClose={() => { setOpen(false); mutate(); }} title="Enrol an agent">
