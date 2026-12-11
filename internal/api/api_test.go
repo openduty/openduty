@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -357,16 +358,30 @@ func TestActionLinkRespectsRoleOfTheUser(t *testing.T) {
 	}
 }
 
-func slackReq(e *env, secret, tok, actionID string, ts time.Time) (*http.Response, error) {
-	payload, _ := json.Marshal(map[string]any{"user": map[string]string{"id": "U1", "username": "alex"},
-		"actions": []map[string]string{{"action_id": actionID, "value": tok}}})
-	body := url.Values{"payload": {string(payload)}}.Encode()
+var slackSeq atomic.Int64
+
+// slackSign posts a form to the Slack endpoint, signed with secret at time ts. Every request carries a
+// unique trigger_id, as Slack's do, so two otherwise identical requests are not mistaken for a replay.
+func slackSign(e *env, secret string, form url.Values, ts time.Time) (*http.Response, error) {
+	form.Set("trigger_id", fmt.Sprint("trig-", slackSeq.Add(1)))
+	body := form.Encode()
 	req, _ := http.NewRequest("POST", e.srv.URL+"/webhooks/slack", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	tsS := fmt.Sprint(ts.Unix())
 	req.Header.Set("X-Slack-Request-Timestamp", tsS)
 	req.Header.Set("X-Slack-Signature", "v0="+hmacHex(secret, "v0:"+tsS+":"+body))
 	return http.DefaultClient.Do(req)
+}
+
+func slackReq(e *env, secret, tok, actionID string, ts time.Time) (*http.Response, error) {
+	return slackButtonAs(e, secret, "T1", "U1", "alex", tok, actionID, ts)
+}
+
+func slackButtonAs(e *env, secret, team, user, name, tok, actionID string, ts time.Time) (*http.Response, error) {
+	payload, _ := json.Marshal(map[string]any{"type": "block_actions", "team": map[string]string{"id": team},
+		"user":    map[string]string{"id": user, "username": name, "team_id": team},
+		"actions": []map[string]string{{"action_id": actionID, "value": tok}}, "nonce": slackSeq.Add(1)})
+	return slackSign(e, secret, url.Values{"payload": {string(payload)}}, ts)
 }
 
 func TestSlackInteractivitySignatureAndAction(t *testing.T) {
@@ -376,6 +391,7 @@ func TestSlackInteractivitySignatureAndAction(t *testing.T) {
 	e.call("GET", "/api/v1/incidents", e.token, nil, 200, &list)
 	id := list.Incidents[0].ID
 	tok := e.s.Signer.Sign(ackurl.Claims{OrgID: e.org, IncidentID: id, UserID: e.user, Action: ackurl.Ack, Expires: time.Now().Add(time.Hour)})
+	e.linkSlack(e.token, "T1", "U1", "alex")
 
 	if resp, _ := slackReq(e, "wrong-secret", tok, "ack", time.Now()); resp.StatusCode != 401 {
 		t.Fatalf("bad signature: %d", resp.StatusCode)

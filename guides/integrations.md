@@ -11,7 +11,7 @@ and the incident timeline are the worker's job; an adapter makes one outbound ca
 |---|---|---|---|
 | `email` | address | `OPENDUTY_SMTP_*` | links |
 | `telegram` | chat id | `OPENDUTY_TELEGRAM_BOT_TOKEN` | buttons + replies |
-| `slack_dm` | https webhook URL | nothing | buttons |
+| `slack_dm` | https webhook URL | `OPENDUTY_SLACK_SIGNING_SECRET` for the buttons ([Slack chat-ops](slack-chatops.md)) | buttons, `/openduty` |
 | `discord` | `https://discord.com/api/webhooks/…` | nothing | links |
 | `teams` | Workflows / incoming-webhook https URL | nothing | link buttons |
 | `gchat` | `https://chat.googleapis.com/…` webhook URL | nothing | link buttons |

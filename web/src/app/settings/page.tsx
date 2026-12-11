@@ -8,6 +8,7 @@ import { api, fetcher } from "@/lib/api";
 import type { ContactMethod, NotificationRule, TwoFactorStatus } from "@/lib/api";
 import { dur } from "@/lib/format";
 import { DeviceNotifications } from "@/components/device-notifications";
+import { SlackLink } from "@/components/slack-link";
 
 const kinds = [
   ["email", "Email", "you@example.com"], ["sms", "SMS", "+4915112345678"], ["voice", "Phone call", "+4915112345678"],
@@ -62,6 +63,7 @@ export default function Settings() {
           </form>
         </Card>
         <DeviceNotifications methods={methods} rules={nr?.notification_rules ?? []} refresh={mcm} />
+        <SlackLink />
         </div>
 
         <Card>

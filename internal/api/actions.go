@@ -3,11 +3,9 @@ package api
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -148,42 +146,6 @@ func (s *Server) verifySlack(r *http.Request, body []byte) bool {
 	}
 	want := "v0=" + hmacHex(s.SlackSecret, "v0:"+ts+":"+string(body))
 	return subtle.ConstantTimeCompare([]byte(want), []byte(r.Header.Get("X-Slack-Signature"))) == 1
-}
-
-func (s *Server) handleSlack(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.maxBody()))
-	if err != nil || !s.verifySlack(r, body) {
-		httpErr(w, http.StatusUnauthorized, "invalid signature")
-		return
-	}
-	form, err := url.ParseQuery(string(body))
-	if err != nil {
-		httpErr(w, http.StatusBadRequest, "bad form")
-		return
-	}
-	var p struct {
-		User    struct{ ID, Username string } `json:"user"`
-		Actions []struct {
-			ActionID string `json:"action_id"`
-			Value    string `json:"value"`
-		} `json:"actions"`
-	}
-	if err := json.Unmarshal([]byte(form.Get("payload")), &p); err != nil || len(p.Actions) == 0 {
-		httpErr(w, http.StatusBadRequest, "bad payload")
-		return
-	}
-	act := p.Actions[0]
-	c, err := s.Signer.Verify(act.Value, s.now())
-	if err != nil || string(c.Action) != act.ActionID {
-		writeJSON(w, http.StatusOK, map[string]any{"response_type": "ephemeral", "text": "That button has expired. Open the incident in OpenDuty."})
-		return
-	}
-	msg, err := s.performAction(r.Context(), c.OrgID, c.UserID, "slack:"+p.User.Username, c.IncidentID, c.Action)
-	if err != nil {
-		s.log().Warn("slack action failed", "err", err)
-		msg = "Could not complete that. Open the incident in OpenDuty."
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"response_type": "ephemeral", "text": msg})
 }
 
 // handleTelegram answers callback queries from inline-keyboard buttons. It
