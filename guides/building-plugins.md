@@ -142,6 +142,7 @@ Details that matter:
   The threshold is **twice the expected interval**. A check that has never reported counts from the moment it was
   created. A disabled check is never called silent. The next `ok` resolves a silence incident like any other.
   Silence is evaluated once a minute, so expect detection up to about a minute after the threshold.
+- **SLOs work on external checks.** Each posted result is one event; a `warning` counts as a failed one.
 - **Warnings count as failures in history.** A `warning` is stored as a failed result (with its message); only
   `ok` is a success. Keep that in mind if you chart availability.
 - **No quorum.** An external check has one source, so one `critical` is an outage. If you need several vantage

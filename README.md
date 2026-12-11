@@ -71,6 +71,7 @@ database records it can send that one page twice, never zero times.
 - [Hosted locations: shared agents that check your public sites](guides/hosted-locations.md)
 - [External checks: let any script or job report its own result](guides/external-checks.md)
 - [Building plugins: the full reference, recipes in six languages and platforms, testing and security](guides/building-plugins.md)
+- [Agent playbook: instructions for AI agents that configure OpenDuty or build plugins](guides/agent-playbook.md) and [llms.txt](llms.txt)
 - [SMS, voice and LLM explanations](guides/notifications.md)
 
 ## Develop
