@@ -43,7 +43,7 @@ type Spec struct {
 // them as failing.
 func Reconcile(ctx context.Context, tx tenancy.TenantTx) error {
 	if _, err := tx.Exec(ctx, `INSERT INTO agent_assignment (org_id, check_id, agent_id)
-	    SELECT c.org_id, c.id, a.id FROM check_def c JOIN agent a ON a.org_id = c.org_id AND a.state = 'active' AND a.labels @> c.agent_selector_json
+	    SELECT c.org_id, c.id, a.id FROM check_def c JOIN agent a ON a.org_id = c.org_id AND a.state = 'active' AND a.labels @> c.agent_selector_json AND c.kind <> 'external'
 	       AND a.protocol_minor >= `+minProtocolSQL+`
 	     WHERE c.enabled ON CONFLICT DO NOTHING`); err != nil {
 		return err

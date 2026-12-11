@@ -122,6 +122,7 @@ func (s *Server) Handler() http.Handler {
 	s.slackRoutes(mux)
 	s.changeRoutes(mux)
 	s.hostedRoutes(mux)
+	s.externalRoutes(mux)
 	s.smsRoutes(mux)
 	s.meRoutes(mux)
 	s.inboundRoutes(mux)

@@ -12,10 +12,11 @@ import (
 // unknown key is rejected rather than silently ignored, so a typo like
 // "keywrod" cannot leave a check passing without the assertion you meant.
 var allowedConfig = map[string][]string{
-	"http": {"method", "headers", "body", "expect_status", "keyword", "keyword_absent", "body_regex", "json_path", "json_equals", "json_min", "json_max", "expect_headers", "max_response_ms", "max_ttfb_ms", "min_body_bytes", "min_kbps", "follow_redirects", "insecure_skip_verify"},
-	"tcp":  {},
-	"tls":  {"server_name", "ca_pem", "insecure_skip_verify", "pin_txt", "resolvers", "warn_days"},
-	"dns":  {"record", "resolvers", "baseline"},
+	"external": {},
+	"http":     {"method", "headers", "body", "expect_status", "keyword", "keyword_absent", "body_regex", "json_path", "json_equals", "json_min", "json_max", "expect_headers", "max_response_ms", "max_ttfb_ms", "min_body_bytes", "min_kbps", "follow_redirects", "insecure_skip_verify"},
+	"tcp":      {},
+	"tls":      {"server_name", "ca_pem", "insecure_skip_verify", "pin_txt", "resolvers", "warn_days"},
+	"dns":      {"record", "resolvers", "baseline"},
 
 	"icmp":     {"count", "max_loss_percent", "max_rtt_ms"},
 	"smtp":     {"tls", "starttls", "server_name", "insecure_skip_verify"},
@@ -34,7 +35,7 @@ const MaxMinBodyBytes = 64 << 20
 const MinRateBytes = 64 << 10
 
 // Kinds lists every check kind, in the order the UI offers them.
-var Kinds = []string{"http", "tcp", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain", "host", "libp2p"}
+var Kinds = []string{"http", "tcp", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain", "host", "libp2p", "external"}
 
 // kindMinProtocol is the agent protocol minor each newer kind first appeared in.
 // Kinds not listed predate versioning and any agent core accepts can run them.

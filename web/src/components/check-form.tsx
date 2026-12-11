@@ -13,11 +13,11 @@ const sensitive = /(auth|token|secret|key|password|cookie|session|credential)/i;
 
 const placeholder: Record<Check["kind"], string> = {
   http: "https://example.com/health", tcp: "db.example.com:5432", tls: "example.com:443", dns: "example.com",
-  icmp: "db.internal", host: "cpu", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com", libp2p: "bootstrap.example.org",
+  icmp: "db.internal", host: "cpu", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com", libp2p: "bootstrap.example.org", external: "nightly backup job (optional note)",
 };
 const kindLabels: Record<Check["kind"], string> = {
   http: "HTTP(S)", tcp: "TCP", tls: "TLS certificate", dns: "DNS", icmp: "Ping (ICMP)", smtp: "SMTP mail server", grpc: "gRPC health",
-  postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry", host: "Host usage", libp2p: "libp2p peers",
+  postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry", host: "Host usage", libp2p: "libp2p peers", external: "Pushed result (script, cron job, function)",
 };
 const kindHelp: Partial<Record<Check["kind"], string>> = {
   icmp: "A hostname or IP, with no port. Needs the agent host to allow unprivileged ping; the agent never uses raw sockets.",
@@ -27,6 +27,7 @@ const kindHelp: Partial<Record<Check["kind"], string>> = {
   redis: "Sends PING. A password-protected server still counts as up.",
   domain: "The bare domain name. Registration expiry is read from the registry (RDAP), at most hourly.",
   libp2p: "A hostname with a _dnsaddr record (or a multiaddr). Every listed peer is dialled over TCP and asked to identify itself. Needs a current agent; peers that only offer QUIC or websockets are counted as unsupported, not down.",
+  external: "Nothing is probed. Your script, cron job or function posts ok, warning or critical to this check. If it goes quiet for twice the interval, it alerts.",
   host: "Usage of the machine an agent runs on. CPU and memory need a Linux agent; disk works on Linux and macOS.",
 };
 // Config keys each kind's fields own. Anything else already stored on a check
@@ -42,16 +43,19 @@ const managedKeys: Record<string, string[]> = {
   domain: ["warn_days"],
   host: ["max_percent"],
   libp2p: ["min_up", "min_peers"],
+  external: [],
 };
 
 interface Props {
   services: Service[];
   existing?: Check; // edit mode
   onDone: () => void;
+  /** Called instead of onDone when creating a check that has a token to show once. */
+  onToken?: (t: { check: string; token: string; url: string }) => void;
   onCancel: () => void;
 }
 
-export function CheckForm({ services, existing, onDone, onCancel }: Props) {
+export function CheckForm({ services, existing, onDone, onToken, onCancel }: Props) {
   const cfg = (existing?.config ?? {}) as Record<string, unknown>;
   const [f, setF] = useState({
     name: existing?.name ?? "", kind: (existing?.kind ?? "http") as Check["kind"], target: existing?.target ?? "",
@@ -208,7 +212,11 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
         } else if (f.runFrom.startsWith("loc:")) {
           extra.agent_selector = { hosted_location: f.runFrom.slice(4) };
         }
-        await api("POST", "/checks", { ...body, ...extra, kind: f.kind, target, service_id: f.service || services[0]?.id });
+        const made = await api<{ result_token?: string; result_url?: string }>("POST", "/checks", { ...body, ...extra, kind: f.kind, target, service_id: f.service || services[0]?.id });
+        if (made.result_token && onToken) {
+          onToken({ check: f.name, token: made.result_token, url: made.result_url ?? "" });
+          return;
+        }
       }
       onDone();
     } catch (x) {
@@ -237,7 +245,7 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
       <Field label="Name">{(id) => <Input id={id} required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />}</Field>
       <div className="grid grid-cols-2 gap-3">
         <Field label="Type">{(id) => <Select id={id} disabled={!!existing} value={f.kind} onChange={(e) => { const kind = e.target.value as Check["kind"]; setF({ ...f, kind, interval: kind === "domain" ? "86400" : f.kind === "domain" ? "60" : f.interval }); }}>{(Object.keys(kindLabels) as Check["kind"][]).map((k) => <option key={k} value={k}>{kindLabels[k]}</option>)}</Select>}</Field>
-        <Field label="Every (seconds)">{(id) => <Input id={id} type="number" min={f.kind === "domain" ? 3600 : 10} value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })} />}</Field>
+        <Field label={f.kind === "external" ? "Expect a result every (seconds)" : "Every (seconds)"}>{(id) => <Input id={id} type="number" min={f.kind === "domain" ? 3600 : f.kind === "external" ? 30 : 10} value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })} />}</Field>
       </div>
       {f.kind === "host" && !existing ? (
         <div className="space-y-3">
@@ -249,11 +257,11 @@ export function CheckForm({ services, existing, onDone, onCancel }: Props) {
           <p className="text-xs text-slate-500">{kindHelp.host}</p>
         </div>
       ) : (
-      <Field label="Target" hint={existing ? "The target cannot be changed; create a new check instead." : http ? "Do not put credentials in the URL; use Authentication below." : kindHelp[f.kind]}>
-        {(id) => <Input id={id} required disabled={!!existing} placeholder={placeholder[f.kind]} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />}
+      <Field label={f.kind === "external" ? "Note" : "Target"} hint={existing ? "The target cannot be changed; create a new check instead." : http ? "Do not put credentials in the URL; use Authentication below." : kindHelp[f.kind]}>
+        {(id) => <Input id={id} required={f.kind !== "external"} disabled={!!existing} placeholder={placeholder[f.kind]} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />}
       </Field>
       )}
-      {!existing && f.kind !== "host" && f.kind !== "libp2p" && hostedData && hostedData.locations.length > 0 && (
+      {!existing && f.kind !== "host" && f.kind !== "libp2p" && f.kind !== "external" && hostedData && hostedData.locations.length > 0 && (
         <Field label="Run from" hint={f.runFrom === "own" ? "Your own agents, or any agent that can reach the target." : "Shared locations only reach public addresses you have verified, at most once a minute. Turn locations on and verify domains from the Agents page."}>
           {(id) => (
             <Select id={id} value={f.runFrom} onChange={(e) => setF({ ...f, runFrom: e.target.value })}>

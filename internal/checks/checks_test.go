@@ -584,7 +584,7 @@ func TestMinProtocolSQLAgreesWithMinProtocol(t *testing.T) {
 	// change to one that is not reflected in the other cannot slip through.
 	for _, k := range Kinds {
 		want := MinProtocol(k)
-		if k == "http" || k == "tcp" || k == "tls" || k == "dns" {
+		if k == "http" || k == "tcp" || k == "tls" || k == "dns" || k == "external" {
 			if want != 0 {
 				t.Errorf("%s predates versioning and must be runnable by any accepted agent, got %d", k, want)
 			}

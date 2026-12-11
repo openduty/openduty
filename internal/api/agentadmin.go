@@ -163,6 +163,8 @@ func validateTarget(kind, target string) error {
 		default:
 			return fmt.Errorf("host target must be cpu, memory or disk:/absolute/path")
 		}
+	case "external":
+		// Not probed: handled by createExternalCheck.
 	case "dns", "icmp", "domain":
 		// A bare hostname. ICMP also takes an IP literal, which may contain colons (IPv6).
 		if kind == "icmp" && net.ParseIP(target) != nil {
@@ -181,6 +183,9 @@ func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 	var in checkIn
 	if err := decodeBody(r, &in); err != nil || in.ServiceID == "" || in.Name == "" {
 		return nil, 0, bad("service_id, name, kind and target are required")
+	}
+	if in.Kind == "external" {
+		return s.createExternalCheck(ctx, tx, in)
 	}
 	if err := validateTarget(in.Kind, in.Target); err != nil {
 		return nil, 0, bad(err.Error())

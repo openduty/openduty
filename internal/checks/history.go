@@ -222,7 +222,7 @@ func CheckHistory(ctx context.Context, tx tenancy.TenantTx, checkID, rangeName s
 	}
 	h := compute(samples, quorum, rng, now)
 
-	fr, err := tx.Query(ctx, `SELECT r.ts, a.name, r.error FROM check_result r JOIN agent a ON a.id = r.agent_id
+	fr, err := tx.Query(ctx, `SELECT r.ts, coalesce(a.name, 'external'), r.error FROM check_result r LEFT JOIN agent a ON a.id = r.agent_id
 	    WHERE r.check_id = $1::uuid AND NOT r.ok AND r.ts >= $2 ORDER BY r.ts DESC LIMIT 20`, checkID, now.Add(-rng.Window))
 	if err != nil {
 		return History{}, err

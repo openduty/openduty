@@ -356,6 +356,7 @@ func handlers(engine *incident.Engine, store *tenancy.Store) map[string]timerq.H
 	h[heartbeat.OverrunTimerKind] = heartbeat.OverrunHandler(engine)
 	h[investigate.TimerEvidenceExpiry] = investigate.ExpireHandler
 	h[checks.TimerLiveness] = checks.LivenessHandler(engine.Raiser())
+	h[checks.TimerExternal] = checks.ExternalFreshnessHandler(engine.Raiser())
 	h[checks.TimerSLO] = checks.SLOHandler(engine.Raiser())
 	if api := githubClient(); api != nil {
 		h[github.TimerEvidence] = github.EvidenceHandler(api)

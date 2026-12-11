@@ -239,7 +239,7 @@ export interface Agent {
 export interface Check {
   id: string;
   name: string;
-  kind: "http" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host" | "libp2p";
+  kind: "http" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host" | "libp2p" | "external";
   target: string;
   state: string;
   confirm_quorum: number;

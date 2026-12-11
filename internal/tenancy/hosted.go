@@ -1,6 +1,11 @@
 package tenancy
 
-import "context"
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+)
 
 // HostedTenants lists the organizations that enabled a hosted location.
 func (s *Store) HostedTenants(ctx context.Context, location string) ([]string, error) {
@@ -26,4 +31,14 @@ func (s *Store) HostedIssueEnrolment(ctx context.Context, location, orgID string
 	var ok bool
 	err := s.pool.QueryRow(ctx, `SELECT hosted_issue_enrolment($1, $2::uuid, $3)`, location, orgID, tokenHash).Scan(&ok)
 	return ok, err
+}
+
+// ResolveResultToken maps the SHA-256 of an external check's result token to (org, check).
+// ok is false for an unknown token or a disabled check.
+func (s *Store) ResolveResultToken(ctx context.Context, tokenHash []byte) (orgID, checkID string, ok bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT org_id::text, check_id::text FROM resolve_result_token($1)`, tokenHash).Scan(&orgID, &checkID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	return orgID, checkID, err == nil, err
 }
