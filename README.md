@@ -70,6 +70,7 @@ database records it can send that one page twice, never zero times.
 - [Change events: show deploys next to incidents](guides/changes.md)
 - [Hosted locations: shared agents that check your public sites](guides/hosted-locations.md)
 - [External checks: let any script or job report its own result](guides/external-checks.md)
+- [Building plugins: the full reference, recipes in six languages and platforms, testing and security](guides/building-plugins.md)
 - [SMS, voice and LLM explanations](guides/notifications.md)
 
 ## Develop

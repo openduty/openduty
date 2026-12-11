@@ -3,6 +3,7 @@
 Sometimes the thing you want to watch is not something an agent can probe: a nightly backup, a data pipeline,
 a certificate renewal job, a queue depth, a business metric. An **external check** lets any script, cron job
 or function report the result itself. OpenDuty never runs your code; it only receives the answer.
+Writing a plugin? The full reference, with recipes and testing, is in [Building plugins](building-plugins.md).
 
 1. **Checks → New check → Pushed result.** Give it a name, the service that owns it, and **how often you expect
    a result** (30 seconds to 24 hours).
