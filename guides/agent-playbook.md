@@ -150,6 +150,11 @@ POST /api/v1/services
 -> {"id": "<service id>", "ingest_token": "odk_…"}
 ```
 
+To change who is paged for an existing service: `PATCH /api/v1/services/<service id>`
+`{"escalation_policy_id": "<policy id>"}`. The policy must exist in this organization and have at least one step
+(`404` / `400` otherwise). New incidents use the new policy; incidents already open keep the one they were paged
+with. The change is audit-logged as `service.escalation_policy_change`. **Ask first**: it changes who gets paged.
+
 `slug` is lowercase letters, digits and dashes. `runbook_url` is optional. The `ingest_token` is how monitoring
 tools send alerts to this service. It is shown now; `POST /api/v1/services/<id>/tokens` issues a new one later.
 
@@ -354,8 +359,8 @@ Undoing is possible but guarded:
 - **Escalation policies** can be deleted only when no service uses them and no incident was paged with them.
   **Schedules** only when no policy step targets them.
 - **Can be deleted:** heartbeats, SLOs, alert rules, maintenance windows, status pages, inbound mappings, overrides.
-- **A service cannot be moved to another escalation policy through the API.** Create the service with the right
-  policy.
+- **A service can be moved to another escalation policy** with `PATCH /api/v1/services/<id>`
+  `{"escalation_policy_id": "<policy id>"}` (see 4.1). This changes who is paged, so ask first (rule 1).
 - **Agent identities and scoped tokens do not exist yet** ([#81](https://github.com/openduty/openduty/issues/81)).
   You act as a member. Every change you make is attributed to that member in the audit log.
 - **There is no OpenAPI description yet.** This document and the guides are the contract.

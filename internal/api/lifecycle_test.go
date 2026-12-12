@@ -363,3 +363,141 @@ func TestDeletingPoliciesAndSchedules(t *testing.T) {
 	other := newEnv(t)
 	other.call("DELETE", "/api/v1/escalation-policies/"+e.policy, other.token, nil, 404, nil)
 }
+
+// ---- moving a service to another escalation policy ----
+
+func (e *env) newPolicy(name string) string {
+	e.t.Helper()
+	var p struct{ ID string }
+	e.call("POST", "/api/v1/escalation-policies", e.token, map[string]any{"name": uniq(name), "steps": []map[string]any{
+		{"delay_seconds": 0, "target_kind": "user", "target_id": e.user}}}, 201, &p)
+	return p.ID
+}
+
+func (e *env) servicePolicy(id string) string {
+	e.t.Helper()
+	var l struct {
+		Services []struct {
+			ID                 string `json:"id"`
+			EscalationPolicyID string `json:"escalation_policy_id"`
+		} `json:"services"`
+	}
+	e.call("GET", "/api/v1/services", e.token, nil, 200, &l)
+	for _, s := range l.Services {
+		if s.ID == id {
+			return s.EscalationPolicyID
+		}
+	}
+	e.t.Fatal("service not listed")
+	return ""
+}
+
+func (e *env) incidentPolicy(id string) (p string) {
+	e.t.Helper()
+	e.ownerExec(func(c *pgx.Conn) {
+		if err := c.QueryRow(context.Background(), `SELECT escalation_policy_id::text FROM incident WHERE id = $1::uuid`, id).Scan(&p); err != nil {
+			e.t.Fatal(err)
+		}
+	})
+	return
+}
+
+func TestAServiceCanBeMovedToAnotherEscalationPolicy(t *testing.T) {
+	e := newEnv(t)
+	other := e.newPolicy("second")
+	before := e.openIncidentTitled(uniq("before-move"))
+	if e.incidentPolicy(before) != e.policy {
+		t.Fatal("the incident was not opened on the service's policy")
+	}
+
+	var out struct{ Status, Note string }
+	e.call("PATCH", "/api/v1/services/"+e.svc, e.token, map[string]any{"escalation_policy_id": other}, 200, &out)
+	if out.Status != "updated" || !strings.Contains(out.Note, "already open keep") {
+		t.Fatalf("%+v", out)
+	}
+	if e.servicePolicy(e.svc) != other {
+		t.Fatal("the service still points at the old policy")
+	}
+	// An incident that is already open keeps the policy it was paged with; a new one uses the new policy.
+	if got := e.incidentPolicy(before); got != e.policy {
+		t.Fatalf("an open incident was rerouted to %s", got)
+	}
+	after := e.openIncidentTitled(uniq("after-move"))
+	if got := e.incidentPolicy(after); got != other {
+		t.Fatalf("a new incident used %s, want the new policy %s", got, other)
+	}
+
+	// The change is in the audit log, with who and from/to, on top of the generic request entry.
+	var detail string
+	e.ownerExec(func(c *pgx.Conn) {
+		if err := c.QueryRow(context.Background(), `SELECT detail_json::text FROM audit_log WHERE action = 'service.escalation_policy_change' AND subject = $1 ORDER BY id DESC LIMIT 1`, e.svc).Scan(&detail); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(detail, e.policy) || !strings.Contains(detail, other) {
+		t.Fatalf("audit detail %q", detail)
+	}
+
+	// Other fields still change on their own, and leaving the policy out keeps it.
+	e.call("PATCH", "/api/v1/services/"+e.svc, e.token, map[string]any{"name": "renamed " + uniq("n")}, 200, nil)
+	if e.servicePolicy(e.svc) != other {
+		t.Fatal("renaming changed the policy")
+	}
+	// Setting the same policy again is fine and is not recorded as a change.
+	var n0, n1 int
+	count := func(n *int) {
+		e.ownerExec(func(c *pgx.Conn) {
+			_ = c.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE action = 'service.escalation_policy_change' AND subject = $1`, e.svc).Scan(n)
+		})
+	}
+	count(&n0)
+	out.Note = ""
+	e.call("PATCH", "/api/v1/services/"+e.svc, e.token, map[string]any{"escalation_policy_id": other}, 200, &out)
+	count(&n1)
+	if n1 != n0 || out.Note != "" {
+		t.Fatalf("a no-op move was recorded: %d -> %d, note %q", n0, n1, out.Note)
+	}
+	// Name and policy together are one update.
+	e.call("PATCH", "/api/v1/services/"+e.svc, e.token, map[string]any{"name": "both " + uniq("n"), "escalation_policy_id": e.policy}, 200, nil)
+	if e.servicePolicy(e.svc) != e.policy {
+		t.Fatal("the combined update lost the policy")
+	}
+}
+
+func TestMovingAServiceToAnUnusablePolicyIsRefused(t *testing.T) {
+	e := newEnv(t)
+	foreign := newEnv(t)
+	foreignPolicy := foreign.newPolicy("theirs")
+	var empty string
+	e.ownerExec(func(c *pgx.Conn) {
+		if err := c.QueryRow(context.Background(), `INSERT INTO escalation_policy (org_id, name) VALUES ($1::uuid, $2) RETURNING id::text`, e.org, uniq("empty")).Scan(&empty); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for name, c := range map[string]struct {
+		id   string
+		want int
+	}{
+		"another organization's policy": {foreignPolicy, 404},
+		"a policy that does not exist":  {"11111111-2222-3333-4444-555555555555", 404},
+		"not an id":                     {"nope", 400},
+		"an empty string":               {"", 400},
+		"a policy with no steps":        {empty, 400},
+	} {
+		e.call("PATCH", "/api/v1/services/"+e.svc, e.token, map[string]any{"escalation_policy_id": c.id}, c.want, nil)
+		if e.servicePolicy(e.svc) != e.policy {
+			t.Fatalf("%s: the service was moved", name)
+		}
+	}
+	// Roles and unknown services.
+	_, _, viewer := e.newMember("viewer")
+	_, _, responder := e.newMember("responder")
+	other := e.newPolicy("third")
+	e.call("PATCH", "/api/v1/services/"+e.svc, viewer, map[string]any{"escalation_policy_id": other}, 403, nil)
+	e.call("PATCH", "/api/v1/services/"+e.svc, responder, map[string]any{"escalation_policy_id": other}, 403, nil)
+	e.call("PATCH", "/api/v1/services/11111111-2222-3333-4444-555555555555", e.token, map[string]any{"escalation_policy_id": other}, 404, nil)
+	e.call("PATCH", "/api/v1/services/"+e.svc, "", map[string]any{"escalation_policy_id": other}, 401, nil)
+	if e.servicePolicy(e.svc) != e.policy {
+		t.Fatal("a refused request moved the service")
+	}
+}

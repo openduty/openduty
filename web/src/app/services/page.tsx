@@ -78,7 +78,7 @@ export default function Services() {
       </div>
 
       <NewService open={svcOpen} onClose={() => setSvcOpen(false)} policies={policies} onDone={() => { setSvcOpen(false); mutate(); }} />
-      <EditService svc={editSvc} onClose={() => setEditSvc(null)} onDone={() => { setEditSvc(null); mutate(); }} />
+      <EditService svc={editSvc} policies={policies} onClose={() => setEditSvc(null)} onDone={() => { setEditSvc(null); mutate(); }} />
       <NewPolicy open={polOpen} onClose={() => setPolOpen(false)} onDone={() => { setPolOpen(false); mutatePol(); }} />
       <Modal open={!!token} onClose={() => setToken(null)} title={`Ingest token for ${token?.service}`}>
         <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">Copy this now. It is shown once and only its hash is stored.</p>
@@ -113,23 +113,26 @@ function NewService({ open, onClose, policies, onDone }: { open: boolean; onClos
   );
 }
 
-function EditService({ svc, onClose, onDone }: { svc: Service | null; onClose: () => void; onDone: () => void }) {
+function EditService({ svc, policies, onClose, onDone }: { svc: Service | null; policies: Policy[]; onClose: () => void; onDone: () => void }) {
   // Keyed on the service so the fields reset when a different one is opened.
-  return <Modal open={!!svc} onClose={onClose} title={svc ? `Edit ${svc.name}` : "Edit service"}>{svc && <EditServiceForm key={svc.id} svc={svc} onClose={onClose} onDone={onDone} />}</Modal>;
+  return <Modal open={!!svc} onClose={onClose} title={svc ? `Edit ${svc.name}` : "Edit service"}>{svc && <EditServiceForm key={svc.id} svc={svc} policies={policies} onClose={onClose} onDone={onDone} />}</Modal>;
 }
 
-function EditServiceForm({ svc, onClose, onDone }: { svc: Service; onClose: () => void; onDone: () => void }) {
-  const [f, setF] = useState({ name: svc.name, runbook: svc.runbook_url, auto: svc.auto_resolve });
+function EditServiceForm({ svc, policies, onClose, onDone }: { svc: Service; policies: Policy[]; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({ name: svc.name, runbook: svc.runbook_url, auto: svc.auto_resolve, policy: svc.escalation_policy_id });
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   return (
     <form className="space-y-4" onSubmit={async (e) => {
       e.preventDefault(); setBusy(true); setErr(null);
-      try { await api("PATCH", `/services/${svc.id}`, { name: f.name, runbook_url: f.runbook, auto_resolve: f.auto }); onDone(); }
+      try { await api("PATCH", `/services/${svc.id}`, { name: f.name, runbook_url: f.runbook, auto_resolve: f.auto, ...(f.policy !== svc.escalation_policy_id ? { escalation_policy_id: f.policy } : {}) }); onDone(); }
       catch (x) { setErr(x); } finally { setBusy(false); }
     }}>
       {err !== null && <ErrorNote error={err} />}
       <Field label="Name">{(id) => <Input id={id} required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />}</Field>
+      <Field label="Escalation policy" hint="Who is paged. New incidents use the policy chosen here; incidents already open keep the one they were paged with.">
+        {(id) => <Select id={id} value={f.policy} onChange={(e) => setF({ ...f, policy: e.target.value })}>{policies.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</Select>}
+      </Field>
       <Field label="Runbook link" hint="Shown on this service's incidents. Leave empty for none.">{(id) => <Input id={id} type="url" placeholder="https://wiki.example.com/runbooks/checkout" value={f.runbook} onChange={(e) => setF({ ...f, runbook: e.target.value })} />}</Field>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.auto} onChange={(e) => setF({ ...f, auto: e.target.checked })} />Resolve incidents automatically when the source says the problem is gone</label>
       <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy}>Save</Button></div>

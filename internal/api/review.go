@@ -39,11 +39,12 @@ func validateRunbookURL(raw string) error {
 	return nil
 }
 
-func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, userID string, r *http.Request) (any, int, error) {
 	var in struct {
-		Name        *string `json:"name"`
-		AutoResolve *bool   `json:"auto_resolve"`
-		RunbookURL  *string `json:"runbook_url"` // "" clears it
+		Name               *string `json:"name"`
+		AutoResolve        *bool   `json:"auto_resolve"`
+		RunbookURL         *string `json:"runbook_url"`          // "" clears it
+		EscalationPolicyID *string `json:"escalation_policy_id"` // who gets paged from now on
 	}
 	if err := decodeBody(r, &in); err != nil {
 		return nil, 0, bad("invalid body")
@@ -56,6 +57,19 @@ func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, _ strin
 			return nil, 0, bad(err.Error())
 		}
 	}
+	// Moving a service to another escalation policy changes who is paged for new incidents. An incident keeps the
+	// policy it was opened with (it records it), so one that is already open is not rerouted half way through.
+	var oldPolicy, newPolicy, newPolicyName string
+	if in.EscalationPolicyID != nil {
+		var err error
+		newPolicy, newPolicyName, err = policyForService(ctx, tx, *in.EscalationPolicyID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if err := tx.QueryRow(ctx, `SELECT escalation_policy_id::text FROM service WHERE id = $1::uuid FOR UPDATE`, r.PathValue("id")).Scan(&oldPolicy); err != nil {
+			return nil, 0, notFound("service not found")
+		}
+	}
 	// runbook_url: an absent field keeps the value, an empty string clears it.
 	set := in.RunbookURL != nil
 	var val any
@@ -63,14 +77,42 @@ func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, _ strin
 		val = nilIfEmpty(*in.RunbookURL)
 	}
 	tag, err := tx.Exec(ctx, `UPDATE service SET name = coalesce($2, name), auto_resolve = coalesce($3, auto_resolve),
-	      runbook_url = CASE WHEN $4 THEN $5 ELSE runbook_url END WHERE id = $1::uuid`, r.PathValue("id"), in.Name, in.AutoResolve, set, val)
+	      runbook_url = CASE WHEN $4 THEN $5 ELSE runbook_url END,
+	      escalation_policy_id = coalesce($6::uuid, escalation_policy_id) WHERE id = $1::uuid`,
+		r.PathValue("id"), in.Name, in.AutoResolve, set, val, nilIfEmpty(newPolicy))
 	if err != nil {
 		return nil, 0, bad("service id is not valid")
 	}
 	if tag.RowsAffected() == 0 {
 		return nil, 0, notFound("service not found")
 	}
-	return map[string]any{"status": "updated"}, http.StatusOK, nil
+	out := map[string]any{"status": "updated"}
+	if newPolicy != "" && newPolicy != oldPolicy {
+		out["note"] = "new incidents use the new escalation policy; incidents already open keep the one they were paged with"
+		if err := tx.Audit(ctx, "user:"+userID, "service.escalation_policy_change", r.PathValue("id"),
+			map[string]any{"from": oldPolicy, "to": newPolicy, "to_name": newPolicyName}); err != nil {
+			return nil, 0, err
+		}
+	}
+	return out, http.StatusOK, nil
+}
+
+// policyForService checks that a policy can be given to a service: it is a well-formed id, belongs to this
+// organization (another organization's policy is invisible, so it is "not found"), and has a step, because a
+// service on an empty policy would open incidents that page nobody.
+func policyForService(ctx context.Context, tx tenancy.TenantTx, id string) (policyID, name string, err error) {
+	if !uuidRE.MatchString(strings.ToLower(id)) {
+		return "", "", bad("escalation_policy_id is not a valid id")
+	}
+	var steps int
+	if err := tx.QueryRow(ctx, `SELECT p.id::text, p.name, (SELECT count(*) FROM escalation_step st WHERE st.policy_id = p.id)
+	                              FROM escalation_policy p WHERE p.id = $1::uuid`, id).Scan(&policyID, &name, &steps); err != nil {
+		return "", "", notFound("escalation policy not found")
+	}
+	if steps == 0 {
+		return "", "", bad("that escalation policy has no steps, so it would page nobody")
+	}
+	return policyID, name, nil
 }
 
 // actorName turns "user:<id>" into the person's name and leaves system actors ("alert:api") alone.
