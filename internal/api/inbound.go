@@ -159,6 +159,8 @@ func (s *Server) handleInbound(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, status, msg)
 	case ignored:
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ignored"})
+	case res.Status == incident.StatusArchived:
+		httpErr(w, http.StatusConflict, archivedAlertMsg)
 	default:
 		writeJSON(w, http.StatusAccepted, map[string]any{"status": res.Status, "dedup_key": res.DedupKey, "incident_id": res.IncidentID})
 	}

@@ -190,6 +190,9 @@ func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 	if err := validateTarget(in.Kind, in.Target); err != nil {
 		return nil, 0, bad(err.Error())
 	}
+	if err := requireActiveService(ctx, tx, in.ServiceID); err != nil {
+		return nil, 0, err
+	}
 	if in.IntervalSeconds == 0 {
 		in.IntervalSeconds = 60
 		if in.Kind == "domain" {
@@ -400,6 +403,14 @@ func (s *Server) updateCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 		return nil, 0, bad("could not update check (duplicate name, or timeout must be below the interval)")
 	}
 	if in.Enabled != nil {
+		if *in.Enabled {
+			var svc string
+			if err := tx.QueryRow(ctx, `SELECT service_id::text FROM check_def WHERE id = $1::uuid`, id).Scan(&svc); err == nil {
+				if err := requireActiveService(ctx, tx, svc); err != nil {
+					return nil, 0, err
+				}
+			}
+		}
 		if err := s.setCheckEnabled(ctx, tx, id, *in.Enabled); err != nil {
 			return nil, 0, err
 		}

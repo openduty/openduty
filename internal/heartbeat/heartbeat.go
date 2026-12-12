@@ -159,16 +159,19 @@ func Handler(eng *incident.Engine) timerq.Handler {
 	return func(ctx context.Context, h timerq.Handle) (timerq.Outcome, error) {
 		var svc, nm string
 		var state string
-		var overdue bool
+		var overdue, paused bool
 		var wait float64
 		err := h.Tx.QueryRow(ctx, `SELECT service_id::text, name, state, expected_by <= now(),
-		        greatest(extract(epoch FROM expected_by - now()), 0)::float8 FROM heartbeat WHERE id = $1::uuid`,
-			h.Timer.SubjectID).Scan(&svc, &nm, &state, &overdue, &wait)
+		        greatest(extract(epoch FROM expected_by - now()), 0)::float8, paused_by_archive FROM heartbeat WHERE id = $1::uuid`,
+			h.Timer.SubjectID).Scan(&svc, &nm, &state, &overdue, &wait, &paused)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return timerq.Done, nil // deleted
 		}
 		if err != nil {
 			return timerq.Done, err
+		}
+		if paused { // the service is archived: nothing is expected, nothing alerts
+			return timerq.RescheduleAfter(time.Minute), nil
 		}
 		if !overdue {
 			return timerq.RescheduleAfter(time.Duration(wait*float64(time.Second)) + 200*time.Millisecond), nil

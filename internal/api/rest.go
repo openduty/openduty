@@ -312,10 +312,23 @@ func (s *Server) resolveIncident(ctx context.Context, tx tenancy.TenantTx, uid s
 
 // ---- services ----
 
-func (s *Server) listServices(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
+// listServices lists the active services. ?archived=include adds the archived ones (each marked), ?archived=only
+// lists just those. Archived services are left out of pickers by default.
+func (s *Server) listServices(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	filter := ""
+	switch r.URL.Query().Get("archived") {
+	case "", "no":
+		filter = "WHERE archived_at IS NULL"
+	case "include", "all":
+	case "only":
+		filter = "WHERE archived_at IS NOT NULL"
+	default:
+		return nil, 0, bad("archived must be include, only or omitted")
+	}
 	rows, err := tx.Query(ctx, `SELECT id::text, name, slug, escalation_policy_id::text, auto_resolve, coalesce(runbook_url,''), hold_max_seconds,
-	       coalesce((SELECT array_agg(d.upstream_id::text ORDER BY d.upstream_id) FROM service_dependency d WHERE d.service_id = service.id), '{}')
-	  FROM service ORDER BY name`)
+	       coalesce((SELECT array_agg(d.upstream_id::text ORDER BY d.upstream_id) FROM service_dependency d WHERE d.service_id = service.id), '{}'),
+	       archived_at
+	  FROM service `+filter+` ORDER BY name`)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -326,11 +339,12 @@ func (s *Server) listServices(ctx context.Context, tx tenancy.TenantTx, _ string
 		var auto bool
 		var hold int
 		var deps []string
-		if err := rows.Scan(&id, &name, &slug, &pol, &auto, &runbook, &hold, &deps); err != nil {
+		var archivedAt *time.Time
+		if err := rows.Scan(&id, &name, &slug, &pol, &auto, &runbook, &hold, &deps, &archivedAt); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, map[string]any{"id": id, "name": name, "slug": slug, "escalation_policy_id": pol, "auto_resolve": auto, "runbook_url": runbook,
-			"hold_max_seconds": hold, "depends_on": deps})
+			"hold_max_seconds": hold, "depends_on": deps, "archived": archivedAt != nil, "archived_at": archivedAt})
 	}
 	return map[string]any{"services": out}, http.StatusOK, rows.Err()
 }

@@ -10,7 +10,8 @@ import { useAuth } from "@/lib/auth";
 
 export default function Services() {
   const { me } = useAuth();
-  const { data, error, mutate } = useSWR<{ services: Service[] }>("/services", fetcher);
+  const [showArchived, setShowArchived] = useState(false);
+  const { data, error, mutate } = useSWR<{ services: Service[] }>(showArchived ? "/services?archived=include" : "/services", fetcher);
   const { data: pol, mutate: mutatePol } = useSWR<{ escalation_policies: Policy[] }>("/escalation-policies", fetcher);
   const [svcOpen, setSvcOpen] = useState(false);
   const [editSvc, setEditSvc] = useState<Service | null>(null);
@@ -29,19 +30,30 @@ export default function Services() {
     }
   }
 
+  async function archive(s: Service, on: boolean) {
+    if (on && !confirm(`Archive ${s.name}? It is hidden from lists, takes no new alerts, and its checks and heartbeats are paused. History is kept, and you can unarchive it later.`)) return;
+    try {
+      await api("PATCH", `/services/${s.id}`, { archived: on });
+      toast(on ? "Service archived" : "Service unarchived");
+      mutate();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Failed", "err");
+    }
+  }
+
   return (
     <>
       <PageHeader
         title="Services"
         description="Each service has an escalation policy and its own ingest tokens."
-        actions={me.can.manage && <Button onClick={() => setSvcOpen(true)}><Plus className="h-4 w-4" />New service</Button>}
+        actions={<div className="flex items-center gap-3"><label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />Show archived</label>{me.can.manage && <Button onClick={() => setSvcOpen(true)}><Plus className="h-4 w-4" />New service</Button>}</div>}
       />
       <Card>
         {error ? <div className="p-4"><ErrorNote error={error} /></div> : !data ? <Spinner /> : data.services.length === 0 ? (
           <EmptyState title="No services yet">Create an escalation policy, then a service to start receiving alerts.</EmptyState>
         ) : (
           <DataTable rows={data.services} rowKey={(s) => s.id} columns={[
-            { header: "Service", sort: (s) => s.name, cell: (s) => <><p className="font-medium">{s.name}</p><p className="font-mono text-xs text-slate-500">{s.slug}</p></> },
+            { header: "Service", sort: (s) => s.name, cell: (s) => <><p className={s.archived ? "font-medium text-slate-500" : "font-medium"}>{s.name} {s.archived && <Badge>Archived</Badge>}</p><p className="font-mono text-xs text-slate-500">{s.slug}</p></> },
             { header: "Escalation policy", sort: (s) => polName.get(s.escalation_policy_id), cell: (s) => polName.get(s.escalation_policy_id) ?? "—" },
             { header: "Runbook", sort: (s) => s.runbook_url, cell: (s) => s.runbook_url
               ? <a href={s.runbook_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-500 hover:underline">Open<ExternalLink className="h-3 w-3" aria-hidden /></a>
@@ -49,8 +61,13 @@ export default function Services() {
             { header: "Auto-resolve", sort: (s) => s.auto_resolve, cell: (s) => (s.auto_resolve ? <Badge tone="green">On</Badge> : <Badge>Off</Badge>) },
             { header: "", className: "text-right whitespace-nowrap", cell: (s) => me.can.manage && (
               <>
-                <Button variant="ghost" size="sm" onClick={() => setEditSvc(s)}>Edit</Button>
-                <Button variant="secondary" size="sm" onClick={() => mint(s)}>New ingest token</Button>
+                {s.archived ? <Button variant="secondary" size="sm" onClick={() => archive(s, false)}>Unarchive</Button> : (
+                  <>
+                    <Button variant="ghost" size="sm" onClick={() => setEditSvc(s)}>Edit</Button>
+                    <Button variant="ghost" size="sm" onClick={() => archive(s, true)}>Archive</Button>
+                    <Button variant="secondary" size="sm" onClick={() => mint(s)}>New ingest token</Button>
+                  </>
+                )}
               </>
             ) },
           ]} />
@@ -78,7 +95,7 @@ export default function Services() {
       </div>
 
       <NewService open={svcOpen} onClose={() => setSvcOpen(false)} policies={policies} onDone={() => { setSvcOpen(false); mutate(); }} />
-      <EditService svc={editSvc} policies={policies} services={data?.services ?? []} onClose={() => setEditSvc(null)} onDone={() => { setEditSvc(null); mutate(); }} />
+      <EditService svc={editSvc} policies={policies} services={(data?.services ?? []).filter((x) => !x.archived)} onClose={() => setEditSvc(null)} onDone={() => { setEditSvc(null); mutate(); }} />
       <NewPolicy open={polOpen} onClose={() => setPolOpen(false)} onDone={() => { setPolOpen(false); mutatePol(); }} />
       <Modal open={!!token} onClose={() => setToken(null)} title={`Ingest token for ${token?.service}`}>
         <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">Copy this now. It is shown once and only its hash is stored.</p>

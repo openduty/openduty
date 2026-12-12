@@ -160,6 +160,10 @@ To stop downstream services paging while a shared one is down: `PATCH /api/v1/se
 `409`, an unknown or other-organization service `404`). It changes who is paged during an outage, so **ask first**.
 See [service dependencies](dependencies.md).
 
+To retire a service that has history (it cannot be deleted): `PATCH /api/v1/services/<id>` `{"archived": true}` (`false`
+restores it). It refuses new alerts with `409` and pauses its checks and heartbeats; it is refused while the service has an
+open incident. See [archiving](archiving-services.md). **Ask first.**
+
 `slug` is lowercase letters, digits and dashes. `runbook_url` is optional. The `ingest_token` is how monitoring
 tools send alerts to this service. It is shown now; `POST /api/v1/services/<id>/tokens` issues a new one later.
 

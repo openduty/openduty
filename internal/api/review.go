@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -47,6 +48,7 @@ func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, userID 
 		EscalationPolicyID *string   `json:"escalation_policy_id"` // who gets paged from now on
 		DependsOn          *[]string `json:"depends_on"`           // upstream services; replaces the whole list, [] clears it
 		HoldMaxSeconds     *int      `json:"hold_max_seconds"`     // longest a failure is held back while an upstream is down
+		Archived           *bool     `json:"archived"`             // true archives the service, false brings it back
 	}
 	if err := decodeBody(r, &in); err != nil {
 		return nil, 0, bad("invalid body")
@@ -87,6 +89,13 @@ func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, userID 
 		}
 		depsChanged = !sameSet(depsFrom, depsTo)
 	}
+	var archiveNote string
+	if in.Archived != nil {
+		var err error
+		if archiveNote, err = s.setServiceArchived(ctx, tx, userID, r.PathValue("id"), *in.Archived); err != nil {
+			return nil, 0, err
+		}
+	}
 	// runbook_url: an absent field keeps the value, an empty string clears it.
 	set := in.RunbookURL != nil
 	var val any
@@ -105,6 +114,9 @@ func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, userID 
 		return nil, 0, notFound("service not found")
 	}
 	out := map[string]any{"status": "updated"}
+	if archiveNote != "" {
+		out["note"] = archiveNote
+	}
 	if depsChanged {
 		if _, err := tx.Exec(ctx, `DELETE FROM service_dependency WHERE service_id = $1::uuid`, r.PathValue("id")); err != nil {
 			return nil, 0, err
@@ -355,4 +367,106 @@ func sameSet(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// setServiceArchived archives or unarchives a service. Archiving keeps all history. It is refused for the
+// organization's fallback service (alerts with nowhere else to go land there) and while the service has an open
+// incident: someone is being paged for it, and archiving would leave that page with no home. It pauses the
+// service's checks and heartbeats (remembering which it paused); unarchiving resumes exactly those.
+func (s *Server) setServiceArchived(ctx context.Context, tx tenancy.TenantTx, userID, id string, archive bool) (string, error) {
+	var name string
+	var was, fallback bool
+	if err := tx.QueryRow(ctx, `SELECT name, archived_at IS NOT NULL, EXISTS (SELECT 1 FROM org WHERE fallback_service_id = $1::uuid)
+	                              FROM service WHERE id = $1::uuid FOR UPDATE`, id).Scan(&name, &was, &fallback); err != nil {
+		return "", notFound("service not found")
+	}
+	if was == archive {
+		return "", nil
+	}
+	ids := func(q string) ([]string, error) {
+		rows, err := tx.Query(ctx, q, id)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var c string
+			if err := rows.Scan(&c); err != nil {
+				return nil, err
+			}
+			out = append(out, c)
+		}
+		return out, rows.Err()
+	}
+	if archive {
+		if fallback {
+			return "", conflict("this is the organization's fallback service, which receives alerts that have nowhere else to go, so it cannot be archived")
+		}
+		var open int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM incident WHERE service_id = $1::uuid AND state IN ('triggered','acknowledged','maintenance')`, id).Scan(&open); err != nil {
+			return "", err
+		}
+		if open > 0 {
+			return "", conflict(fmt.Sprintf("this service has %d open incident(s): resolve them first, then archive it", open))
+		}
+		if _, err := tx.Exec(ctx, `UPDATE service SET archived_at = now() WHERE id = $1::uuid`, id); err != nil {
+			return "", err
+		}
+		checkIDs, err := ids(`SELECT id::text FROM check_def WHERE service_id = $1::uuid AND enabled`)
+		if err != nil {
+			return "", err
+		}
+		for _, c := range checkIDs {
+			if err := s.setCheckEnabled(ctx, tx, c, false); err != nil {
+				return "", err
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE check_def SET paused_by_archive = true WHERE id = ANY($1::uuid[])`, checkIDs); err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE heartbeat SET paused_by_archive = true WHERE service_id = $1::uuid`, id); err != nil {
+			return "", err
+		}
+		if err := tx.Audit(ctx, "user:"+userID, "service.archive", id, map[string]any{"name": name, "checks_paused": len(checkIDs)}); err != nil {
+			return "", err
+		}
+		return "archived: it is hidden from lists, takes no alerts, and its checks and heartbeats are paused; history is kept", nil
+	}
+	if _, err := tx.Exec(ctx, `UPDATE service SET archived_at = NULL WHERE id = $1::uuid`, id); err != nil {
+		return "", err
+	}
+	checkIDs, err := ids(`SELECT id::text FROM check_def WHERE service_id = $1::uuid AND paused_by_archive`)
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE check_def SET paused_by_archive = false WHERE id = ANY($1::uuid[])`, checkIDs); err != nil {
+		return "", err
+	}
+	for _, c := range checkIDs {
+		if err := s.setCheckEnabled(ctx, tx, c, true); err != nil {
+			return "", err
+		}
+	}
+	// A heartbeat starts a fresh period now, so it does not alert for the time the service was archived.
+	if _, err := tx.Exec(ctx, `UPDATE heartbeat SET paused_by_archive = false, state = 'new',
+	      expected_by = now() + make_interval(secs => interval_seconds + grace_seconds) WHERE service_id = $1::uuid AND paused_by_archive`, id); err != nil {
+		return "", err
+	}
+	if err := tx.Audit(ctx, "user:"+userID, "service.unarchive", id, map[string]any{"name": name, "checks_resumed": len(checkIDs)}); err != nil {
+		return "", err
+	}
+	return "unarchived: its checks and heartbeats are running again", nil
+}
+
+// requireActiveService refuses to attach new things (checks, heartbeats) to an archived service.
+func requireActiveService(ctx context.Context, tx tenancy.TenantTx, serviceID string) error {
+	var archived bool
+	if err := tx.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM service WHERE id = $1::uuid`, serviceID).Scan(&archived); err != nil {
+		return nil // an unknown or malformed id is reported by the caller's own validation
+	}
+	if archived {
+		return conflict("this service is archived: unarchive it before adding checks or heartbeats to it")
+	}
+	return nil
 }

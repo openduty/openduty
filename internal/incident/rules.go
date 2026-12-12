@@ -9,6 +9,9 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
+// StatusArchived is returned when the service is archived: the alert was not recorded.
+const StatusArchived = "archived"
+
 // StatusFiltered is returned when a suppress rule dropped the alert.
 const StatusFiltered = "filtered"
 

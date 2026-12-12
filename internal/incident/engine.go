@@ -171,6 +171,15 @@ func (e *Engine) ingest(ctx context.Context, tx tenancy.TenantTx, serviceID stri
 	default:
 		return Result{}, fmt.Errorf("incident: unknown action %q", a.Action)
 	}
+	// An archived service takes no alerts, from any source: nothing is recorded and nobody is paged. The caller that
+	// has someone to tell (an alert API) reports it; a worker simply moves on.
+	var archived bool
+	if err := tx.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM service WHERE id = $1::uuid`, serviceID).Scan(&archived); err != nil {
+		return Result{}, fmt.Errorf("service %s: %w", serviceID, err)
+	}
+	if archived {
+		return Result{DedupKey: a.DedupKey, Status: StatusArchived}, nil
+	}
 	if a.DedupKey == "" {
 		if a.Action != "trigger" {
 			return Result{}, errors.New("incident: dedup_key is required for acknowledge/resolve")

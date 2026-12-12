@@ -176,6 +176,7 @@ export interface Service {
   runbook_url: string;
   hold_max_seconds: number;
   depends_on: string[];
+  archived: boolean;
 }
 
 export interface PolicyStep {

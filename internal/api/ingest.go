@@ -104,6 +104,10 @@ func (s *Server) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 		eventsErr(w, http.StatusInternalServerError, "error", "internal error")
 		return
 	}
+	if res.Status == incident.StatusArchived {
+		eventsErr(w, http.StatusConflict, "service archived", archivedAlertMsg)
+		return
+	}
 	// The generated dedup_key is returned so the caller can ack/resolve later.
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "success", "message": "Event processed", "dedup_key": res.DedupKey})
 }
@@ -162,8 +166,15 @@ func (s *Server) handleNativeAlert(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if res.Status == incident.StatusArchived {
+		httpErr(w, http.StatusConflict, archivedAlertMsg)
+		return
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": res.Status, "dedup_key": res.DedupKey, "incident_id": res.IncidentID})
 }
+
+// archivedAlertMsg is what a sender is told when the service it posts to has been archived.
+const archivedAlertMsg = "the service this alert is for is archived and takes no alerts (an alert rule may route it there): unarchive the service, or send to another one"
 
 type amAlert struct {
 	Status       string            `json:"status"`
@@ -242,6 +253,10 @@ func (s *Server) handleAlertmanager(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log().Error("alertmanager ingest", "err", err)
 		httpErr(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if len(wh.Alerts) > 0 && counts[incident.StatusArchived] == len(wh.Alerts) {
+		httpErr(w, http.StatusConflict, archivedAlertMsg)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "alerts": len(wh.Alerts), "results": counts})

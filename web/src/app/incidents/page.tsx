@@ -23,7 +23,7 @@ export default function Incidents() {
   const [state, setState] = useState("");
   // Open incidents change under you during an outage, so poll.
   const { data, error, isLoading } = useSWR<{ incidents: Incident[] }>(`/incidents?limit=100${state ? `&state=${state}` : ""}`, fetcher, { refreshInterval: 5000 });
-  const { data: svc } = useSWR<{ services: Service[] }>("/services", fetcher);
+  const { data: svc } = useSWR<{ services: Service[] }>("/services?archived=include", fetcher); // history keeps the names of archived services
   const names = new Map((svc?.services ?? []).map((s) => [s.id, s.name]));
 
   return (

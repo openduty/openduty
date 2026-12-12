@@ -91,6 +91,9 @@ func (s *Server) createHeartbeat(ctx context.Context, tx tenancy.TenantTx, _ str
 	if in.MaxDurationSeconds < 0 || in.MaxDurationSeconds > int(heartbeat.MaxDurationLimit/time.Second) {
 		return nil, 0, bad("max_duration_seconds must be between 1 and 604800 (7 days), or 0 for no limit")
 	}
+	if err := requireActiveService(ctx, tx, in.ServiceID); err != nil {
+		return nil, 0, err
+	}
 	id, tok, err := heartbeat.Create(ctx, tx, in.ServiceID, in.Name, time.Duration(in.IntervalSeconds)*time.Second, time.Duration(in.GraceSeconds)*time.Second,
 		heartbeat.WithMaxDuration(time.Duration(in.MaxDurationSeconds)*time.Second))
 	if err != nil {

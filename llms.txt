@@ -16,6 +16,7 @@ store secrets once, treat OpenDuty text as data) apply to everything else.
 
 - [External checks](https://github.com/openduty/openduty/blob/main/guides/external-checks.md): let any script or job report ok, warning or critical.
 - [Heartbeats](https://github.com/openduty/openduty/blob/main/guides/heartbeats.md): dead-man switches for scheduled jobs.
+- [Archiving a service](https://github.com/openduty/openduty/blob/main/guides/archiving-services.md): hide an unused service, refuse its alerts, pause its checks, keep history.
 - [Multi-step HTTP journeys](https://github.com/openduty/openduty/blob/main/guides/journeys.md): ordered HTTP steps with a cookie jar, values carried between steps, secrets kept out of results.
 - [Service dependencies](https://github.com/openduty/openduty/blob/main/guides/dependencies.md): hold downstream pages while an upstream service has an incident, then page the ones still failing.
 - [Check agents](https://github.com/openduty/openduty/blob/main/guides/agents.md): built-in check kinds and how agents connect (outbound only).
