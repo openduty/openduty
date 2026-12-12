@@ -1,5 +1,12 @@
 # OpenDuty
 
+[![CI](https://github.com/openduty/openduty/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/openduty/openduty/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/openduty/openduty)](https://github.com/openduty/openduty/releases)
+[![License: MIT](https://img.shields.io/github/license/openduty/openduty)](LICENSE)
+[![Go version](https://img.shields.io/github/go-mod/go-version/openduty/openduty)](go.mod)
+[![Wiki](https://img.shields.io/badge/docs-wiki-blue)](https://github.com/openduty/openduty/wiki)
+[![Issues](https://img.shields.io/github/issues/openduty/openduty)](https://github.com/openduty/openduty/issues)
+
 Self-hosted on-call and incident paging. Postgres is the only datastore and the
 only bus. Three binaries: `openduty` (API, UI, timers), `openduty-notify`
 (delivery) and `openduty-agent` (distributed checks; see [guides/agents.md](guides/agents.md)).
@@ -51,6 +58,8 @@ at-least-once: a crash after a provider accepts a message but before the
 database records it can send that one page twice, never zero times.
 
 ## Guides
+
+The [wiki](https://github.com/openduty/openduty/wiki) is the map; these are the detail.
 
 - [Migrating from Grafana OnCall](guides/migrate-grafana-oncall.md)
 - [Migrating from Opsgenie](guides/migrate-opsgenie.md)
