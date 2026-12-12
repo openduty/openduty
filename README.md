@@ -55,6 +55,7 @@ database records it can send that one page twice, never zero times.
 - [Migrating from Grafana OnCall](guides/migrate-grafana-oncall.md)
 - [Migrating from Opsgenie](guides/migrate-opsgenie.md)
 - [Using OpenSRE alongside OpenDuty](guides/opensre.md)
+- [Root-cause drafts (optional, AI)](guides/root-cause-drafts.md)
 - [Install, releases and verifying signatures](guides/install.md)
 - [Notification channels and the delivery webhook](guides/integrations.md)
 - [Alert rules: drop, route, re-prioritise and group alerts](guides/alert-rules.md)

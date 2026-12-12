@@ -4,11 +4,11 @@ import { ArrowLeft, BookOpen, ExternalLink, FileText, Sparkles } from "lucide-re
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, Textarea, useToast } from "@/components/ui";
 import { StateBadge, UrgencyBadge } from "@/components/status";
 import { api, fetcher } from "@/lib/api";
-import type { IncidentDetail, ReviewResp } from "@/lib/api";
+import type { IncidentDetail, RcaResp, ReviewResp } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { kindLabel, offsetText } from "@/lib/changes";
 import { fullTime, timeAgo } from "@/lib/format";
@@ -18,7 +18,7 @@ const eventLabel: Record<string, string> = {
   escalated: "Escalated", notified: "Notification sent", ack_expired: "Acknowledgement expired",
   deduped: "Duplicate alert merged", reopened: "Reopened", flapping: "Flap control engaged",
   held: "Held for maintenance (not paged)", maintenance_ended: "Maintenance ended, still open: escalating",
-  changes_nearby: "Recent changes to this service",
+  changes_nearby: "Recent changes to this service", rca_draft: "Root-cause draft written (AI)",
 };
 
 function Detail() {
@@ -131,15 +131,15 @@ function Detail() {
               </ul>
             </Card>
           )}
-          {evidence.length > 0 && (
+          {evidence.some((ev) => ev.investigator !== "llm_rca") && (
             <Card>
               <CardHeader title="Evidence" subtitle="Collected automatically when the incident opened" />
               <div className="space-y-4 p-4">
-                {evidence.map((ev, i) => (
+                {evidence.filter((ev) => ev.investigator !== "llm_rca").map((ev, i) => (
                   <div key={i}>
                     <p className="mb-1 flex items-center gap-2 text-sm font-medium">
                       {ev.investigator}
-                      {(ev.investigator === "llm" || ev.investigator === "ai") && <Badge tone="violet"><Sparkles className="h-3 w-3" />AI-generated</Badge>}
+                      {ev.investigator.startsWith("llm") && <Badge tone="violet"><Sparkles className="h-3 w-3" />AI-generated</Badge>}
                     </p>
                     <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-slate-100 p-2 font-mono text-xs dark:bg-slate-800">{JSON.stringify(ev.body, null, 2)}</pre>
                   </div>
@@ -149,6 +149,8 @@ function Detail() {
           )}
         </div>
       </div>
+
+      <RcaCard id={id} canWrite={me.can.respond} />
 
       <ReviewCard id={id} canWrite={me.can.respond} resolved={inc.state === "resolved"} />
 
@@ -164,6 +166,85 @@ function Detail() {
         </form>
       </Modal>
     </>
+  );
+}
+
+function RcaCard({ id, canWrite }: { id: string; canWrite: boolean }) {
+  const toast = useToast();
+  const { mutate: refresh } = useSWRConfig();
+  const { data, mutate } = useSWR<RcaResp>(`/incidents/${id}/rca-draft`, fetcher);
+  const [busy, setBusy] = useState("");
+  const [err, setErr] = useState<unknown>(null);
+  const [showPrompt, setShowPrompt] = useState(false);
+  // Not enabled here, or an older server: nothing to show.
+  if (!data || (!data.enabled && !data.draft)) return null;
+  const d = data.draft;
+
+  async function generate() {
+    setBusy("make"); setErr(null);
+    try { await api("POST", `/incidents/${id}/rca-draft`); await Promise.all([mutate(), refresh(`/incidents/${id}`)]); toast("Draft written"); } catch (x) { setErr(x); } finally { setBusy(""); }
+  }
+  // Adds the draft to the review as a clearly marked section; never replaces what is there, never touches a final review.
+  async function addToReview() {
+    if (!d) return;
+    setBusy("add"); setErr(null);
+    try {
+      const r = await api<ReviewResp>("GET", `/incidents/${id}/review`);
+      if (r.review.saved && r.review.status === "final") throw new Error("The review is marked final. Reopen it as a draft before adding to it.");
+      const base = r.review.saved ? r.review.body : r.draft;
+      await api("PUT", `/incidents/${id}/review`, { body: `${base.trimEnd()}\n\n## AI-assisted root cause draft (unverified)\n\n${d.text}\n`, status: "draft" });
+      await refresh(`/incidents/${id}/review`);
+      toast("Added to the review as a draft");
+    } catch (x) { setErr(x); } finally { setBusy(""); }
+  }
+  async function copy() {
+    if (!d) return;
+    try { await navigator.clipboard.writeText(d.text); toast("Copied"); } catch { toast("Could not copy", "err"); }
+  }
+
+  return (
+    <div className="mt-6">
+      <Card>
+        <CardHeader
+          title={<span className="inline-flex items-center gap-2">Root-cause draft <Badge tone="violet"><Sparkles className="h-3 w-3" />AI-generated</Badge></span>}
+          subtitle="Optional. A starting point written by a language model from this incident's timeline, evidence and nearby changes. Check it before relying on it."
+          action={canWrite && data.enabled && data.count < data.max && <Button variant="secondary" size="sm" loading={busy === "make"} onClick={generate}>{d ? "Write another" : "Draft a root cause"}</Button>}
+        />
+        <div className="space-y-3 p-4 text-sm">
+          {err !== null && <ErrorNote error={err} />}
+          {!d ? (
+            <p className="text-slate-500">
+              Nothing is sent until you press the button. It then sends this incident&apos;s title, timeline, evidence and recent changes to{" "}
+              <span className="font-mono text-xs">{data.model}</span> at <span className="font-mono text-xs">{data.endpoint_host}</span>.
+              Credentials are redacted first and people are not named. Nothing it writes is run or changes the incident.
+            </p>
+          ) : (
+            <>
+              {d.unknown_citations.length > 0 && (
+                <p className="rounded bg-amber-50 p-2 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+                  The draft cites sources that were not in the data it was given ({d.unknown_citations.join(", ")}). Treat what it says about them as unsupported.
+                </p>
+              )}
+              <pre className="max-h-[28rem] overflow-auto whitespace-pre-wrap rounded bg-slate-100 p-3 text-sm dark:bg-slate-800">{d.text}</pre>
+              <p className="text-xs text-slate-500">Written by {d.model} · {timeAgo(d.created_at)}{data.count > 1 ? ` · newest of ${data.count} drafts` : ""}</p>
+              <div className="flex flex-wrap gap-2">
+                {canWrite && <Button size="sm" loading={busy === "add"} onClick={addToReview}>Add to review</Button>}
+                <Button size="sm" variant="ghost" onClick={copy}>Copy</Button>
+                <Button size="sm" variant="ghost" onClick={() => setShowPrompt(!showPrompt)}>{showPrompt ? "Hide what was sent" : "Show what was sent"}</Button>
+              </div>
+              {showPrompt && (
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-slate-500">Instructions</p>
+                  <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-slate-100 p-2 font-mono text-xs dark:bg-slate-800">{d.prompt.system}</pre>
+                  <p className="text-xs font-medium text-slate-500">Data (as sent, after redaction)</p>
+                  <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded bg-slate-100 p-2 font-mono text-xs dark:bg-slate-800">{d.prompt.user}</pre>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </Card>
+    </div>
   );
 }
 

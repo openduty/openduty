@@ -82,40 +82,11 @@ func (l LLM) Collect(ctx context.Context, tx tenancy.TenantTx, inc Incident) (Ev
 		return Evidence{}, ErrNothing // nothing deterministic to explain
 	}
 	prompt := BuildPrompt(redact.String(inc.Title), ev)
-	reqBody, _ := json.Marshal(map[string]any{
-		"model": l.Model, "temperature": 0, "max_tokens": 400,
-		"messages": []map[string]string{{"role": "system", "content": prompt.System}, {"role": "user", "content": prompt.User}},
-	})
-	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(l.Endpoint, "/")+"/chat/completions", bytes.NewReader(reqBody))
+	text, err := l.Chat(ctx, prompt, 400, 18*time.Second)
 	if err != nil {
 		return Evidence{}, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if l.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+l.APIKey)
-	}
-	c := l.Client
-	if c == nil {
-		c = &http.Client{Timeout: 18 * time.Second}
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return Evidence{}, fmt.Errorf("llm endpoint unreachable")
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
-	if resp.StatusCode != http.StatusOK {
-		return Evidence{}, fmt.Errorf("llm endpoint returned HTTP %d", resp.StatusCode)
-	}
-	var out struct {
-		Choices []struct {
-			Message struct{ Content string } `json:"message"`
-		} `json:"choices"`
-	}
-	if json.Unmarshal(raw, &out) != nil || len(out.Choices) == 0 || strings.TrimSpace(out.Choices[0].Message.Content) == "" {
-		return Evidence{}, fmt.Errorf("llm endpoint returned no answer")
-	}
-	answer := redact.Truncate(out.Choices[0].Message.Content, 2000)
+	answer := redact.Truncate(text, 2000)
 	first, _, _ := strings.Cut(strings.TrimSpace(answer), "\n")
 	return Evidence{
 		Body: map[string]any{
@@ -124,4 +95,47 @@ func (l LLM) Collect(ctx context.Context, tx tenancy.TenantTx, inc Incident) (Ev
 		},
 		Summary: "AI explanation (generated): " + redact.Truncate(first, 200),
 	}, nil
+}
+
+// Chat sends one prompt to the endpoint and returns the model's answer. Errors never contain the endpoint's response
+// body, which could echo the prompt back.
+func (l LLM) Chat(ctx context.Context, prompt Prompt, maxTokens int, timeout time.Duration) (string, error) {
+	u, err := url.Parse(l.Endpoint)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || l.Model == "" {
+		return "", fmt.Errorf("llm is misconfigured")
+	}
+	reqBody, _ := json.Marshal(map[string]any{
+		"model": l.Model, "temperature": 0, "max_tokens": maxTokens,
+		"messages": []map[string]string{{"role": "system", "content": prompt.System}, {"role": "user", "content": prompt.User}},
+	})
+	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(l.Endpoint, "/")+"/chat/completions", bytes.NewReader(reqBody))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if l.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+l.APIKey)
+	}
+	c := l.Client
+	if c == nil {
+		c = &http.Client{Timeout: timeout}
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("llm endpoint unreachable")
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("llm endpoint returned HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Choices []struct {
+			Message struct{ Content string } `json:"message"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(raw, &out) != nil || len(out.Choices) == 0 || strings.TrimSpace(out.Choices[0].Message.Content) == "" {
+		return "", fmt.Errorf("llm endpoint returned no answer")
+	}
+	return out.Choices[0].Message.Content, nil
 }

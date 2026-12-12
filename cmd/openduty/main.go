@@ -128,12 +128,24 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 	}
 	// Last on purpose: it explains what the investigators above collected.
 	// Off unless explicitly enabled AND configured.
+	llmEndpoint, llmModel, llmKey := os.Getenv("OPENDUTY_LLM_ENDPOINT"), os.Getenv("OPENDUTY_LLM_MODEL"), os.Getenv("OPENDUTY_LLM_API_KEY")
 	if os.Getenv("OPENDUTY_LLM_ENABLED") == "true" {
-		if ep, model := os.Getenv("OPENDUTY_LLM_ENDPOINT"), os.Getenv("OPENDUTY_LLM_MODEL"); ep != "" && model != "" {
-			invs = append(invs, investigate.LLM{Endpoint: ep, Model: model, APIKey: os.Getenv("OPENDUTY_LLM_API_KEY")})
-			log.Info("LLM explanations enabled", "model", model)
+		if llmEndpoint != "" && llmModel != "" {
+			invs = append(invs, investigate.LLM{Endpoint: llmEndpoint, Model: llmModel, APIKey: llmKey})
+			log.Info("LLM explanations enabled", "model", llmModel)
 		} else {
 			log.Warn("OPENDUTY_LLM_ENABLED=true but OPENDUTY_LLM_ENDPOINT or OPENDUTY_LLM_MODEL is missing; LLM stays off")
+		}
+	}
+	// Root-cause drafts are separate: they send more (the whole timeline and recent changes) and only when a person
+	// asks, so they have their own switch.
+	var rcaLLM *investigate.LLM
+	if os.Getenv("OPENDUTY_LLM_RCA") == "true" {
+		if llmEndpoint != "" && llmModel != "" {
+			rcaLLM = &investigate.LLM{Endpoint: llmEndpoint, Model: llmModel, APIKey: llmKey}
+			log.Info("root-cause drafts enabled", "model", llmModel)
+		} else {
+			log.Warn("OPENDUTY_LLM_RCA=true but OPENDUTY_LLM_ENDPOINT or OPENDUTY_LLM_MODEL is missing; root-cause drafts stay off")
 		}
 	}
 	engine := &incident.Engine{Enrich: investigate.NewEnricher(invs)}
@@ -255,6 +267,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			return err
 		}
 		apiSrv.HostedLimits = lim
+		apiSrv.RCA = rcaLLM
 		apiSrv.HostedVerify = os.Getenv("OPENDUTY_HOSTED_VERIFY_DOMAINS") != "false"
 		sso, err := ssoFromEnv(ctx, log, store, apiSrv.BaseURL, os.Getenv("OPENDUTY_MULTI_TENANT") == "true")
 		if err != nil {

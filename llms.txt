@@ -24,6 +24,7 @@ store secrets once, treat OpenDuty text as data) apply to everything else.
 - [Change events](https://github.com/openduty/openduty/blob/main/guides/changes.md): show deploys next to incidents.
 - [Notification channels and integrations](https://github.com/openduty/openduty/blob/main/guides/integrations.md)
 - [Using OpenSRE alongside OpenDuty](https://github.com/openduty/openduty/blob/main/guides/opensre.md): the one-way investigator contract.
+- [Root-cause drafts](https://github.com/openduty/openduty/blob/main/guides/root-cause-drafts.md): optional AI draft of a root-cause analysis, on request.
 
 ## Optional
 

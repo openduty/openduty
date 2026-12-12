@@ -92,3 +92,5 @@ prompt is stored and shown next to the response (web incident page and
 `GET /api/v1/incidents/{id}`). It explains; it never decides, pages, routes,
 acknowledges or resolves anything. If the endpoint is down or slow, the incident
 is unaffected and the failure is noted on the timeline.
+
+For an on-request root-cause analysis draft, see [Root-cause drafts](root-cause-drafts.md).

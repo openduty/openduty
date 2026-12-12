@@ -35,36 +35,13 @@ type handler func(ctx context.Context, tx tenancy.TenantTx, userID string, r *ht
 func (s *Server) with(need tenancy.Action, fn handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		tok := bearer(r)
-		if tok == "" {
-			httpErr(w, http.StatusUnauthorized, "missing session token")
+		userID, orgID, ok := s.authenticate(w, r)
+		if !ok {
 			return
-		}
-		userID, err := s.Store.ResolveSession(ctx, tok)
-		if err != nil {
-			httpErr(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if userID == "" {
-			httpErr(w, http.StatusUnauthorized, "invalid or expired session")
-			return
-		}
-		orgID := r.Header.Get("X-OpenDuty-Org")
-		if orgID == "" {
-			orgs, err := s.Store.ListUserOrgs(ctx, userID)
-			if err != nil {
-				httpErr(w, http.StatusInternalServerError, "internal error")
-				return
-			}
-			if len(orgs) != 1 {
-				httpErr(w, http.StatusBadRequest, "X-OpenDuty-Org header is required")
-				return
-			}
-			orgID = orgs[0].ID
 		}
 		var out any
 		status := http.StatusOK
-		err = s.Store.InTenant(ctx, orgID, userID, func(tx tenancy.TenantTx) error {
+		err := s.Store.InTenant(ctx, orgID, userID, func(tx tenancy.TenantTx) error {
 			role, err := tx.RoleOf(ctx, userID)
 			if err != nil {
 				return err
@@ -82,20 +59,61 @@ func (s *Server) with(need tenancy.Action, fn handler) http.HandlerFunc {
 			}
 			return nil
 		})
-		var ae apiError
-		switch {
-		case errors.As(err, &ae):
-			httpErr(w, ae.Code, ae.Msg)
-		case errors.Is(err, incident.ErrNotFound):
-			httpErr(w, http.StatusNotFound, "not found")
-		case errors.Is(err, incident.ErrInvalidState):
-			httpErr(w, http.StatusConflict, err.Error())
-		case err != nil:
-			s.log().Error("rest", "path", r.URL.Path, "err", err)
-			httpErr(w, http.StatusInternalServerError, "internal error")
-		default:
-			writeJSON(w, status, out)
+		if err != nil {
+			s.writeError(w, r, err)
+			return
 		}
+		writeJSON(w, status, out)
+	}
+}
+
+// authenticate resolves the session and the organization (X-OpenDuty-Org, or the user's only one). On failure it has
+// already written the response and ok is false.
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (userID, orgID string, ok bool) {
+	ctx := r.Context()
+	tok := bearer(r)
+	if tok == "" {
+		httpErr(w, http.StatusUnauthorized, "missing session token")
+		return "", "", false
+	}
+	userID, err := s.Store.ResolveSession(ctx, tok)
+	if err != nil {
+		httpErr(w, http.StatusInternalServerError, "internal error")
+		return "", "", false
+	}
+	if userID == "" {
+		httpErr(w, http.StatusUnauthorized, "invalid or expired session")
+		return "", "", false
+	}
+	orgID = r.Header.Get("X-OpenDuty-Org")
+	if orgID == "" {
+		orgs, err := s.Store.ListUserOrgs(ctx, userID)
+		if err != nil {
+			httpErr(w, http.StatusInternalServerError, "internal error")
+			return "", "", false
+		}
+		if len(orgs) != 1 {
+			httpErr(w, http.StatusBadRequest, "X-OpenDuty-Org header is required")
+			return "", "", false
+		}
+		orgID = orgs[0].ID
+	}
+	return userID, orgID, true
+}
+
+// writeError turns an error from a tenant transaction into the response.
+func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	var ae apiError
+	switch {
+	case errors.As(err, &ae):
+		httpErr(w, ae.Code, ae.Msg)
+	case errors.Is(err, incident.ErrNotFound):
+		httpErr(w, http.StatusNotFound, "not found")
+	case errors.Is(err, incident.ErrInvalidState):
+		httpErr(w, http.StatusConflict, err.Error())
+	default:
+		s.log().Error("rest", "path", r.URL.Path, "err", err)
+		httpErr(w, http.StatusInternalServerError, "internal error")
 	}
 }
 

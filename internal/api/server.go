@@ -22,6 +22,7 @@ import (
 	"github.com/openduty/openduty/internal/github"
 	"github.com/openduty/openduty/internal/hosted"
 	"github.com/openduty/openduty/internal/incident"
+	"github.com/openduty/openduty/internal/investigate"
 	"github.com/openduty/openduty/internal/tenancy"
 	"github.com/openduty/openduty/internal/webpush"
 )
@@ -64,11 +65,12 @@ type Server struct {
 	HostedVerify bool
 	// LookupTXT is for tests; nil uses the system resolver.
 	LookupTXT      func(ctx context.Context, name string) ([]string, error)
-	HostedSource   *hosted.Source // when set, the catalog is read from here and follows edits to its file
-	HostedLimits   hosted.Limits  // per-organization caps; zero fields mean the defaults
-	Hosted         hosted.Catalog // shared check locations this instance offers (none by default)
-	TelegramSecret string         // value Telegram sends in X-Telegram-Bot-Api-Secret-Token
-	MaxBody        int64          // default 1 MiB
+	RCA            *investigate.LLM // when set, people who can respond may ask for a root-cause draft
+	HostedSource   *hosted.Source   // when set, the catalog is read from here and follows edits to its file
+	HostedLimits   hosted.Limits    // per-organization caps; zero fields mean the defaults
+	Hosted         hosted.Catalog   // shared check locations this instance offers (none by default)
+	TelegramSecret string           // value Telegram sends in X-Telegram-Bot-Api-Secret-Token
+	MaxBody        int64            // default 1 MiB
 	Now            func() time.Time
 	Extra          func(mux *http.ServeMux) // optional: extra routes (heartbeats, GitHub, ...)
 }
@@ -126,6 +128,7 @@ func (s *Server) Handler() http.Handler {
 	s.hostedRoutes(mux)
 	s.externalRoutes(mux)
 	s.lifecycleRoutes(mux)
+	s.rcaRoutes(mux)
 	s.smsRoutes(mux)
 	s.meRoutes(mux)
 	s.inboundRoutes(mux)

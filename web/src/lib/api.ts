@@ -89,6 +89,11 @@ export type AlertRule = {
 };
 
 export type Review = { saved: boolean; body: string; status: "draft" | "final"; updated_at: string | null; updated_by: string };
+export type RcaDraft = {
+  id: string; created_at: string; text: string; model: string; endpoint_host: string;
+  prompt: { system: string; user: string }; unknown_citations: string[]; generated: boolean; note: string;
+};
+export type RcaResp = { enabled: boolean; count: number; max: number; model?: string; endpoint_host?: string; draft: RcaDraft | null };
 export type ReviewResp = { review: Review; draft: string; resolved: boolean };
 
 export type AnalyticsStats = {
