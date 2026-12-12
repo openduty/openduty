@@ -29,9 +29,26 @@ Set on **both** `openduty` (it serves the public key and sends the "test" notifi
 | Variable | |
 |---|---|
 | `OPENDUTY_WEBPUSH_KEY_FILE` | path to that PEM file, **or** |
-| `OPENDUTY_WEBPUSH_KEY` | the PEM itself (for a Kubernetes Secret through `extraEnv`); set one, not both |
+| `OPENDUTY_WEBPUSH_KEY` | the PEM itself (inline, for platforms that only hand out environment variables); set one, not both |
 | `OPENDUTY_WEBPUSH_SUBJECT` | `mailto:you@example.com` or an `https://` URL. Push services use it to contact you if your server misbehaves. |
 | `OPENDUTY_WEBPUSH_EXTRA_HOSTS` | optional: more push services, as host names or `.suffix` entries (a self-hosted autopush, for example) |
+
+### On Kubernetes (Helm chart)
+
+Store the key as a Secret and name it in the values. The chart mounts it read-only on core, timer and notify and sets
+the variables for you:
+
+```sh
+openduty webpush keygen --out webpush.pem
+kubectl create secret generic od-webpush --from-file=webpush.pem=./webpush.pem
+helm upgrade --install od deploy/helm/openduty --set existingSecret=od-secrets \
+  --set webpush.existingSecret=od-webpush --set webpush.subject=mailto:ops@example.com
+```
+
+`webpush.secretKey` (default `webpush.pem`) names the key inside the Secret and `webpush.extraHosts` sets
+`OPENDUTY_WEBPUSH_EXTRA_HOSTS`. Setting the key both ways (the Secret and `OPENDUTY_WEBPUSH_KEY` in `extraEnv`), or a
+Secret without `webpush.subject`, fails at `helm template` rather than when the pods start. `deploy/helm/test.sh`
+renders each case and is part of CI.
 
 A half-configured setup (a bad key, a missing subject) stops the process at start-up instead of quietly
 turning the channel off. Keep the key: if you replace it, every subscribed browser has to enable

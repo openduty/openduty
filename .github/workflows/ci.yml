@@ -66,6 +66,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
       - run: helm lint deploy/helm/openduty --set existingSecret=ci
+      - run: pip install pyyaml
+      - run: deploy/helm/test.sh
       - run: helm template ci deploy/helm/openduty --set existingSecret=ci --set agent.enabled=true --set agent.enrolmentTokenSecret=ci --set relay.enabled=true > /dev/null
 
   systemd:

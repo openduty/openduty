@@ -33,6 +33,16 @@ extraEnv: []
 # - name: OPENDUTY_LLM_ENABLED
 #   value: "true"
 
+# Web Push (browser notifications). The private key is mounted read-only from a Secret you create, which is
+# the usual way to ship a key:  kubectl create secret generic od-webpush --from-file=webpush.pem=./webpush.pem
+# Generate the file with `openduty webpush keygen --out webpush.pem`. Leave existingSecret empty to leave Web Push
+# off, or to pass the key inline through extraEnv instead (OPENDUTY_WEBPUSH_KEY); not both.
+webpush:
+  existingSecret: ""
+  secretKey: webpush.pem      # the key inside that Secret
+  subject: ""                 # mailto:you@example.com or an https URL (required with existingSecret)
+  extraHosts: ""              # optional OPENDUTY_WEBPUSH_EXTRA_HOSTS
+
 ingress:
   enabled: false
   className: ""

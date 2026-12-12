@@ -34,4 +34,33 @@ capabilities: { drop: [ALL] }
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}
+{{- if .Values.webpush.existingSecret }}
+{{- $sub := required "webpush.subject is required with webpush.existingSecret (mailto:you@example.com or an https URL)" .Values.webpush.subject }}
+{{- range .Values.extraEnv }}
+{{- if eq .name "OPENDUTY_WEBPUSH_KEY" }}{{ fail "set the Web Push key either with webpush.existingSecret or with OPENDUTY_WEBPUSH_KEY in extraEnv, not both" }}{{ end }}
+{{- end }}
+- name: OPENDUTY_WEBPUSH_KEY_FILE
+  value: /etc/openduty/webpush/{{ .Values.webpush.secretKey }}
+- name: OPENDUTY_WEBPUSH_SUBJECT
+  value: {{ $sub | quote }}
+{{- with .Values.webpush.extraHosts }}
+- name: OPENDUTY_WEBPUSH_EXTRA_HOSTS
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/* The Web Push key file: a read-only Secret mount, same on every pod that uses the common environment. */}}
+{{- define "openduty.webpushMounts" -}}
+{{- if .Values.webpush.existingSecret }}
+volumeMounts: [{ name: webpush-key, mountPath: /etc/openduty/webpush, readOnly: true }]
+{{- end }}
+{{- end -}}
+
+{{- define "openduty.webpushVolumes" -}}
+{{- if .Values.webpush.existingSecret }}
+volumes:
+  - name: webpush-key
+    secret: { secretName: {{ .Values.webpush.existingSecret | quote }}, items: [{ key: {{ .Values.webpush.secretKey | quote }}, path: {{ .Values.webpush.secretKey | quote }} }], defaultMode: 0444 }
+{{- end }}
 {{- end -}}
