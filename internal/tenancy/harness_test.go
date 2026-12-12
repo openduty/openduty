@@ -80,6 +80,8 @@ var registry = map[string]probe{
 	"notification_rule":        {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"slack_link":               {`user_id = $1`, func(f fixture) string { return f.userB }},
 	"slack_link_code":          {`team_id = $1`, func(f fixture) string { return "T1" }},
+	"telegram_link":            {`user_id = $1`, func(f fixture) string { return f.userB }},
+	"telegram_link_code":       {`tg_user = $1::bigint`, func(f fixture) string { return "1" }},
 	"slack_request":            {`seen_at IS NOT NULL AND $1::text <> ''`, func(f fixture) string { return "x" }},
 	// Global identity: userB belongs only to org B, so org A must not see them.
 	"app_user": {`id = $1`, func(f fixture) string { return f.userB }},

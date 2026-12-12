@@ -9,6 +9,7 @@ import type { ContactMethod, NotificationRule, TwoFactorStatus } from "@/lib/api
 import { dur } from "@/lib/format";
 import { DeviceNotifications } from "@/components/device-notifications";
 import { SlackLink } from "@/components/slack-link";
+import { TelegramLink } from "@/components/telegram-link";
 
 const kinds = [
   ["email", "Email", "you@example.com"], ["sms", "SMS", "+4915112345678"], ["voice", "Phone call", "+4915112345678"],
@@ -64,6 +65,7 @@ export default function Settings() {
         </Card>
         <DeviceNotifications methods={methods} rules={nr?.notification_rules ?? []} refresh={mcm} />
         <SlackLink />
+        <TelegramLink />
         </div>
 
         <Card>

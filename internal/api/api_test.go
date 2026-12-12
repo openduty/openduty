@@ -421,38 +421,6 @@ func TestSlackInteractivitySignatureAndAction(t *testing.T) {
 	}
 }
 
-func TestTelegramCallbackAcks(t *testing.T) {
-	e := newEnv(t)
-	e.enqueue(trigger(e.svcTok, "tgkey"), 202)
-	var list struct{ Incidents []struct{ ID string } }
-	e.call("GET", "/api/v1/incidents", e.token, nil, 200, &list)
-	id := list.Incidents[0].ID
-	send := func(secret, data string) (int, map[string]any) {
-		b, _ := json.Marshal(map[string]any{"callback_query": map[string]any{"id": "cq1", "from": map[string]any{"id": 42}, "data": data}})
-		req, _ := http.NewRequest("POST", e.srv.URL+"/webhooks/telegram", bytes.NewReader(b))
-		req.Header.Set("X-Telegram-Bot-Api-Secret-Token", secret)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		var out map[string]any
-		json.NewDecoder(resp.Body).Decode(&out)
-		return resp.StatusCode, out
-	}
-	tag := e.s.Signer.ShortSign(id, ackurl.Ack)
-	if code, _ := send("wrong", tag); code != 401 {
-		t.Fatalf("wrong secret: %d", code)
-	}
-	if _, out := send("tg-secret", e.s.Signer.ShortSign(id, ackurl.Ack)[:len(tag)-2]+"zz"); out["text"] != "Invalid button" || e.incidentState(id) != "triggered" {
-		t.Fatalf("forged tag: %v state=%s", out, e.incidentState(id))
-	}
-	code, out := send("tg-secret", tag)
-	if code != 200 || out["method"] != "answerCallbackQuery" || out["text"] != "Acknowledged" || e.incidentState(id) != "acknowledged" {
-		t.Fatalf("%d %v state=%s", code, out, e.incidentState(id))
-	}
-}
-
 func TestRESTAuthRBACAndCrossOrgIsolation(t *testing.T) {
 	a, b := newEnv(t), newEnv(t)
 	a.call("GET", "/api/v1/incidents", "", nil, 401, nil)

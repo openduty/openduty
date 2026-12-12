@@ -68,6 +68,7 @@ database records it can send that one page twice, never zero times.
 - [Check agents](guides/agents.md) and [how many checks one instance handles](guides/check-capacity.md)
 - [Web Push, the installable web app, and the mobile app contract](guides/push-and-mobile.md)
 - [Slack chat-ops: acknowledge and resolve from Slack](guides/slack-chatops.md)
+- [Telegram buttons: acknowledge and resolve as the member who pressed](guides/telegram-chatops.md)
 - [Change events: show deploys next to incidents](guides/changes.md)
 - [Hosted locations: shared agents that check your public sites](guides/hosted-locations.md)
 - [External checks: let any script or job report its own result](guides/external-checks.md)
