@@ -174,6 +174,8 @@ export interface Service {
   escalation_policy_id: string;
   auto_resolve: boolean;
   runbook_url: string;
+  hold_max_seconds: number;
+  depends_on: string[];
 }
 
 export interface PolicyStep {

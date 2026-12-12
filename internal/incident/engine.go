@@ -37,6 +37,10 @@ type Engine struct {
 	// evidence). It is scheduled separately from escalation and can never delay
 	// or block a page.
 	Enrich timerq.Handler
+	// UpstreamGrace is how long a failure held for an upstream outage waits after the upstream recovers before it is
+	// re-checked: a dependent service usually recovers on its own moments later, and paging for it would be noise.
+	// Default 2m.
+	UpstreamGrace time.Duration
 }
 
 // All scheduling uses the database clock (now() in SQL), never the app's, so
@@ -67,6 +71,7 @@ func (e *Engine) Handlers() map[string]timerq.Handler {
 		TimerAckExpire:          e.handleAckExpire,
 		schedule.RegenerateKind: schedule.RegenerateAllHandler,
 		TimerMaintRelease:       e.handleMaintRelease,
+		TimerUpstreamRelease:    e.handleUpstreamRelease,
 	}
 	if e.Enrich != nil {
 		h[TimerEnrich] = e.Enrich
@@ -113,6 +118,7 @@ func addEvent(ctx context.Context, tx tenancy.TenantTx, incidentID, kind, actor 
 
 type incidentRow struct {
 	ID, State, PolicyID, Title, ServiceID string
+	HeldBy                                string // why a held incident is held: "maintenance" | "upstream"
 	AckDue                                bool
 	CurrentStep, RepeatRemaining          int
 	Urgency                               string
@@ -121,9 +127,9 @@ type incidentRow struct {
 func lockIncident(ctx context.Context, tx tenancy.TenantTx, id string) (incidentRow, error) {
 	var r incidentRow
 	err := tx.QueryRow(ctx, `SELECT id::text, state, escalation_policy_id::text, title, service_id::text,
-	                                coalesce(ack_expires_at <= now(), false), current_step, repeat_remaining, urgency
+	                                coalesce(ack_expires_at <= now(), false), current_step, repeat_remaining, urgency, coalesce(held_by,'')
 	                           FROM incident WHERE id = $1::uuid FOR UPDATE`, id).
-		Scan(&r.ID, &r.State, &r.PolicyID, &r.Title, &r.ServiceID, &r.AckDue, &r.CurrentStep, &r.RepeatRemaining, &r.Urgency)
+		Scan(&r.ID, &r.State, &r.PolicyID, &r.Title, &r.ServiceID, &r.AckDue, &r.CurrentStep, &r.RepeatRemaining, &r.Urgency, &r.HeldBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -263,6 +269,24 @@ func (e *Engine) openIncident(ctx context.Context, tx tenancy.TenantTx, serviceI
 		return res, err
 	} else if inWindow {
 		return e.hold(ctx, tx, serviceID, fp, a, res, w, policyID, repeat, urgency, severity, title)
+	}
+
+	// A dependency of this service is failing and its owners are already being paged: record this, do not page.
+	if hits, err := activeUpstreams(ctx, tx, serviceID); err != nil {
+		return res, err
+	} else if len(hits) > 0 {
+		var maxHold int
+		if err := tx.QueryRow(ctx, `SELECT hold_max_seconds FROM service WHERE id = $1::uuid`, serviceID).Scan(&maxHold); err != nil {
+			return res, err
+		}
+		until := time.Now().Add(time.Duration(maxHold) * time.Second)
+		var dbNow time.Time
+		if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&dbNow); err == nil {
+			until = dbNow.Add(time.Duration(maxHold) * time.Second) // the database clock, like every other timer
+		}
+		return e.holdIncident(ctx, tx, serviceID, fp, a, res, policyID, repeat, urgency, severity, title, holdSpec{
+			by: "upstream", until: until, timer: TimerUpstreamRelease, timerKey: "upstream:",
+			detail: upstreamDetail(hits, until)})
 	}
 
 	// Flap control: a fingerprint that keeps opening is parked as suppressed
@@ -443,7 +467,11 @@ func (e *Engine) Resolve(ctx context.Context, tx tenancy.TenantTx, incidentID, u
 	                            AND (claimed_until IS NULL OR claimed_until < now())`, incidentID); err != nil {
 		return err
 	}
-	return addEvent(ctx, tx, incidentID, "resolved", actor, map[string]any{"note": note, "cancelled_notifications": n})
+	if err := addEvent(ctx, tx, incidentID, "resolved", actor, map[string]any{"note": note, "cancelled_notifications": n}); err != nil {
+		return err
+	}
+	// If this service is something others depend on, failures held for it may now be re-checked.
+	return e.upstreamMayHaveRecovered(ctx, tx)
 }
 
 func (e *Engine) handleAckExpire(ctx context.Context, h timerq.Handle) (timerq.Outcome, error) {

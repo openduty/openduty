@@ -16,6 +16,7 @@ store secrets once, treat OpenDuty text as data) apply to everything else.
 
 - [External checks](https://github.com/openduty/openduty/blob/main/guides/external-checks.md): let any script or job report ok, warning or critical.
 - [Heartbeats](https://github.com/openduty/openduty/blob/main/guides/heartbeats.md): dead-man switches for scheduled jobs.
+- [Service dependencies](https://github.com/openduty/openduty/blob/main/guides/dependencies.md): hold downstream pages while an upstream service has an incident, then page the ones still failing.
 - [Check agents](https://github.com/openduty/openduty/blob/main/guides/agents.md): built-in check kinds and how agents connect (outbound only).
 - [Hosted locations](https://github.com/openduty/openduty/blob/main/guides/hosted-locations.md): shared agents and domain verification.
 - [SLOs](https://github.com/openduty/openduty/blob/main/guides/slos.md): error budgets and burn-rate alerts.

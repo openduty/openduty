@@ -78,6 +78,7 @@ var registry = map[string]probe{
 	"github_route":             {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"timer":                    {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"notification_rule":        {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"service_dependency":       {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"slack_link":               {`user_id = $1`, func(f fixture) string { return f.userB }},
 	"slack_link_code":          {`team_id = $1`, func(f fixture) string { return "T1" }},
 	"telegram_link":            {`user_id = $1`, func(f fixture) string { return f.userB }},

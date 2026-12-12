@@ -41,10 +41,12 @@ func validateRunbookURL(raw string) error {
 
 func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, userID string, r *http.Request) (any, int, error) {
 	var in struct {
-		Name               *string `json:"name"`
-		AutoResolve        *bool   `json:"auto_resolve"`
-		RunbookURL         *string `json:"runbook_url"`          // "" clears it
-		EscalationPolicyID *string `json:"escalation_policy_id"` // who gets paged from now on
+		Name               *string   `json:"name"`
+		AutoResolve        *bool     `json:"auto_resolve"`
+		RunbookURL         *string   `json:"runbook_url"`          // "" clears it
+		EscalationPolicyID *string   `json:"escalation_policy_id"` // who gets paged from now on
+		DependsOn          *[]string `json:"depends_on"`           // upstream services; replaces the whole list, [] clears it
+		HoldMaxSeconds     *int      `json:"hold_max_seconds"`     // longest a failure is held back while an upstream is down
 	}
 	if err := decodeBody(r, &in); err != nil {
 		return nil, 0, bad("invalid body")
@@ -70,6 +72,21 @@ func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, userID 
 			return nil, 0, notFound("service not found")
 		}
 	}
+	if in.HoldMaxSeconds != nil && (*in.HoldMaxSeconds < 60 || *in.HoldMaxSeconds > 86400) {
+		return nil, 0, bad("hold_max_seconds must be between 60 (one minute) and 86400 (one day)")
+	}
+	var depsFrom, depsTo []string
+	depsChanged := false
+	if in.DependsOn != nil {
+		var err error
+		if depsTo, err = checkDependencies(ctx, tx, r.PathValue("id"), *in.DependsOn); err != nil {
+			return nil, 0, err
+		}
+		if depsFrom, err = currentDependencies(ctx, tx, r.PathValue("id")); err != nil {
+			return nil, 0, err
+		}
+		depsChanged = !sameSet(depsFrom, depsTo)
+	}
 	// runbook_url: an absent field keeps the value, an empty string clears it.
 	set := in.RunbookURL != nil
 	var val any
@@ -78,8 +95,9 @@ func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, userID 
 	}
 	tag, err := tx.Exec(ctx, `UPDATE service SET name = coalesce($2, name), auto_resolve = coalesce($3, auto_resolve),
 	      runbook_url = CASE WHEN $4 THEN $5 ELSE runbook_url END,
-	      escalation_policy_id = coalesce($6::uuid, escalation_policy_id) WHERE id = $1::uuid`,
-		r.PathValue("id"), in.Name, in.AutoResolve, set, val, nilIfEmpty(newPolicy))
+	      escalation_policy_id = coalesce($6::uuid, escalation_policy_id),
+	      hold_max_seconds = coalesce($7, hold_max_seconds) WHERE id = $1::uuid`,
+		r.PathValue("id"), in.Name, in.AutoResolve, set, val, nilIfEmpty(newPolicy), in.HoldMaxSeconds)
 	if err != nil {
 		return nil, 0, bad("service id is not valid")
 	}
@@ -87,6 +105,22 @@ func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, userID 
 		return nil, 0, notFound("service not found")
 	}
 	out := map[string]any{"status": "updated"}
+	if depsChanged {
+		if _, err := tx.Exec(ctx, `DELETE FROM service_dependency WHERE service_id = $1::uuid`, r.PathValue("id")); err != nil {
+			return nil, 0, err
+		}
+		for _, up := range depsTo {
+			if _, err := tx.Exec(ctx, `INSERT INTO service_dependency (org_id, service_id, upstream_id) VALUES ($1::uuid,$2::uuid,$3::uuid)`,
+				tx.OrgID(), r.PathValue("id"), up); err != nil {
+				return nil, 0, err
+			}
+		}
+		out["note"] = "while a service this one depends on has an incident, new failures of this service are recorded but not paged, for up to the hold time; incidents already open are not changed"
+		if err := tx.Audit(ctx, "user:"+userID, "service.dependencies_change", r.PathValue("id"),
+			map[string]any{"from": depsFrom, "to": depsTo}); err != nil {
+			return nil, 0, err
+		}
+	}
 	if newPolicy != "" && newPolicy != oldPolicy {
 		out["note"] = "new incidents use the new escalation policy; incidents already open keep the one they were paged with"
 		if err := tx.Audit(ctx, "user:"+userID, "service.escalation_policy_change", r.PathValue("id"),
@@ -245,4 +279,80 @@ func (s *Server) putReview(ctx context.Context, tx tenancy.TenantTx, userID stri
 		return nil, 0, err
 	}
 	return map[string]any{"status": in.Status}, http.StatusOK, nil
+}
+
+const maxUpstreams = 20
+
+// checkDependencies validates the upstream services for a service and returns them de-duplicated. Each must be a
+// well-formed id of a service in this organization (another organization's service is invisible, so it is "not
+// found": a reference across organizations cannot be made), not the service itself, and must not lead back to it.
+func checkDependencies(ctx context.Context, tx tenancy.TenantTx, serviceID string, ids []string) ([]string, error) {
+	if len(ids) > maxUpstreams {
+		return nil, bad("a service can depend on at most 20 others")
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, raw := range ids {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		if !uuidRE.MatchString(id) {
+			return nil, bad("depends_on holds an id that is not valid")
+		}
+		if id == strings.ToLower(serviceID) {
+			return nil, bad("a service cannot depend on itself")
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		var ok bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM service WHERE id = $1::uuid)`, id).Scan(&ok); err != nil || !ok {
+			return nil, notFound("an upstream service was not found")
+		}
+		// A cycle: the candidate already depends (through any chain) on this service.
+		var cyc bool
+		if err := tx.QueryRow(ctx, `WITH RECURSIVE up(id) AS (
+		     SELECT upstream_id FROM service_dependency WHERE service_id = $1::uuid
+		     UNION SELECT d.upstream_id FROM service_dependency d JOIN up ON d.service_id = up.id)
+		   SELECT EXISTS (SELECT 1 FROM up WHERE id = $2::uuid)`, id, serviceID).Scan(&cyc); err != nil {
+			return nil, err
+		}
+		if cyc {
+			return nil, conflict("that would make a cycle: an upstream service already depends on this one")
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+func currentDependencies(ctx context.Context, tx tenancy.TenantTx, serviceID string) ([]string, error) {
+	rows, err := tx.Query(ctx, `SELECT upstream_id::text FROM service_dependency WHERE service_id = $1::uuid ORDER BY upstream_id`, serviceID)
+	if err != nil {
+		return nil, bad("service id is not valid")
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	m := map[string]bool{}
+	for _, x := range a {
+		m[x] = true
+	}
+	for _, x := range b {
+		if !m[x] {
+			return false
+		}
+	}
+	return true
 }

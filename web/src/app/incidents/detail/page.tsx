@@ -17,9 +17,21 @@ const eventLabel: Record<string, string> = {
   triggered: "Triggered", acknowledged: "Acknowledged", resolved: "Resolved", snoozed: "Snoozed",
   escalated: "Escalated", notified: "Notification sent", ack_expired: "Acknowledgement expired",
   deduped: "Duplicate alert merged", reopened: "Reopened", flapping: "Flap control engaged",
-  held: "Held for maintenance (not paged)", maintenance_ended: "Maintenance ended, still open: escalating",
+  held: "Held (not paged)", maintenance_ended: "Maintenance ended, still open: escalating",
+  upstream_hold_ended: "Hold ended, still open: escalating",
   changes_nearby: "Recent changes to this service", rca_draft: "Root-cause draft written (AI)",
 };
+
+interface HeldDetail { reason: string; window?: string; until?: string; upstream?: { service: string }[] }
+
+function heldReason(d: HeldDetail): string {
+  const until = d.until ? ` Longest hold: until ${fullTime(d.until)}.` : "";
+  if (d.reason === "upstream") {
+    const names = (d.upstream ?? []).map((u) => u.service).join(", ");
+    return `Recorded but not paged: ${names || "a service this one depends on"} already has an incident and its owners are being paged. If this is still failing when that recovers, it will be paged.${until}`;
+  }
+  return `Planned maintenance${d.window ? ` "${d.window}"` : ""}. Recorded but not paged; if still open when the window ends it will be paged.${until}`;
+}
 
 function Detail() {
   const id = useSearchParams().get("id") ?? "";
@@ -96,6 +108,8 @@ function Detail() {
                         <li key={k}>{kindLabel[c.kind] ?? c.kind}: {c.title} <span className="text-slate-500">· {offsetText(c.minutes_before)}</span></li>
                       ))}
                     </ul>
+                  ) : e.kind === "held" && (e.detail as { reason?: string }).reason ? (
+                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{heldReason(e.detail as unknown as HeldDetail)}</p>
                   ) : e.detail && Object.keys(e.detail).length > 0 && (
                     <pre className="mt-1 overflow-x-auto rounded bg-slate-100 p-2 font-mono text-xs dark:bg-slate-800">{JSON.stringify(e.detail, null, 2)}</pre>
                   )}

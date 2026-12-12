@@ -56,12 +56,28 @@ func windowFor(ctx context.Context, tx tenancy.TenantTx, serviceID string) (acti
 // paged and no escalation is armed. A timer promotes it when the window ends.
 func (e *Engine) hold(ctx context.Context, tx tenancy.TenantTx, serviceID string, fp []byte, a AlertIn, res Result,
 	w activeWindow, policyID string, repeat int, urgency, severity, title string) (Result, error) {
+	return e.holdIncident(ctx, tx, serviceID, fp, a, res, policyID, repeat, urgency, severity, title, holdSpec{
+		by: "maintenance", until: w.Until, timer: TimerMaintRelease, timerKey: "maint:",
+		detail: map[string]any{"reason": "maintenance", "window": w.Name, "until": w.Until}})
+}
+
+// holdSpec says why and until when an incident is held, and which timer ends the hold.
+type holdSpec struct {
+	by       string // "maintenance" | "upstream"
+	until    time.Time
+	timer    string
+	timerKey string
+	detail   map[string]any // added to the "held" timeline event
+}
+
+func (e *Engine) holdIncident(ctx context.Context, tx tenancy.TenantTx, serviceID string, fp []byte, a AlertIn, res Result,
+	policyID string, repeat int, urgency, severity, title string, h holdSpec) (Result, error) {
 	var id string
-	err := tx.QueryRow(ctx, `INSERT INTO incident (org_id, service_id, fingerprint, title, source, severity, state, urgency, escalation_policy_id, repeat_remaining)
-	                        VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,'maintenance',$7,$8::uuid,$9)
+	err := tx.QueryRow(ctx, `INSERT INTO incident (org_id, service_id, fingerprint, title, source, severity, state, urgency, escalation_policy_id, repeat_remaining, held_by, held_until)
+	                        VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,'maintenance',$7,$8::uuid,$9,$10,$11)
 	                        ON CONFLICT (org_id, fingerprint) WHERE state IN ('triggered','acknowledged','maintenance') DO NOTHING
 	                        RETURNING id::text`,
-		tx.OrgID(), serviceID, fp, title, a.Source, severity, urgency, policyID, repeat).Scan(&id)
+		tx.OrgID(), serviceID, fp, title, a.Source, severity, urgency, policyID, repeat, h.by, h.until).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		oid, ok, ferr := findOpen(ctx, tx, fp)
 		if ferr != nil || !ok {
@@ -79,12 +95,15 @@ func (e *Engine) hold(ctx context.Context, tx tenancy.TenantTx, serviceID string
 	if err := e.recordAlert(ctx, tx, serviceID, fp, a, id); err != nil {
 		return res, err
 	}
-	if err := addEvent(ctx, tx, id, "held", a.Source, map[string]any{"summary": a.Summary, "dedup_key": a.DedupKey,
-		"reason": "maintenance", "window": w.Name, "until": w.Until}); err != nil {
+	detail := map[string]any{"summary": a.Summary, "dedup_key": a.DedupKey}
+	for k, v := range h.detail {
+		detail[k] = v
+	}
+	if err := addEvent(ctx, tx, id, "held", a.Source, detail); err != nil {
 		return res, err
 	}
-	if _, err := timerq.Schedule(ctx, tx, timerq.Spec{Kind: TimerMaintRelease, SubjectID: id,
-		DueAt: w.Until, MaxAttempts: 5, DedupeKey: "maint:" + id}); err != nil {
+	if _, err := timerq.Schedule(ctx, tx, timerq.Spec{Kind: h.timer, SubjectID: id,
+		DueAt: h.until, MaxAttempts: 5, DedupeKey: h.timerKey + id}); err != nil {
 		return res, err
 	}
 	res.IncidentID, res.Status = id, "held"
@@ -101,7 +120,7 @@ func (e *Engine) handleMaintRelease(ctx context.Context, h timerq.Handle) (timer
 	if err != nil {
 		return timerq.Done, err
 	}
-	if r.State != "maintenance" { // resolved during the window, or already promoted
+	if r.State != "maintenance" || r.HeldBy != "maintenance" { // resolved during the window, already promoted, or held for another reason
 		return timerq.Done, nil
 	}
 	if w, ok, err := windowFor(ctx, h.Tx, r.ServiceID); err != nil {
@@ -109,16 +128,33 @@ func (e *Engine) handleMaintRelease(ctx context.Context, h timerq.Handle) (timer
 	} else if ok {
 		return timerq.RescheduleAt(w.Until), nil
 	}
-	return timerq.Done, e.promote(ctx, h.Tx, r, "window ended")
+	return timerq.Done, e.endMaintenanceHold(ctx, h.Tx, r, "window ended")
+}
+
+// endMaintenanceHold runs when the last window covering a held incident is over. If an upstream service is still
+// failing, the incident stays held for that reason instead of paging now; otherwise it is promoted and escalates.
+func (e *Engine) endMaintenanceHold(ctx context.Context, tx tenancy.TenantTx, r incidentRow, why string) error {
+	hits, err := activeUpstreams(ctx, tx, r.ServiceID)
+	if err != nil {
+		return err
+	}
+	if len(hits) == 0 {
+		return e.promote(ctx, tx, r, why)
+	}
+	return e.holdForUpstream(ctx, tx, r, hits, why)
 }
 
 // promote turns a held incident into a normal one: it keeps its original
 // trigger time and starts the escalation policy from the top.
 func (e *Engine) promote(ctx context.Context, tx tenancy.TenantTx, r incidentRow, why string) error {
-	if _, err := tx.Exec(ctx, `UPDATE incident SET state = 'triggered' WHERE id = $1::uuid AND state = 'maintenance'`, r.ID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE incident SET state = 'triggered', held_by = NULL, held_until = NULL WHERE id = $1::uuid AND state = 'maintenance'`, r.ID); err != nil {
 		return err
 	}
-	if err := addEvent(ctx, tx, r.ID, "maintenance_ended", "system", map[string]any{"still_open": true, "why": why}); err != nil {
+	kind := "maintenance_ended"
+	if r.HeldBy == "upstream" {
+		kind = "upstream_hold_ended"
+	}
+	if err := addEvent(ctx, tx, r.ID, kind, "system", map[string]any{"still_open": true, "why": why}); err != nil {
 		return err
 	}
 	if err := e.armFirstStep(ctx, tx, r.ID, r.PolicyID, 0); err != nil {
@@ -137,7 +173,7 @@ func (e *Engine) promote(ctx context.Context, tx tenancy.TenantTx, r incidentRow
 // by a window. Call it after a window is cancelled or shortened, so people are
 // paged now rather than when the old end time arrives. It returns how many were promoted.
 func (e *Engine) ReleaseHeld(ctx context.Context, tx tenancy.TenantTx) (int, error) {
-	rows, err := tx.Query(ctx, `SELECT id::text FROM incident WHERE state = 'maintenance'`)
+	rows, err := tx.Query(ctx, `SELECT id::text FROM incident WHERE state = 'maintenance' AND held_by = 'maintenance'`)
 	if err != nil {
 		return 0, err
 	}
@@ -154,7 +190,7 @@ func (e *Engine) ReleaseHeld(ctx context.Context, tx tenancy.TenantTx) (int, err
 	n := 0
 	for _, id := range ids {
 		r, err := lockIncident(ctx, tx, id)
-		if err != nil || r.State != "maintenance" {
+		if err != nil || r.State != "maintenance" || r.HeldBy != "maintenance" {
 			continue
 		}
 		if _, covered, err := windowFor(ctx, tx, r.ServiceID); err != nil {
@@ -162,7 +198,7 @@ func (e *Engine) ReleaseHeld(ctx context.Context, tx tenancy.TenantTx) (int, err
 		} else if covered {
 			continue
 		}
-		if err := e.promote(ctx, tx, r, "window cancelled or shortened"); err != nil {
+		if err := e.endMaintenanceHold(ctx, tx, r, "window cancelled or shortened"); err != nil {
 			return n, err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM timer WHERE kind = $1 AND subject_id = $2::uuid`, TimerMaintRelease, id); err != nil {

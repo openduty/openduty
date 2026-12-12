@@ -155,6 +155,11 @@ To change who is paged for an existing service: `PATCH /api/v1/services/<service
 (`404` / `400` otherwise). New incidents use the new policy; incidents already open keep the one they were paged
 with. The change is audit-logged as `service.escalation_policy_change`. **Ask first**: it changes who gets paged.
 
+To stop downstream services paging while a shared one is down: `PATCH /api/v1/services/<id>`
+`{"depends_on": ["<upstream service id>"], "hold_max_seconds": 1800}` (replaces the list; `[]` clears it; a cycle is
+`409`, an unknown or other-organization service `404`). It changes who is paged during an outage, so **ask first**.
+See [service dependencies](dependencies.md).
+
 `slug` is lowercase letters, digits and dashes. `runbook_url` is optional. The `ingest_token` is how monitoring
 tools send alerts to this service. It is shown now; `POST /api/v1/services/<id>/tokens` issues a new one later.
 
