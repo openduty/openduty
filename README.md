@@ -85,3 +85,7 @@ make itest     # integration tests; needs OPENDUTY_TEST_{OWNER,APP,CLAIM}_URL
 
 Architecture rules (which package may import which, and no telemetry
 dependencies) are enforced by `internal/archtest`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
