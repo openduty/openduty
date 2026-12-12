@@ -21,9 +21,17 @@ saying so, and a TCP check against a port you care about is the alternative.
 | `postgres` | `host:port` | The process speaks the PostgreSQL protocol. No login or credentials. Option: `require_tls`. |
 | `redis` | `host:port` | Answers `PING`. A password-protected server still counts as up. Option: `tls`. |
 | `domain` | bare domain | Registration expiry, read from RDAP. Option: `warn_days` (default 30). Runs at most hourly. |
-| `host` | `cpu`, `memory`, `disk:/path`, `load`, `load5` or `load15` | Usage of the machine the agent runs on. CPU, memory and disk are compared with `max_percent` (default 90); CPU is sampled over `sample_ms` (default 1000). Load averages are compared per CPU with `max_per_cpu` (default 1). See below. |
+| `host` | `cpu`, `memory`, `swap`, `disk:/path`, `inodes:/path`, `load`, `load5` or `load15` | Usage of the machine the agent runs on. CPU, memory, swap, disk and inodes are compared with `max_percent` (default 90); CPU is sampled over `sample_ms` (default 1000). Load averages are compared per CPU with `max_per_cpu` (default 1). See below. |
 
 ### Host checks
+
+**Monitor a whole machine in one step**: on the Agents page, **Monitor this machine** creates CPU, memory, disk (`/`)
+and load checks for that agent (each alerting above 90%, load above 1.5 per CPU), in the service you pick. The API
+is `POST /api/v1/agents/<agent id>/monitor` with `{"service_id": "..."}`; it answers with `created` and `skipped`.
+Running it again creates nothing that already exists (a check on the same target for that machine counts, even if
+renamed). It needs the agent to carry a label only it has (it refuses otherwise, saying why), and an agent too old
+to read load gets the other three and is told `load` was left out. Swap and inodes are not in the preset: add them
+yourself below.
 
 A host check reads the agent's own machine, so it must name that machine. Enrol the
 agent on each host with a label of its own (`host=db1`), then create the check with
@@ -39,15 +47,23 @@ curl -X POST $OPENDUTY/api/v1/checks -H "Authorization: Bearer $TOKEN" -d '{
 
 - There is no metrics store. Each probe is one reading, compared with the limit and
   recorded in the check's normal history. This is a threshold alert, not a graph.
-- `cpu`, `memory` and `load` work on **Linux and macOS**; `disk` on Linux and macOS too. On other systems the check reports that it is unsupported.
+- `cpu`, `memory`, `swap`, `load`, `disk` and `inodes` work on **Linux and macOS**. On other systems the check reports that it is unsupported.
+- `swap` is the percent of swap in use. A machine with no swap reads 0% and the result says so. macOS creates swap
+  files on demand, so its total is what exists now: the percent there is of a size that can grow, and is a weak signal
+  next to Linux's fixed swap.
+- `inodes:/path` is the percent of a filesystem's inodes in use. A disk can be out of inodes with space to spare
+  (many small files). A filesystem with no fixed inode count (btrfs, for one) fails the check with a message saying
+  so rather than quietly passing. macOS's APFS reports a very large inode count, so this check is mostly useful on Linux.
 - `load`, `load5` and `load15` are the 1, 5 and 15 minute load averages divided by the number of logical CPUs, so
   one limit suits machines of any size. 1.0 per CPU means every CPU always has work waiting; for paging, a
   `load5` above 1.5 or 2 is a common starting point. The result lists all three averages and the CPU count.
 - On macOS, `memory` counts free, purgeable and file-cache pages as available, so file cache is not "used" (the
   "used" figure of `top` includes it). It sits within a few points of Activity Monitor's "memory used". macOS CPU
   comes from Mach's `host_statistics`, called through libSystem without cgo.
-- An agent older than this release does not know the `load` targets and reports "unknown host metric" for them:
-  upgrade the agent before adding a load check.
+- An agent too old for a target reports "unknown host metric" for it. `load`, `load5` and `load15` need protocol 4,
+  `swap` and `inodes` need protocol 5. Core refuses to create such a check for an agent that is too old (saying which
+  protocol it needs), the check form warns as soon as you type labels that select one, and core never assigns the check
+  to an agent that cannot read it.
   Anywhere else the check fails with a message saying it is unsupported.
 - Memory is "used" as total minus `MemAvailable`, so cache does not count. Disk matches
   `df`: used divided by used plus the space available to ordinary users.
@@ -203,4 +219,4 @@ A `libp2p` check takes a hostname (turned into `/dnsaddr/<hostname>`), a `/dnsad
 
 Limits: only TCP (with Noise and yamux) is dialled. A peer that publishes only QUIC, WebTransport or websocket addresses is shown as *unsupported*, not down, and does not count for or against `min_up`; if no peer in the list can be dialled, the check fails rather than passing vacuously. There is no baseline comparison of the peer count over time: use `min_peers`. Run the check from agents in more than one region to separate a peer that is down from a path that is broken.
 
-The agent protocol is now minor 4 (a `journey` check needs minor 4: see [journeys](journeys.md)). Minor 3 added libp2p. Agents on minor 2 or 3 keep running every kind they know but are not given checks of newer kinds (the API reports how many matching agents need an upgrade). Core accepts agents up to two minors behind: with minor 4 current, agents on minor 2 are flagged as about to stop being accepted and agents on minor 1 or older are refused, so upgrade any agent that old before upgrading core.
+The agent protocol is now minor 5 (host `swap` and `inodes:/path` checks need minor 5, `load` needs minor 4, a `journey` check needs minor 4: see [journeys](journeys.md)). Minor 3 added libp2p. Agents on minor 2 to 4 keep running every kind they know but are not given checks of newer targets or kinds (the API reports how many matching agents need an upgrade). Core accepts agents up to two minors behind: with minor 5 current, agents on minor 3 are flagged as about to stop being accepted and agents on minor 2 or older are refused, so upgrade any agent that old before upgrading core.

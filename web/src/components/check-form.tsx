@@ -4,7 +4,8 @@ import { useState } from "react";
 import useSWR from "swr";
 import { Button, ErrorNote, Field, Input, Select, Textarea } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
-import type { Check, HostedLocations, Service } from "@/lib/api";
+import type { Agent, Check, HostedLocations, Service } from "@/lib/api";
+import { parseLabels, tooOldFor } from "@/lib/hostchecks";
 
 type Row = { name: string; value: string };
 // Header names that look like credentials are stored encrypted and never shown
@@ -29,7 +30,7 @@ const kindHelp: Partial<Record<Check["kind"], string>> = {
   libp2p: "A hostname with a _dnsaddr record (or a multiaddr). Every listed peer is dialled over TCP and asked to identify itself. Needs a current agent; peers that only offer QUIC or websockets are counted as unsupported, not down.",
   journey: "The site's base URL. The steps below run in order on that host with one cookie jar, so a login in step 1 is still in effect in step 2.",
   external: "Nothing is probed. Your script, cron job or function posts ok, warning or critical to this check. If it goes quiet for twice the interval, it alerts.",
-  host: "Usage of the machine an agent runs on: CPU, memory, disk or load average. Works on Linux and macOS agents.",
+  host: "Usage of the machine an agent runs on: CPU, memory, swap, disk space, disk inodes or load average. Works on Linux and macOS agents. To watch a whole machine at once, use Monitor this machine on the Agents page."
 };
 // Config keys each kind's fields own. Anything else already stored on a check
 // (for example a DNS baseline) is preserved when the check is edited.
@@ -82,14 +83,16 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
     count: String(cfg.count ?? ""), maxLoss: cfg.max_loss_percent === undefined ? "" : String(cfg.max_loss_percent), maxRtt: cfg.max_rtt_ms === undefined ? "" : String(cfg.max_rtt_ms),
     smtpMode: cfg.tls === true ? "tls" : cfg.starttls === true ? "starttls" : "none",
     tls: cfg.tls === true, requireTls: cfg.require_tls === true,
-    hostMetric: (existing?.kind === "host" ? String(existing.target).split(":")[0] : "cpu") as "cpu" | "memory" | "disk" | "load" | "load5" | "load15",
-    hostPath: existing?.kind === "host" && existing.target.startsWith("disk:") ? existing.target.slice(5) : "/",
+    hostMetric: (existing?.kind === "host" ? String(existing.target).split(":")[0] : "cpu") as "cpu" | "memory" | "swap" | "disk" | "inodes" | "load" | "load5" | "load15",
+    hostPath: existing?.kind === "host" && /^(disk|inodes):/.test(existing.target) ? existing.target.slice(existing.target.indexOf(":") + 1) : "/",
     maxPercent: cfg.max_percent === undefined ? "" : String(cfg.max_percent), maxPerCpu: cfg.max_per_cpu === undefined ? "" : String(cfg.max_per_cpu), agentLabels: "", runFrom: "own",
     service_name: String(cfg.service ?? ""), warnDays: cfg.warn_days === undefined ? "" : String(cfg.warn_days),
     steps: JSON.stringify(Array.isArray(cfg.steps) ? cfg.steps : journeyExample, null, 2),
     expectHeaders: Object.entries((cfg.expect_headers ?? {}) as Record<string, string>).map(([k, v]) => `${k}: ${v}`).join("\n"),
   });
   const { data: hostedData } = useSWR<HostedLocations>(existing ? null : "/hosted/locations", fetcher);
+  const { data: agentList } = useSWR<{ agents: Agent[] }>(!existing && f.kind === "host" ? "/agents" : null, fetcher);
+  const oldAgent = f.kind === "host" && !existing ? tooOldFor(f.hostMetric, parseLabels(f.agentLabels), agentList?.agents ?? []) : "";
   const hostedOn = (hostedData?.locations ?? []).filter((l) => l.enabled);
   const [rows, setRows] = useState<Row[]>(
     Object.entries((cfg.headers ?? {}) as Record<string, string>).map(([name, value]) => ({ name, value })),
@@ -225,8 +228,10 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
         let target = f.target;
         const extra: Record<string, unknown> = {};
         if (f.kind === "host") {
-          if (f.hostMetric === "disk" && !f.hostPath.startsWith("/")) throw new Error("Disk path must be absolute, like /var/lib");
-          target = f.hostMetric === "disk" ? `disk:${f.hostPath}` : f.hostMetric;
+          const withPath = f.hostMetric === "disk" || f.hostMetric === "inodes";
+          if (withPath && !f.hostPath.startsWith("/")) throw new Error("The path must be absolute, like /var/lib");
+          if (oldAgent) throw new Error(oldAgent);
+          target = withPath ? `${f.hostMetric}:${f.hostPath}` : f.hostMetric;
           const sel: Record<string, string> = {};
           for (const part of f.agentLabels.split(",").map((s) => s.trim()).filter(Boolean)) {
             const i = part.indexOf("=");
@@ -278,10 +283,11 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       {f.kind === "host" && !existing ? (
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Measure">{(id) => <Select id={id} value={f.hostMetric} onChange={(e) => setF({ ...f, hostMetric: e.target.value as typeof f.hostMetric })}><option value="cpu">CPU</option><option value="memory">Memory</option><option value="disk">Disk</option><option value="load">Load average (1 min)</option><option value="load5">Load average (5 min)</option><option value="load15">Load average (15 min)</option></Select>}</Field>
-            {f.hostMetric === "disk" && <Field label="Path">{(id) => <Input id={id} className="font-mono" value={f.hostPath} onChange={(e) => setF({ ...f, hostPath: e.target.value })} />}</Field>}
+            <Field label="Measure">{(id) => <Select id={id} value={f.hostMetric} onChange={(e) => setF({ ...f, hostMetric: e.target.value as typeof f.hostMetric })}><option value="cpu">CPU</option><option value="memory">Memory</option><option value="swap">Swap</option><option value="disk">Disk space</option><option value="inodes">Disk inodes</option><option value="load">Load average (1 min)</option><option value="load5">Load average (5 min)</option><option value="load15">Load average (15 min)</option></Select>}</Field>
+            {(f.hostMetric === "disk" || f.hostMetric === "inodes") && <Field label="Path">{(id) => <Input id={id} className="font-mono" value={f.hostPath} onChange={(e) => setF({ ...f, hostPath: e.target.value })} />}</Field>}
           </div>
           <Field label="Machine (agent labels)" hint="Labels the agent was enrolled with, like host=db1. They must select exactly one agent, so give each machine its own label.">{(id) => <Input id={id} required className="font-mono" placeholder="host=db1" value={f.agentLabels} onChange={(e) => setF({ ...f, agentLabels: e.target.value })} />}</Field>
+          {oldAgent && <p role="alert" className="text-sm text-amber-700 dark:text-amber-400">{oldAgent}</p>}
           <p className="text-xs text-slate-500">{kindHelp.host}</p>
         </div>
       ) : (

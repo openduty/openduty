@@ -13,7 +13,7 @@ import (
 // fails when it passes a threshold. There is no metrics store: each probe is one
 // reading, compared and thrown away, and the check's normal history records it.
 //
-// target: "cpu", "memory", "disk:/absolute/path", "load" (1 minute), "load5" or "load15".
+// target: "cpu", "memory", "swap", "disk:/absolute/path", "inodes:/absolute/path", "load" (1 minute), "load5" or "load15".
 // config: max_percent (default 90), sample_ms for cpu (default 1000); for load,
 // max_per_cpu (default 1.0): the load average divided by the number of logical CPUs.
 //
@@ -43,10 +43,14 @@ func runHost(ctx context.Context, s Spec) Result {
 		pct, detail, err = sampleCPU(ctx, sample)
 	case "memory":
 		pct, detail, err = sampleMemory()
+	case "swap":
+		pct, detail, err = sampleSwap()
 	case "disk":
 		pct, detail, err = sampleDisk(arg)
+	case "inodes":
+		pct, detail, err = sampleInodes(arg)
 	default:
-		return Result{Error: fmt.Sprintf("unknown host metric %q (use cpu, memory, load, load5, load15 or disk:/path)", s.Target)}
+		return Result{Error: fmt.Sprintf("unknown host metric %q (use cpu, memory, swap, load, load5, load15, disk:/path or inodes:/path)", s.Target)}
 	}
 	if err != nil {
 		return Result{Error: oneLine(err.Error())}
@@ -65,8 +69,8 @@ func evalHost(metric, path string, pct float64, max int) (ok bool, msg string) {
 		return true, ""
 	}
 	what := metric
-	if metric == "disk" {
-		what = "disk " + path
+	if metric == "disk" || metric == "inodes" {
+		what = metric + " " + path
 	}
 	return false, fmt.Sprintf("%s %.1f%% used, above the %d%% limit", what, pct, max)
 }
@@ -96,6 +100,56 @@ func sampleMemory() (float64, map[string]any, error) {
 	}
 	pct, err := memoryPercent(total, avail)
 	return pct, map[string]any{"total_bytes": total, "available_bytes": avail}, err
+}
+
+// sampleSwap reports how much swap is in use. A machine with no swap configured reads 0%: there is nothing to run
+// out of, and the detail says so.
+func sampleSwap() (float64, map[string]any, error) {
+	total, free, err := readSwap()
+	if err != nil {
+		return 0, nil, err
+	}
+	if total == 0 {
+		return 0, map[string]any{"total_bytes": 0, "note": "no swap configured"}, nil
+	}
+	pct, err := swapPercent(total, free)
+	return pct, map[string]any{"total_bytes": total, "free_bytes": free}, err
+}
+
+// sampleInodes reports the percent of a filesystem's inodes in use: a disk can be out of inodes with space to spare.
+func sampleInodes(path string) (float64, map[string]any, error) {
+	if path == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, 0) || len(path) > 256 {
+		return 0, nil, fmt.Errorf("inodes target must be inodes:/absolute/path")
+	}
+	total, free, err := inodeUsage(filepath.Clean(path))
+	if err != nil {
+		return 0, nil, err
+	}
+	pct, err := inodePercent(total, free)
+	return pct, map[string]any{"total_inodes": total, "free_inodes": free}, err
+}
+
+// swapPercent is the share of swap in use.
+func swapPercent(total, free uint64) (float64, error) {
+	if total == 0 {
+		return 0, fmt.Errorf("swap total is zero")
+	}
+	if free > total {
+		free = total
+	}
+	return float64(total-free) / float64(total) * 100, nil
+}
+
+// inodePercent is the share of inodes in use. Some filesystems (btrfs, for one) have no fixed inode count and report
+// zero: that is an error, not a pass, so the check does not quietly watch nothing.
+func inodePercent(total, free uint64) (float64, error) {
+	if total == 0 {
+		return 0, fmt.Errorf("this filesystem does not report a fixed number of inodes")
+	}
+	if free > total {
+		free = total
+	}
+	return float64(total-free) / float64(total) * 100, nil
 }
 
 func sampleDisk(path string) (float64, map[string]any, error) {
@@ -188,6 +242,36 @@ func parseMeminfo(content string) (total, avail uint64, err error) {
 		return 0, 0, fmt.Errorf("this kernel does not report MemAvailable (needs Linux 3.14 or newer)")
 	}
 	return total, avail, nil
+}
+
+// parseSwap reads SwapTotal and SwapFree (kB) from /proc/meminfo content and returns bytes. A kernel without swap
+// support has neither line: that reads as no swap.
+func parseSwap(content string) (total, free uint64, err error) {
+	var haveTotal, haveFree bool
+	for _, line := range strings.Split(content, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		var dst *uint64
+		switch f[0] {
+		case "SwapTotal:":
+			dst, haveTotal = &total, true
+		case "SwapFree:":
+			dst, haveFree = &free, true
+		default:
+			continue
+		}
+		kb, err := strconv.ParseUint(f[1], 10, 64)
+		if err != nil {
+			return 0, 0, fmt.Errorf("bad %s line in /proc/meminfo", f[0])
+		}
+		*dst = kb * 1024
+	}
+	if haveTotal != haveFree {
+		return 0, 0, fmt.Errorf("/proc/meminfo has only one of SwapTotal and SwapFree")
+	}
+	return total, free, nil
 }
 
 func memoryPercent(total, avail uint64) (float64, error) {

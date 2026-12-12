@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test test/sw.test.mjs"
+    "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
     "clsx": "^2.1.1",

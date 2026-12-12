@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/openduty/openduty/internal/agentsrv"
 	"github.com/openduty/openduty/internal/checks"
 	"github.com/openduty/openduty/internal/tenancy"
@@ -395,11 +396,11 @@ func TestHostChecksMeasureExactlyOneMachine(t *testing.T) {
 		}
 		e.call("POST", "/api/v1/checks", e.token, body, want, out)
 	}
-	one := e.enrolAgentAt(map[string]string{"host": label}, 2)
+	one := e.enrolAgentAt(map[string]string{"host": label}, 5)
 	_ = one
 
 	// Targets.
-	for _, bad := range []string{"gpu", "cpu:", "cpu:0", "disk", "disk:", "disk:relative", "memory:/", "load:1", "load1", "loads", ""} {
+	for _, bad := range []string{"gpu", "cpu:", "cpu:0", "disk", "disk:", "disk:relative", "memory:/", "load:1", "load1", "loads", "swap:", "swap:/", "inodes", "inodes:", "inodes:relative", ""} {
 		mk(400, bad, map[string]string{"host": label}, nil, nil)
 	}
 	// A selector is mandatory: with none, the check would run on every agent.
@@ -418,6 +419,8 @@ func TestHostChecksMeasureExactlyOneMachine(t *testing.T) {
 		t.Fatalf("%+v", ok)
 	}
 	mk(201, "memory", map[string]string{"host": label}, nil, nil)
+	mk(201, "swap", map[string]string{"host": label}, nil, nil)
+	mk(201, "inodes:/var/lib", map[string]string{"host": label}, map[string]any{"config": map[string]any{"max_percent": 80}}, nil)
 	for _, tgt := range []string{"load", "load5", "load15"} {
 		mk(201, tgt, map[string]string{"host": label}, map[string]any{"config": map[string]any{"max_per_cpu": 1.5}}, nil)
 	}
@@ -427,7 +430,7 @@ func TestHostChecksMeasureExactlyOneMachine(t *testing.T) {
 	mk(201, "cpu", map[string]string{"host": label}, map[string]any{"config": map[string]any{"max_percent": 95, "sample_ms": 2000}}, nil)
 
 	// Two agents with the same label make it ambiguous, and the error says why.
-	e.enrolAgentAt(map[string]string{"host": label}, 2)
+	e.enrolAgentAt(map[string]string{"host": label}, 5)
 	var errBody struct {
 		Error string `json:"error"`
 	}
@@ -509,4 +512,177 @@ func TestLibP2PChecksValidateAndOnlyReachAgentsThatSpeakProtocolThree(t *testing
 	if resp.Matching != 1 || resp.Upgrade != 1 {
 		t.Fatalf("%+v", resp)
 	}
+}
+
+// A load, swap or inodes target needs a newer agent than the host kind does: an older one would answer "unknown host
+// metric". Core says so when the check is created and never hands such a check to an agent that cannot read it.
+func TestHostTargetsThatNeedANewerAgentAreRefusedAndNotAssignedToOldOnes(t *testing.T) {
+	e := newEnv(t)
+	for _, c := range []struct {
+		minor  int
+		target string
+		ok     bool
+	}{
+		{2, "cpu", true}, {2, "load", false}, {3, "load5", false}, {4, "load15", true}, {4, "swap", false},
+		{4, "inodes:/", false}, {5, "swap", true}, {5, "inodes:/", true}, {5, "load", true},
+	} {
+		label := uniq("h")
+		agent := e.enrolAgentAt(map[string]string{"host": label}, c.minor)
+		var out struct {
+			ID    string `json:"id"`
+			Error string `json:"error"`
+		}
+		want := 201
+		if !c.ok {
+			want = 400
+		}
+		e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": uniq("host"), "kind": "host", "target": c.target,
+			"agent_selector": map[string]string{"host": label}}, want, &out)
+		if !c.ok {
+			if !strings.Contains(out.Error, "too old") || !strings.Contains(out.Error, c.target) {
+				t.Errorf("minor %d %s: the error should name the target and the problem: %q", c.minor, c.target, out.Error)
+			}
+			continue
+		}
+		if got := e.assignedAgents(out.ID); !got[agent] {
+			t.Errorf("minor %d %s should be assigned to its agent: %v", c.minor, c.target, got)
+		}
+	}
+
+	// Reconcile also keeps a check away from an agent that cannot read it, whatever created it.
+	for _, c := range []struct {
+		target       string
+		have, downTo int
+	}{{"swap", 5, 4}, {"inodes:/", 5, 4}, {"load", 4, 3}, {"load15", 4, 3}} {
+		label := uniq("h")
+		agent := e.enrolAgentAt(map[string]string{"host": label}, c.have)
+		var chk struct {
+			ID string `json:"id"`
+		}
+		e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": uniq("host"), "kind": "host", "target": c.target,
+			"agent_selector": map[string]string{"host": label}}, 201, &chk)
+		ctx := context.Background()
+		if err := e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+			if _, err := tx.Exec(ctx, `UPDATE agent SET protocol_minor = $2 WHERE id = $1::uuid`, agent, c.downTo); err != nil {
+				return err
+			}
+			return checks.Reconcile(ctx, tx)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.assignedAgents(chk.ID); got[agent] {
+			t.Errorf("a %s check must leave an agent on minor %d: %v", c.target, c.downTo, got)
+		}
+	}
+}
+
+type presetResp struct {
+	Created []struct {
+		Target string `json:"target"`
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+	} `json:"created"`
+	Skipped []struct {
+		Target string `json:"target"`
+		Reason string `json:"reason"`
+	} `json:"skipped"`
+	Error string `json:"error"`
+}
+
+func (e *env) monitor(tok, agent string, body map[string]any, want int) (out presetResp) {
+	e.t.Helper()
+	e.call("POST", "/api/v1/agents/"+agent+"/monitor", tok, body, want, &out)
+	return
+}
+
+func TestMonitorThisMachineCreatesTheHostChecksOnceForOneAgent(t *testing.T) {
+	e := newEnv(t)
+	label := uniq("m")
+	agent := e.enrolAgentAt(map[string]string{"host": label}, 5)
+
+	got := e.monitor(e.token, agent, map[string]any{"service_id": e.svc}, 201)
+	targets := map[string]string{}
+	for _, c := range got.Created {
+		targets[c.Target] = c.ID
+	}
+	if len(got.Created) != 4 || targets["cpu"] == "" || targets["memory"] == "" || targets["disk:/"] == "" || targets["load"] == "" || len(got.Skipped) != 0 {
+		t.Fatalf("cpu, memory, disk / and load: %+v", got)
+	}
+	for tgt, id := range targets {
+		if a := e.assignedAgents(id); !a[agent] || len(a) != 1 {
+			t.Errorf("%s must run on exactly that agent: %v", tgt, a)
+		}
+	}
+	if n := e.count(`SELECT count(*) FROM check_def WHERE kind = 'host' AND service_id = $1::uuid AND agent_selector_json = $2::jsonb`, e.svc, `{"host":"`+label+`"}`); n != 4 {
+		t.Fatalf("%d checks", n)
+	}
+	for tgt, want := range map[string]float64{"cpu": 90, "memory": 90, "disk:/": 90} {
+		var limit float64
+		e.ownerExec(func(c *pgx.Conn) {
+			_ = c.QueryRow(context.Background(), `SELECT (config_json->>'max_percent')::float FROM check_def WHERE id = $1::uuid`, targets[tgt]).Scan(&limit)
+		})
+		if limit != want {
+			t.Fatalf("%s: a sensible limit is set, got %v", tgt, limit)
+		}
+	}
+
+	// Run twice: nothing is created again.
+	again := e.monitor(e.token, agent, map[string]any{"service_id": e.svc}, 200)
+	if len(again.Created) != 0 || len(again.Skipped) != 4 {
+		t.Fatalf("%+v", again)
+	}
+	// A deleted one comes back, and the others are left alone.
+	e.call("DELETE", "/api/v1/checks/"+targets["load"], e.token, nil, 200, nil)
+	third := e.monitor(e.token, agent, map[string]any{"service_id": e.svc}, 201)
+	if len(third.Created) != 1 || third.Created[0].Target != "load" || len(third.Skipped) != 3 {
+		t.Fatalf("%+v", third)
+	}
+	// Renaming a check does not make the preset create a duplicate of its target.
+	e.call("PATCH", "/api/v1/checks/"+targets["cpu"], e.token, map[string]any{"name": uniq("renamed")}, 200, nil)
+	if r := e.monitor(e.token, agent, map[string]any{"service_id": e.svc}, 200); len(r.Created) != 0 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestMonitorThisMachineRefusesWhatItCannotDoWell(t *testing.T) {
+	e := newEnv(t)
+	body := map[string]any{"service_id": e.svc}
+
+	// An agent that cannot read load gets the rest, and is told what was left out.
+	old := e.enrolAgentAt(map[string]string{"host": uniq("old")}, 3)
+	got := e.monitor(e.token, old, body, 201)
+	if len(got.Created) != 3 || len(got.Skipped) != 1 || got.Skipped[0].Target != "load" || !strings.Contains(got.Skipped[0].Reason, "upgrade") {
+		t.Fatalf("%+v", got)
+	}
+	// Too old for host checks at all.
+	e.monitor(e.token, e.enrolAgentAt(map[string]string{"host": uniq("ancient")}, 1), body, 400)
+	// No labels, or labels shared with another agent: the check could not single out one machine.
+	if r := e.monitor(e.token, e.enrolAgentAt(map[string]string{}, 5), body, 400); !strings.Contains(r.Error, "no labels") {
+		t.Fatalf("%q", r.Error)
+	}
+	zone := uniq("z")
+	first := e.enrolAgentAt(map[string]string{"zone": zone}, 5)
+	e.enrolAgentAt(map[string]string{"zone": zone}, 5)
+	if r := e.monitor(e.token, first, body, 400); !strings.Contains(r.Error, "also match") {
+		t.Fatalf("%q", r.Error)
+	}
+	// Bad inputs.
+	fresh := e.enrolAgentAt(map[string]string{"host": uniq("f")}, 5)
+	e.monitor(e.token, fresh, map[string]any{}, 400)
+	e.monitor(e.token, fresh, map[string]any{"service_id": "00000000-0000-0000-0000-000000000000"}, 404)
+	e.monitor(e.token, "00000000-0000-0000-0000-000000000000", body, 404)
+	a, _ := e.newService(uniq("old"))
+	e.archive(a, true, 200)
+	e.monitor(e.token, fresh, map[string]any{"service_id": a}, 409)
+	// Nothing was created by the refusals.
+	if n := e.count(`SELECT count(*) FROM check_def WHERE kind = 'host' AND agent_selector_json = $1::jsonb`, `{"zone":"`+zone+`"}`); n != 0 {
+		t.Fatalf("%d checks", n)
+	}
+	// A revoked agent, and a person without the manage role.
+	gone := e.enrolAgentAt(map[string]string{"host": uniq("gone")}, 5)
+	e.call("POST", "/api/v1/agents/"+gone+"/revoke", e.token, nil, 200, nil)
+	e.monitor(e.token, gone, body, 409)
+	_, _, resp := e.newMember("responder")
+	e.monitor(resp, fresh, body, 403)
+	e.monitor("", fresh, body, 401)
 }

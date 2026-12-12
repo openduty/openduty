@@ -42,6 +42,36 @@ var Kinds = []string{"http", "tcp", "tls", "dns", "icmp", "smtp", "grpc", "postg
 // Kinds not listed predate versioning and any agent core accepts can run them.
 var kindMinProtocol = map[string]int{"icmp": 2, "smtp": 2, "grpc": 2, "postgres": 2, "redis": 2, "domain": 2, "host": 2, "libp2p": 3, "journey": 4}
 
+// Host targets that older agents do not know. The load targets arrived after protocol 3 and swap and inodes after 4, with
+// no bump of their own, so the agent protocol is what tells core whether an agent can read them.
+const (
+	hostLoadMinProtocol  = 4
+	hostSwapMinProtocol  = 5
+	hostInodeMinProtocol = 5
+)
+
+// HostTargetMinProtocol is the lowest protocol minor that can read a host check's target. An older agent answers
+// "unknown host metric" and the check fails.
+func HostTargetMinProtocol(target string) int {
+	switch metric, _, _ := strings.Cut(target, ":"); {
+	case strings.HasPrefix(metric, "load"):
+		return hostLoadMinProtocol
+	case metric == "swap":
+		return hostSwapMinProtocol
+	case metric == "inodes":
+		return hostInodeMinProtocol
+	}
+	return MinProtocol("host")
+}
+
+// MinProtocolFor is MinProtocol for a particular check: a host check's target can need a newer agent than the kind.
+func MinProtocolFor(kind, target string) int {
+	if kind == "host" {
+		return HostTargetMinProtocol(target)
+	}
+	return MinProtocol(kind)
+}
+
 // MinProtocol is the lowest agent protocol minor that can run a check of kind.
 func MinProtocol(kind string) int {
 	if n, ok := kindMinProtocol[kind]; ok {
@@ -61,7 +91,11 @@ var minProtocolSQL = func() string {
 			s += fmt.Sprintf(" WHEN '%s' THEN %d", k, n)
 		}
 	}
-	return s + fmt.Sprintf(" ELSE %d END)", base)
+	s += fmt.Sprintf(" ELSE %d END)", base)
+	// A host check's target can need more than its kind does.
+	return fmt.Sprintf("GREATEST(%s, CASE WHEN c.kind = 'host' AND c.target LIKE 'load%%' THEN %d"+
+		" WHEN c.kind = 'host' AND c.target = 'swap' THEN %d WHEN c.kind = 'host' AND c.target LIKE 'inodes:%%' THEN %d ELSE 0 END)",
+		s, hostLoadMinProtocol, hostSwapMinProtocol, hostInodeMinProtocol)
 }()
 
 // MinInterval is the shortest allowed interval, in seconds. Domain expiry is

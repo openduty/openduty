@@ -274,3 +274,79 @@ func TestEvalLoad(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestParseSwapAndSwapPercent(t *testing.T) {
+	total, free, err := parseSwap("MemTotal: 1 kB\nSwapCached: 5 kB\nSwapTotal:       2000 kB\nSwapFree:         500 kB\n")
+	if err != nil || total != 2000*1024 || free != 500*1024 {
+		t.Fatalf("%d %d %v", total, free, err)
+	}
+	if p, err := swapPercent(total, free); err != nil || p != 75 {
+		t.Fatalf("75%% in use expected, got %v %v", p, err)
+	}
+	if total, free, err := parseSwap("MemTotal: 1 kB\n"); err != nil || total != 0 || free != 0 {
+		t.Fatalf("a kernel with no swap lines reads as no swap: %d %d %v", total, free, err)
+	}
+	if _, _, err := parseSwap("SwapTotal: 100 kB\n"); err == nil {
+		t.Fatal("only one of the two lines is inconsistent")
+	}
+	if _, _, err := parseSwap("SwapTotal: x kB\nSwapFree: 1 kB\n"); err == nil {
+		t.Fatal("an unparseable number is an error")
+	}
+	if _, err := swapPercent(0, 0); err == nil {
+		t.Fatal("zero total")
+	}
+	if p, _ := swapPercent(100, 500); p != 0 {
+		t.Fatal("free above total clamps to nothing in use")
+	}
+}
+
+func TestInodePercent(t *testing.T) {
+	if p, err := inodePercent(1000, 250); err != nil || p != 75 {
+		t.Fatalf("%v %v", p, err)
+	}
+	if p, _ := inodePercent(1000, 0); p != 100 {
+		t.Fatal("all inodes used")
+	}
+	if p, _ := inodePercent(1000, 5000); p != 0 {
+		t.Fatal("free above total clamps")
+	}
+	if _, err := inodePercent(0, 0); err == nil || !strings.Contains(err.Error(), "inodes") {
+		t.Fatalf("a filesystem with no fixed inode count must say so, not pass: %v", err)
+	}
+	if ok, msg := evalHost("inodes", "/var", 95.04, 90); ok || !strings.Contains(msg, "inodes /var 95.0% used") {
+		t.Fatalf("%v %q", ok, msg)
+	}
+}
+
+func TestHostSwapAndInodesOnThisMachine(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("Linux and macOS only")
+	}
+	r := run("host", "swap", 3*time.Second, map[string]any{"max_percent": 100.0})
+	if !r.OK {
+		t.Fatalf("swap at a 100%% limit must pass (no swap reads 0%%): %+v", r)
+	}
+	if p, ok := r.Detail["percent"].(float64); !ok || p < 0 || p > 100 {
+		t.Fatalf("implausible swap reading: %+v", r.Detail)
+	}
+	r = run("host", "inodes:"+t.TempDir(), 3*time.Second, map[string]any{"max_percent": 100.0})
+	if !r.OK {
+		// A filesystem without a fixed inode count (some temp dirs) must say so rather than pass.
+		if !strings.Contains(r.Error, "inodes") {
+			t.Fatalf("%+v", r)
+		}
+		return
+	}
+	if p := r.Detail["percent"].(float64); p < 0 || p > 100 || r.Detail["total_inodes"].(uint64) == 0 {
+		t.Fatalf("implausible inode reading: %+v", r.Detail)
+	}
+}
+
+func TestInodeTargetInputs(t *testing.T) {
+	for _, target := range []string{"inodes", "inodes:relative"} {
+		r := run("host", target, 3*time.Second, nil)
+		if r.OK || !strings.Contains(r.Error, "inodes:/absolute/path") {
+			t.Errorf("%s: %+v", target, r)
+		}
+	}
+}

@@ -3,9 +3,9 @@
 import { Globe, Plus, ServerOff } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
-import { Badge, Button, Card, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Spinner, useToast, DataTable } from "@/components/ui";
+import { Badge, Button, Card, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, useToast, DataTable } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
-import type { Agent, HostedDomains, HostedLocations } from "@/lib/api";
+import type { Agent, HostedDomains, HostedLocations, Service } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { timeAgo, when } from "@/lib/format";
 
@@ -63,6 +63,28 @@ export default function Agents() {
       setToken(r.enrolment_token);
     } catch (x) { setErr(x); }
   }
+  const [machine, setMachine] = useState<Agent | null>(null);
+  const [machineSvc, setMachineSvc] = useState("");
+  const [machineErr, setMachineErr] = useState<unknown>(null);
+  const [machineBusy, setMachineBusy] = useState(false);
+  const { data: svc } = useSWR<{ services: Service[] }>(machine ? "/services" : null, fetcher);
+  async function monitor(e: React.FormEvent) {
+    e.preventDefault();
+    if (!machine) return;
+    setMachineBusy(true);
+    setMachineErr(null);
+    try {
+      const r = await api<{ created: { target: string }[]; skipped: { target: string; reason: string }[] }>("POST", `/agents/${machine.id}/monitor`, { service_id: machineSvc || svc?.services[0]?.id });
+      const left = r.skipped.filter((x) => x.reason !== "already monitored");
+      toast(r.created.length === 0 ? "Already monitored: nothing new to create" : `Created ${r.created.length} check${r.created.length === 1 ? "" : "s"}${left.length ? `; ${left.map((x) => x.target).join(", ")} left out: ${left[0].reason}` : ""}`);
+      setMachine(null);
+      mutate();
+    } catch (x) {
+      setMachineErr(x);
+    } finally {
+      setMachineBusy(false);
+    }
+  }
   async function revoke(a: Agent) {
     if (!confirm(`Revoke ${a.name}? It will stop receiving checks immediately.`)) return;
     try { await api("POST", `/agents/${a.id}/revoke`, {}); toast("Agent revoked"); mutate(); } catch (x) { toast(x instanceof Error ? x.message : "Failed", "err"); }
@@ -88,7 +110,12 @@ export default function Agents() {
             { header: "Last seen", className: "text-slate-500", sort: (a) => when(a.last_seen_at), cell: (a) => timeAgo(a.last_seen_at) },
             { header: "Checks", sort: (a) => a.assignments, cell: (a) => a.assignments },
             { header: "Labels", cell: (a) => <div className="flex flex-wrap gap-1">{Object.entries(a.labels ?? {}).map(([k, v]) => <Badge key={k}>{k}={v}</Badge>)}</div> },
-            { header: "", className: "text-right", cell: (a) => me.can.manage && a.state !== "revoked" && <Button variant="ghost" size="sm" onClick={() => revoke(a)}>Revoke</Button> },
+            { header: "", className: "text-right whitespace-nowrap", cell: (a) => me.can.manage && a.state !== "revoked" && (
+              <>
+                <Button variant="ghost" size="sm" onClick={() => { setMachineErr(null); setMachineSvc(""); setMachine(a); }}>Monitor this machine</Button>
+                <Button variant="ghost" size="sm" onClick={() => revoke(a)}>Revoke</Button>
+              </>
+            ) },
           ]} />
         )}
       </Card>
@@ -154,6 +181,14 @@ export default function Agents() {
           )}
         </Card>
       )}
+      <Modal open={machine !== null} onClose={() => setMachine(null)} title="Monitor this machine">
+        <form className="space-y-4" onSubmit={monitor}>
+          <p className="text-sm text-slate-600 dark:text-slate-300">Creates CPU, memory, disk (<span className="font-mono">/</span>) and load checks for <b>{machine?.name}</b>, each alerting above 90% (load above 1.5 per CPU). Running it again adds nothing that already exists. Change a limit on the check afterwards.</p>
+          {machineErr ? <ErrorNote error={machineErr} /> : null}
+          <Field label="Service the alerts belong to">{(id) => <Select id={id} value={machineSvc || svc?.services[0]?.id || ""} onChange={(e) => setMachineSvc(e.target.value)}>{(svc?.services ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>}</Field>
+          <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={() => setMachine(null)}>Cancel</Button><Button type="submit" loading={machineBusy}>Create checks</Button></div>
+        </form>
+      </Modal>
       <Modal open={open} onClose={() => { setOpen(false); mutate(); }} title="Enrol an agent">
         {token ? (
           <div className="space-y-3 text-sm">

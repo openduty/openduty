@@ -22,6 +22,7 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/agents", s.with(tenancy.ActionRead, s.listAgents))
 	mux.HandleFunc("POST /api/v1/agents/enrolments", s.with(tenancy.ActionManage, s.createEnrolment))
 	mux.HandleFunc("POST /api/v1/agents/{id}/revoke", s.with(tenancy.ActionManage, s.revokeAgent))
+	mux.HandleFunc("POST /api/v1/agents/{id}/monitor", s.with(tenancy.ActionManage, s.monitorMachine))
 	mux.HandleFunc("GET /api/v1/checks", s.with(tenancy.ActionRead, s.listChecks))
 	mux.HandleFunc("PATCH /api/v1/checks/{id}", s.with(tenancy.ActionManage, s.updateCheck))
 	mux.HandleFunc("GET /api/v1/checks/{id}/history", s.with(tenancy.ActionRead, s.checkHistory))
@@ -158,10 +159,10 @@ func validateTarget(kind, target string) error {
 	case "host":
 		metric, path, _ := strings.Cut(target, ":")
 		switch {
-		case (metric == "cpu" || metric == "memory" || metric == "load" || metric == "load5" || metric == "load15") && !strings.Contains(target, ":"):
-		case metric == "disk" && strings.HasPrefix(path, "/") && len(path) <= 256 && !strings.ContainsRune(path, 0):
+		case (metric == "cpu" || metric == "memory" || metric == "swap" || metric == "load" || metric == "load5" || metric == "load15") && !strings.Contains(target, ":"):
+		case (metric == "disk" || metric == "inodes") && strings.HasPrefix(path, "/") && len(path) <= 256 && !strings.ContainsRune(path, 0):
 		default:
-			return fmt.Errorf("host target must be cpu, memory, load, load5, load15 or disk:/absolute/path")
+			return fmt.Errorf("host target must be cpu, memory, swap, load, load5, load15, disk:/absolute/path or inodes:/absolute/path")
 		}
 	case "external":
 		// Not probed: handled by createExternalCheck.
@@ -184,6 +185,11 @@ func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 	if err := decodeBody(r, &in); err != nil || in.ServiceID == "" || in.Name == "" {
 		return nil, 0, bad("service_id, name, kind and target are required")
 	}
+	return s.createCheckFrom(ctx, tx, in)
+}
+
+// createCheckFrom validates and creates one check: the body of POST /api/v1/checks, shared with the machine preset.
+func (s *Server) createCheckFrom(ctx context.Context, tx tenancy.TenantTx, in checkIn) (any, int, error) {
 	if in.Kind == "external" {
 		return s.createExternalCheck(ctx, tx, in)
 	}
@@ -269,7 +275,7 @@ func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 	// are reported separately so the caller knows an upgrade is needed.
 	var matching, tooOld int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE protocol_minor >= $2), count(*) FILTER (WHERE protocol_minor < $2)
-	    FROM agent WHERE state = 'active' AND labels @> $1::jsonb`, sel, checks.MinProtocol(in.Kind)).Scan(&matching, &tooOld); err != nil {
+	    FROM agent WHERE state = 'active' AND labels @> $1::jsonb`, sel, checks.MinProtocolFor(in.Kind, in.Target)).Scan(&matching, &tooOld); err != nil {
 		return nil, 0, err
 	}
 	// A host check measures the one machine its labels select, so it needs a
@@ -280,7 +286,7 @@ func (s *Server) createCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 		case len(in.AgentSelector) == 0:
 			return nil, 0, bad("a host check measures one machine: give agent_selector labels that select it")
 		case matching == 0 && tooOld > 0:
-			return nil, 0, bad("the agent that matches these labels is too old to run host checks; upgrade it")
+			return nil, 0, bad(fmt.Sprintf("the agent that matches these labels is too old to read %q (it needs protocol %d, see the agents page for its version); upgrade it", in.Target, checks.MinProtocolFor(in.Kind, in.Target)))
 		case matching != 1:
 			return nil, 0, bad(fmt.Sprintf("agent_selector must select exactly one agent (it selects %d); give each host its own label, for example host=db1", matching))
 		}
@@ -492,4 +498,88 @@ func (s *Server) checkHistory(ctx context.Context, tx tenancy.TenantTx, _ string
 		return nil, 0, bad("invalid check id")
 	}
 	return h, http.StatusOK, nil
+}
+
+// presetMetric is one check of the "monitor this machine" preset.
+type presetMetric struct {
+	label, target string
+	config        map[string]any
+}
+
+// machinePreset is what monitoring a machine means by default: the four readings that explain most outages. The
+// limits are deliberately loose, so that a fresh machine does not page for ordinary load. Tighten them per check.
+var machinePreset = []presetMetric{
+	{"CPU", "cpu", map[string]any{"max_percent": 90.0}},
+	{"memory", "memory", map[string]any{"max_percent": 90.0}},
+	{"disk /", "disk:/", map[string]any{"max_percent": 90.0}},
+	{"load", "load", map[string]any{"max_per_cpu": 1.5}},
+}
+
+// monitorMachine creates the preset's host checks for one agent, in one step. Running it again creates nothing that
+// already exists: a check is skipped when the service already has a host check with that target on the same machine,
+// or a check already has the name the preset would give it.
+func (s *Server) monitorMachine(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in struct {
+		ServiceID string `json:"service_id"`
+	}
+	if err := decodeBody(r, &in); err != nil || in.ServiceID == "" {
+		return nil, 0, bad("service_id is required")
+	}
+	var name, state, labelsJSON string
+	var minor int
+	if err := tx.QueryRow(ctx, `SELECT name, state, protocol_minor, labels::text FROM agent WHERE id = $1::uuid`, r.PathValue("id")).Scan(&name, &state, &minor, &labelsJSON); err != nil {
+		return nil, 0, notFound("agent not found")
+	}
+	if state != "active" {
+		return nil, 0, conflict("this agent is revoked")
+	}
+	var labels map[string]string
+	if err := json.Unmarshal([]byte(labelsJSON), &labels); err != nil || len(labels) == 0 {
+		return nil, 0, bad("this agent has no labels, so a check cannot single it out: enrol it with a label that only it has, for example host=db1")
+	}
+	var same int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM agent WHERE state = 'active' AND labels @> $1::jsonb`, labelsJSON).Scan(&same); err != nil {
+		return nil, 0, err
+	}
+	if same != 1 {
+		return nil, 0, bad(fmt.Sprintf("this agent's labels also match %d other agent(s), and a host check measures exactly one machine: enrol it with a label that only it has, for example host=db1", same-1))
+	}
+	if minor < checks.MinProtocol("host") {
+		return nil, 0, bad("this agent is too old to run host checks; upgrade it")
+	}
+	var serviceOK bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM service WHERE id::text = lower($1))`, in.ServiceID).Scan(&serviceOK); err != nil || !serviceOK {
+		return nil, 0, notFound("service not found")
+	}
+	if err := requireActiveService(ctx, tx, in.ServiceID); err != nil {
+		return nil, 0, err
+	}
+	created := []map[string]any{}
+	skipped := []map[string]any{}
+	for _, m := range machinePreset {
+		checkName := name + " " + m.label
+		if minor < checks.HostTargetMinProtocol(m.target) {
+			skipped = append(skipped, map[string]any{"target": m.target, "reason": fmt.Sprintf("the agent is too old to read %s (needs protocol %d); upgrade it and run this again", m.target, checks.HostTargetMinProtocol(m.target))})
+			continue
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM check_def WHERE name = $1
+		       OR (service_id = $2::uuid AND kind = 'host' AND target = $3 AND agent_selector_json = $4::jsonb))`, checkName, in.ServiceID, m.target, labelsJSON).Scan(&exists); err != nil {
+			return nil, 0, err
+		}
+		if exists {
+			skipped = append(skipped, map[string]any{"target": m.target, "reason": "already monitored"})
+			continue
+		}
+		out, _, err := s.createCheckFrom(ctx, tx, checkIn{ServiceID: in.ServiceID, Name: checkName, Kind: "host", Target: m.target, AgentSelector: labels, Config: m.config})
+		if err != nil {
+			return nil, 0, err
+		}
+		created = append(created, map[string]any{"target": m.target, "id": out.(map[string]any)["id"], "name": checkName})
+	}
+	code := http.StatusCreated
+	if len(created) == 0 {
+		code = http.StatusOK
+	}
+	return map[string]any{"created": created, "skipped": skipped}, code, nil
 }

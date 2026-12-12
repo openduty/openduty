@@ -19,3 +19,12 @@ func diskUsage(path string) (total, used, avail uint64, err error) {
 	}
 	return total, total - free, avail, nil
 }
+
+// inodeUsage returns a filesystem's inode count and how many are free.
+func inodeUsage(path string) (total, free uint64, err error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, 0, err
+	}
+	return uint64(st.Files), uint64(st.Ffree), nil
+}

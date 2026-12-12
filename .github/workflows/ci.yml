@@ -40,8 +40,11 @@ jobs:
           OPENDUTY_TEST_APP_URL: postgres://openduty_app:apppw@127.0.0.1:5432/openduty
           OPENDUTY_TEST_CLAIM_URL: postgres://openduty_claim:claimpw@127.0.0.1:5432/openduty
         run: go test -race -count=1 -p 1 ./...
-      - name: Service worker tests
-        run: node --test web/test/sw.test.mjs
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # runs TypeScript sources directly, as the UI image's Node does
+      - name: UI unit tests
+        run: node --test web/test/*.test.mjs
 
   vulncheck:
     # One scan per release artifact, against the linked binary, so a

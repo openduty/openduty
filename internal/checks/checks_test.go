@@ -604,6 +604,20 @@ func TestMinProtocolSQLAgreesWithMinProtocol(t *testing.T) {
 			t.Errorf("%s: MinProtocol=%d, sql=%s", k, want, minProtocolSQL)
 		}
 	}
+	// A host check's target can need a newer agent than the kind does, and the SQL must say the same as Go.
+	for target, want := range map[string]int{"cpu": 2, "memory": 2, "disk:/": 2, "load": 4, "load5": 4, "load15": 4, "swap": 5, "inodes:/var": 5} {
+		if got := MinProtocolFor("host", target); got != want {
+			t.Errorf("MinProtocolFor(host, %q) = %d, want %d", target, got, want)
+		}
+	}
+	if MinProtocolFor("http", "swap") != 0 || MinProtocolFor("libp2p", "x") != 3 {
+		t.Error("only host checks depend on the target")
+	}
+	for _, frag := range []string{"c.target LIKE 'load%' THEN 4", "c.target = 'swap' THEN 5", "c.target LIKE 'inodes:%' THEN 5", "GREATEST("} {
+		if !strings.Contains(minProtocolSQL, frag) {
+			t.Errorf("sql is missing %q: %s", frag, minProtocolSQL)
+		}
+	}
 	if !strings.HasSuffix(minProtocolSQL, "ELSE 0 END)") {
 		t.Errorf("fallback: %s", minProtocolSQL)
 	}

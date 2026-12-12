@@ -72,6 +72,20 @@ func readMemory() (total, avail uint64, err error) {
 	return total, avail, nil
 }
 
+// readSwap returns total and free swap in bytes from vm.swapusage. macOS grows swap on demand, so the total is what
+// exists now, not a fixed size: a quiet machine reports no swap at all.
+func readSwap() (total, free uint64, err error) {
+	raw, err := unix.SysctlRaw("vm.swapusage")
+	if err != nil {
+		return 0, 0, err
+	}
+	// struct xsw_usage { uint64 xsu_total, xsu_avail, xsu_used; uint32 xsu_pagesize; boolean_t xsu_encrypted; }
+	if len(raw) < 24 {
+		return 0, 0, fmt.Errorf("vm.swapusage is shorter than expected")
+	}
+	return *(*uint64)(ptr(raw[0:])), *(*uint64)(ptr(raw[8:])), nil
+}
+
 // readLoadAvg returns the 1, 5 and 15 minute load averages and the number of logical CPUs.
 func readLoadAvg() (l [3]float64, cpus int, err error) {
 	raw, err := unix.SysctlRaw("vm.loadavg")
