@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -74,9 +75,18 @@ func EnsureLivenessJob(ctx context.Context, tx tenancy.TenantTx) error {
 // MaintenanceHandler is the system-org timer that creates partitions ahead,
 // rolls up and drops old raw data. Hourly.
 func MaintenanceHandler(st *tenancy.Store) timerq.Handler {
+	var lastPurge time.Time
 	return func(ctx context.Context, h timerq.Handle) (timerq.Outcome, error) {
 		if _, _, err := st.CheckMaintenance(ctx); err != nil {
 			return timerq.Done, err
+		}
+		// Expired change events go once a day. A failure is retried with the next run and does not hold up the rest.
+		if time.Since(lastPurge) >= 24*time.Hour {
+			if _, err := st.PurgeChangeEvents(ctx); err != nil {
+				slog.Error("purging expired change events", "err", err)
+			} else {
+				lastPurge = time.Now()
+			}
 		}
 		return timerq.RescheduleAfter(time.Hour), nil
 	}

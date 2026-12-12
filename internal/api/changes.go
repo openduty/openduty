@@ -22,6 +22,11 @@ import (
 func (s *Server) changeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/changes", s.handleChange)
 	mux.HandleFunc("GET /api/v1/changes", s.with(tenancy.ActionRead, s.listChanges))
+	// By hand, from the web app: a signed-in member with the manage role records or removes a change.
+	mux.HandleFunc("POST /api/v1/changes/manual", s.with(tenancy.ActionManage, s.addChange))
+	mux.HandleFunc("DELETE /api/v1/changes/{id}", s.with(tenancy.ActionManage, s.deleteChange))
+	mux.HandleFunc("GET /api/v1/org/retention", s.with(tenancy.ActionRead, s.getRetention))
+	mux.HandleFunc("PATCH /api/v1/org/retention", s.with(tenancy.ActionManage, s.setRetention))
 }
 
 var changeKinds = map[string]bool{"deploy": true, "config": true, "flag": true, "other": true}
@@ -51,6 +56,59 @@ func cleanLine(v string) (string, bool) {
 	return v, true
 }
 
+// cleanedChange is a change event whose fields passed validation.
+type cleanedChange struct {
+	title, kind, link, actor, ext string
+	at                            time.Time
+}
+
+// cleanChange validates a posted change. It returns what is wrong, in words for the sender, or "".
+func (s *Server) cleanChange(in changeIn) (cleanedChange, string) {
+	var c cleanedChange
+	title, okT := cleanLine(in.Title)
+	switch {
+	case !okT || title == "":
+		return c, "title is required and must be one line"
+	case utf8.RuneCountInString(title) > 200:
+		return c, "title is at most 200 characters"
+	}
+	kind := strings.ToLower(strings.TrimSpace(in.Kind))
+	if kind == "" {
+		kind = "deploy"
+	}
+	if !changeKinds[kind] {
+		return c, "kind must be one of deploy, config, flag, other"
+	}
+	link := strings.TrimSpace(in.URL)
+	if link != "" {
+		u, err := url.Parse(link)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || len(link) > 500 {
+			return c, "url must be an http(s) link of at most 500 characters"
+		}
+	}
+	actor, okA := cleanLine(in.Actor)
+	if !okA || utf8.RuneCountInString(actor) > 100 {
+		return c, "actor is at most 100 characters on one line"
+	}
+	ext, okE := cleanLine(in.ExternalID)
+	if !okE || utf8.RuneCountInString(ext) > 100 {
+		return c, "external_id is at most 100 characters on one line"
+	}
+	now := s.now()
+	at := now
+	if t := strings.TrimSpace(in.Time); t != "" {
+		var err error
+		at, err = time.Parse(time.RFC3339, t)
+		if err != nil {
+			return c, "time must be RFC 3339, such as 2026-05-01T12:00:00Z"
+		}
+		if at.After(now.Add(maxChangeFuture)) || at.Before(now.Add(-maxChangeAge)) {
+			return c, "time must be within the last 30 days and not in the future"
+		}
+	}
+	return cleanedChange{title: title, kind: kind, link: link, actor: actor, ext: ext, at: at}, ""
+}
+
 func (s *Server) handleChange(w http.ResponseWriter, r *http.Request) {
 	org, svc, ok, err := s.resolveService(r.Context(), bearer(r))
 	if err != nil {
@@ -66,57 +124,18 @@ func (s *Server) handleChange(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &in) {
 		return
 	}
-	title, okT := cleanLine(in.Title)
-	switch {
-	case !okT || title == "":
-		httpErr(w, http.StatusBadRequest, "title is required and must be one line")
-		return
-	case utf8.RuneCountInString(title) > 200:
-		httpErr(w, http.StatusBadRequest, "title is at most 200 characters")
+	c, problem := s.cleanChange(in)
+	if problem != "" {
+		httpErr(w, http.StatusBadRequest, problem)
 		return
 	}
-	kind := strings.ToLower(strings.TrimSpace(in.Kind))
-	if kind == "" {
-		kind = "deploy"
-	}
-	if !changeKinds[kind] {
-		httpErr(w, http.StatusBadRequest, "kind must be one of deploy, config, flag, other")
-		return
-	}
-	link := strings.TrimSpace(in.URL)
-	if link != "" {
-		u, err := url.Parse(link)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || len(link) > 500 {
-			httpErr(w, http.StatusBadRequest, "url must be an http(s) link of at most 500 characters")
-			return
-		}
-	}
-	actor, okA := cleanLine(in.Actor)
-	if !okA || utf8.RuneCountInString(actor) > 100 {
-		httpErr(w, http.StatusBadRequest, "actor is at most 100 characters on one line")
-		return
-	}
-	ext, okE := cleanLine(in.ExternalID)
-	if !okE || utf8.RuneCountInString(ext) > 100 {
-		httpErr(w, http.StatusBadRequest, "external_id is at most 100 characters on one line")
-		return
-	}
-	now := s.now()
-	at := now
-	if t := strings.TrimSpace(in.Time); t != "" {
-		at, err = time.Parse(time.RFC3339, t)
-		if err != nil {
-			httpErr(w, http.StatusBadRequest, "time must be RFC 3339, such as 2026-05-01T12:00:00Z")
-			return
-		}
-		if at.After(now.Add(maxChangeFuture)) || at.Before(now.Add(-maxChangeAge)) {
-			httpErr(w, http.StatusBadRequest, "time must be within the last 30 days and not in the future")
-			return
-		}
-	}
+	title, kind, link, actor, ext, at := c.title, c.kind, c.link, c.actor, c.ext, c.at
 	var id string
-	dup := false
+	dup, archived := false, false
 	err = s.Store.InTenant(r.Context(), org, "", func(tx tenancy.TenantTx) error {
+		if err := tx.QueryRow(r.Context(), `SELECT archived_at IS NOT NULL FROM service WHERE id = $1::uuid`, svc).Scan(&archived); err != nil || archived {
+			return err
+		}
 		var extArg any
 		if ext != "" {
 			extArg = ext
@@ -134,6 +153,10 @@ func (s *Server) handleChange(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log().Error("record change", "err", err)
 		httpErr(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if archived {
+		httpErr(w, http.StatusConflict, archivedAlertMsg)
 		return
 	}
 	code := http.StatusCreated
@@ -208,4 +231,105 @@ func incidentChanges(ctx context.Context, tx tenancy.TenantTx, serviceID string,
 			"offset_minutes": int(opened.Sub(ts).Minutes())})
 	}
 	return out, rows.Err()
+}
+
+// addChange records a change by hand. The service must exist in this organization and not be archived (an
+// archived service takes no new records of any kind). The actor is the member who added it unless they name another.
+func (s *Server) addChange(ctx context.Context, tx tenancy.TenantTx, userID string, r *http.Request) (any, int, error) {
+	var in struct {
+		changeIn
+		ServiceID string `json:"service_id"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		return nil, 0, bad("invalid body")
+	}
+	if !uuidRE.MatchString(strings.ToLower(in.ServiceID)) {
+		return nil, 0, bad("service_id is required")
+	}
+	c, why := s.cleanChange(in.changeIn)
+	if why != "" {
+		return nil, 0, bad(why)
+	}
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM service WHERE id = $1::uuid)`, in.ServiceID).Scan(&exists); err != nil || !exists {
+		return nil, 0, notFound("service not found")
+	}
+	if err := requireActiveService(ctx, tx, in.ServiceID); err != nil {
+		return nil, 0, err
+	}
+	if c.actor == "" {
+		var name string
+		if err := tx.QueryRow(ctx, `SELECT coalesce(nullif(name,''), email) FROM app_user WHERE id = $1::uuid`, userID).Scan(&name); err == nil {
+			c.actor = truncRunes(name, 100)
+		}
+	}
+	var extArg any
+	if c.ext != "" {
+		extArg = c.ext
+	}
+	var id string
+	err := tx.QueryRow(ctx, `INSERT INTO change_event (org_id, service_id, ts, kind, title, url, actor, external_id, created_by)
+		VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9::uuid)
+		ON CONFLICT (org_id, service_id, external_id) WHERE external_id IS NOT NULL DO NOTHING RETURNING id::text`,
+		tx.OrgID(), in.ServiceID, c.at, c.kind, c.title, c.link, c.actor, extArg, userID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, conflict("a change with that external_id is already recorded for this service")
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	return map[string]any{"id": id}, http.StatusCreated, tx.Audit(ctx, "user:"+userID, "change.add", id, map[string]any{"title": c.title, "service_id": in.ServiceID, "kind": c.kind})
+}
+
+func truncRunes(v string, n int) string {
+	if utf8.RuneCountInString(v) <= n {
+		return v
+	}
+	return string([]rune(v)[:n])
+}
+
+// deleteChange removes a wrong change event. It is audit-logged with what it was.
+func (s *Server) deleteChange(ctx context.Context, tx tenancy.TenantTx, userID string, r *http.Request) (any, int, error) {
+	id := strings.ToLower(r.PathValue("id"))
+	if !uuidRE.MatchString(id) {
+		return nil, 0, notFound("change not found")
+	}
+	var title, svc, kind string
+	if err := tx.QueryRow(ctx, `DELETE FROM change_event WHERE id = $1::uuid RETURNING title, service_id::text, kind`, id).Scan(&title, &svc, &kind); err != nil {
+		return nil, 0, notFound("change not found")
+	}
+	return map[string]any{"deleted": true}, http.StatusOK, tx.Audit(ctx, "user:"+userID, "change.delete", id, map[string]any{"title": title, "service_id": svc, "kind": kind})
+}
+
+// How long records are kept. Only these two are adjustable; the rest are fixed by design.
+func (s *Server) getRetention(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
+	var change, evidence int
+	if err := tx.QueryRow(ctx, `SELECT change_retention_days, evidence_retention_days FROM org WHERE id = $1::uuid`, tx.OrgID()).Scan(&change, &evidence); err != nil {
+		return nil, 0, err
+	}
+	return map[string]any{"change_retention_days": change, "evidence_retention_days": evidence}, http.StatusOK, nil
+}
+
+func (s *Server) setRetention(ctx context.Context, tx tenancy.TenantTx, userID string, r *http.Request) (any, int, error) {
+	var in struct {
+		ChangeDays   *int `json:"change_retention_days"`
+		EvidenceDays *int `json:"evidence_retention_days"`
+	}
+	if err := decodeBody(r, &in); err != nil || (in.ChangeDays == nil && in.EvidenceDays == nil) {
+		return nil, 0, bad("give change_retention_days and/or evidence_retention_days")
+	}
+	for _, v := range []*int{in.ChangeDays, in.EvidenceDays} {
+		if v != nil && (*v < 1 || *v > 3650) {
+			return nil, 0, bad("retention must be from 1 to 3650 days")
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE org SET change_retention_days = coalesce($2, change_retention_days),
+	      evidence_retention_days = coalesce($3, evidence_retention_days) WHERE id = $1::uuid`, tx.OrgID(), in.ChangeDays, in.EvidenceDays); err != nil {
+		return nil, 0, err
+	}
+	out, _, err := s.getRetention(ctx, tx, userID, r)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, http.StatusOK, tx.Audit(ctx, "user:"+userID, "retention.change", tx.OrgID(), map[string]any{"change_retention_days": in.ChangeDays, "evidence_retention_days": in.EvidenceDays})
 }

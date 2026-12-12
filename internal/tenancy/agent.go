@@ -56,6 +56,12 @@ func (s *Store) CheckMaintenance(ctx context.Context) (created, dropped int, err
 	return
 }
 
+// PurgeChangeEvents deletes change events older than their organization's retention and returns how many.
+func (s *Store) PurgeChangeEvents(ctx context.Context) (n int64, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT purge_change_events()`).Scan(&n)
+	return
+}
+
 func isSQLState(err error, code string) bool {
 	var pe *pgconn.PgError
 	return errors.As(err, &pe) && pe.Code == code

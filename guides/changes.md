@@ -39,6 +39,31 @@ In GitHub Actions, after the deploy step:
       -d "{\"title\":\"Deploy ${{ github.event.repository.name }} ${{ github.sha }}\",\"url\":\"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\",\"actor\":\"${{ github.actor }}\",\"external_id\":\"${{ github.run_id }}-${{ github.run_attempt }}\"}"
 ```
 
+## Add or delete one by hand
+
+People with the manage role can record a change from the web app (**Changes → Add change**) or the API, for
+something no pipeline posts, such as a rollback done at a console:
+
+```sh
+curl -X POST https://duty.example.com/api/v1/changes/manual \
+  -H "Authorization: Bearer $OPENDUTY_API_TOKEN" -H "Content-Type: application/json" \
+  -d '{"service_id":"<service id>","title":"Rolled back checkout to v41","kind":"config"}'
+```
+
+The fields are those above plus `service_id`. `actor` defaults to the member who added it. A service that is
+[archived](archiving-services.md) refuses new changes with `409`, whichever way they arrive.
+To remove a wrong one: the delete button on the Changes page, or `DELETE /api/v1/changes/<id>`. Both are
+audit-logged (`change.add`, `change.delete`) and refused without the manage role.
+
+## How long they are kept
+
+Changes are deleted **90 days after the time they say they happened**, once a day, by the same maintenance timer
+that tidies check results. Change it per organization on the Changes page, or with
+`PATCH /api/v1/org/retention` and `{"change_retention_days": 30}` (1 to 3650; `GET` shows the current values;
+the call is audit-logged as `retention.change`). It also accepts `evidence_retention_days`, which
+sets how long collected incident evidence is kept. A shorter setting takes effect at the next daily run and
+deletes what is already older than it.
+
 ## Where they show
 
 - **On an incident's timeline**, when it opens: up to the three latest changes to the same service in the
@@ -57,6 +82,6 @@ In GitHub Actions, after the deploy step:
 - The time is the sender's. If CI posts late, or sends a wrong `time`, the placement is wrong to match.
 - The note on the timeline is written **once, when the incident opens**. A change posted a minute later shows
   in the card, not on the timeline.
-- Changes are kept; there is no automatic deletion yet, and none can be edited or removed from the web app.
+- A change cannot be edited. Delete a wrong one and add it again.
 - They are not in the page text of notifications: open the incident to see them.
 - Only a service token can post. People cannot add a change by hand in the web app.

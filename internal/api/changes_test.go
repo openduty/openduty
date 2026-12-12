@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/openduty/openduty/internal/checks"
+	"github.com/openduty/openduty/internal/timerq"
 )
 
 type changeResp struct {
@@ -312,5 +314,176 @@ func TestTheChangesNoteIsWrittenOnceWhenTheIncidentOpens(t *testing.T) {
 	})
 	if c != 1 {
 		t.Fatalf("%d change rows", c)
+	}
+}
+
+func (e *env) addChangeAs(tok string, body map[string]any, want int) (out struct {
+	ID    string `json:"id"`
+	Error string `json:"error"`
+}) {
+	e.t.Helper()
+	e.call("POST", "/api/v1/changes/manual", tok, body, want, &out)
+	return
+}
+
+func TestAChangeCanBeAddedByHandAndDeleted(t *testing.T) {
+	e := newEnv(t)
+	got := e.addChangeAs(e.token, map[string]any{"service_id": e.svc, "title": "Rolled back checkout", "kind": "config", "time": ago(time.Hour)}, 201)
+	var l changeList
+	e.call("GET", "/api/v1/changes", e.token, nil, 200, &l)
+	if len(l.Changes) != 1 || l.Changes[0].ID != got.ID || l.Changes[0].Kind != "config" || l.Changes[0].Actor == "" {
+		t.Fatalf("a hand-added change shows in the list, credited to the member who added it: %+v", l)
+	}
+	if n := e.count(`SELECT count(*) FROM change_event WHERE id = $1::uuid AND created_by IS NOT NULL`, got.ID); n != 1 {
+		t.Fatal("who added it is recorded")
+	}
+	// It is validated like a posted one.
+	e.addChangeAs(e.token, map[string]any{"service_id": e.svc, "title": ""}, 400)
+	e.addChangeAs(e.token, map[string]any{"service_id": e.svc, "title": "x", "kind": "party"}, 400)
+	e.addChangeAs(e.token, map[string]any{"service_id": e.svc, "title": "x", "url": "javascript:alert(1)"}, 400)
+	e.addChangeAs(e.token, map[string]any{"service_id": e.svc, "title": "x", "time": ago(40 * 24 * time.Hour)}, 400)
+	e.addChangeAs(e.token, map[string]any{"title": "x"}, 400)
+	e.addChangeAs(e.token, map[string]any{"service_id": "00000000-0000-0000-0000-000000000000", "title": "x"}, 404)
+
+	e.call("DELETE", "/api/v1/changes/"+got.ID, e.token, nil, 200, nil)
+	e.call("DELETE", "/api/v1/changes/"+got.ID, e.token, nil, 404, nil)
+	e.call("DELETE", "/api/v1/changes/not-an-id", e.token, nil, 404, nil)
+	e.call("GET", "/api/v1/changes", e.token, nil, 200, &l)
+	if len(l.Changes) != 0 {
+		t.Fatalf("deleted: %+v", l)
+	}
+	if n := e.count(`SELECT count(*) FROM audit_log WHERE subject = $1 AND action IN ('change.add','change.delete')`, got.ID); n != 2 {
+		t.Fatalf("%d audit entries, want add and delete", n)
+	}
+}
+
+func TestChangeAddAndDeleteNeedTheManageRole(t *testing.T) {
+	e := newEnv(t)
+	_, _, resp := e.newMember("responder")
+	body := map[string]any{"service_id": e.svc, "title": "nope"}
+	e.addChangeAs(resp, body, 403)
+	id := e.addChangeAs(e.token, map[string]any{"service_id": e.svc, "title": "keep me"}, 201).ID
+	e.call("DELETE", "/api/v1/changes/"+id, resp, nil, 403, nil)
+	e.call("POST", "/api/v1/changes/manual", "", body, 401, nil)
+	e.call("DELETE", "/api/v1/changes/"+id, "", nil, 401, nil)
+	// A service token cannot delete either.
+	e.call("DELETE", "/api/v1/changes/"+id, e.svcTok, nil, 401, nil)
+	if e.count(`SELECT count(*) FROM change_event WHERE id = $1::uuid`, id) != 1 {
+		t.Fatal("refused deletes must change nothing")
+	}
+}
+
+func TestAChangeCannotBeDeletedFromAnotherOrganization(t *testing.T) {
+	e := newEnv(t)
+	other := newEnv(t)
+	id := e.addChangeAs(e.token, map[string]any{"service_id": e.svc, "title": "mine"}, 201).ID
+	other.call("DELETE", "/api/v1/changes/"+id, other.token, nil, 404, nil)
+	if e.count(`SELECT count(*) FROM change_event WHERE id = $1::uuid`, id) != 1 {
+		t.Fatal("another organization deleted it")
+	}
+}
+
+func TestChangesCannotBeRecordedAgainstAnArchivedService(t *testing.T) {
+	e := newEnv(t)
+	a, tok := e.newService(uniq("old"))
+	e.archive(a, true, 200)
+	e.addChangeAs(e.token, map[string]any{"service_id": a, "title": "x"}, 409)
+	e.call("POST", "/api/v1/changes", tok, map[string]any{"title": "x"}, 409, nil)
+	if e.count(`SELECT count(*) FROM change_event WHERE service_id = $1::uuid`, a) != 0 {
+		t.Fatal("recorded against an archived service")
+	}
+}
+
+func TestManualChangeExternalIDIsNotRecordedTwice(t *testing.T) {
+	e := newEnv(t)
+	b := map[string]any{"service_id": e.svc, "title": "ci run", "external_id": "run-1"}
+	e.addChangeAs(e.token, b, 201)
+	e.addChangeAs(e.token, b, 409)
+}
+
+func TestRetentionIsSettableAndValidated(t *testing.T) {
+	e := newEnv(t)
+	var r struct {
+		Change   int `json:"change_retention_days"`
+		Evidence int `json:"evidence_retention_days"`
+	}
+	e.call("GET", "/api/v1/org/retention", e.token, nil, 200, &r)
+	if r.Change != 90 {
+		t.Fatalf("default is 90 days, got %d", r.Change)
+	}
+	e.call("PATCH", "/api/v1/org/retention", e.token, map[string]any{"change_retention_days": 14}, 200, &r)
+	if r.Change != 14 || r.Evidence == 0 {
+		t.Fatalf("%+v", r)
+	}
+	for _, bad := range []map[string]any{{}, {"change_retention_days": 0}, {"change_retention_days": 4000}, {"evidence_retention_days": -1}} {
+		e.call("PATCH", "/api/v1/org/retention", e.token, bad, 400, nil)
+	}
+	_, _, resp := e.newMember("responder")
+	e.call("PATCH", "/api/v1/org/retention", resp, map[string]any{"change_retention_days": 1}, 403, nil)
+	e.call("GET", "/api/v1/org/retention", resp, nil, 200, nil)
+	if e.count(`SELECT count(*) FROM audit_log WHERE action = 'retention.change' AND org_id = $1::uuid`, e.org) != 1 {
+		t.Fatal("a retention change is audit-logged, once")
+	}
+	e.call("GET", "/api/v1/org/retention", e.token, nil, 200, &r)
+	if r.Change != 14 {
+		t.Fatalf("a refused change must change nothing: %d", r.Change)
+	}
+}
+
+func TestThePurgeDeletesOnlyChangesOlderThanEachOrganizationsRetention(t *testing.T) {
+	e := newEnv(t)
+	other := newEnv(t)
+	old := e.addChangeAs(e.token, map[string]any{"service_id": e.svc, "title": "old"}, 201).ID
+	recent := e.addChangeAs(e.token, map[string]any{"service_id": e.svc, "title": "recent"}, 201).ID
+	short := other.addChangeAs(other.token, map[string]any{"service_id": other.svc, "title": "short-lived org"}, 201).ID
+	e.ownerExec(func(c *pgx.Conn) {
+		ctx := context.Background()
+		for _, q := range []struct {
+			sql string
+			arg any
+		}{
+			{`UPDATE change_event SET ts = now() - interval '100 days' WHERE id = $1::uuid`, old},
+			{`UPDATE change_event SET ts = now() - interval '80 days' WHERE id = $1::uuid`, recent},
+			{`UPDATE change_event SET ts = now() - interval '10 days' WHERE id = $1::uuid`, short},
+			{`UPDATE org SET change_retention_days = 7 WHERE id = $1::uuid`, other.org},
+		} {
+			if _, err := c.Exec(ctx, q.sql, q.arg); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	n, err := e.store.PurgeChangeEvents(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n < 2 {
+		t.Fatalf("purged %d, want at least 2", n)
+	}
+	exists := func(id string) bool { return e.count(`SELECT count(*) FROM change_event WHERE id = $1::uuid`, id) == 1 }
+	if exists(old) {
+		t.Fatal("a change past the default 90 days must go")
+	}
+	if !exists(recent) {
+		t.Fatal("a change inside retention must stay")
+	}
+	if exists(short) {
+		t.Fatal("each organization's own retention applies")
+	}
+}
+
+func TestTheMaintenanceTimerPurgesExpiredChanges(t *testing.T) {
+	e := newEnv(t)
+	old := e.addChangeAs(e.token, map[string]any{"service_id": e.svc, "title": "old"}, 201).ID
+	e.ownerExec(func(c *pgx.Conn) {
+		if _, err := c.Exec(context.Background(), `UPDATE change_event SET ts = now() - interval '100 days' WHERE id = $1::uuid`, old); err != nil {
+			t.Fatal(err)
+		}
+	})
+	h := checks.MaintenanceHandler(e.store)
+	if _, err := h(context.Background(), timerq.Handle{}); err != nil {
+		t.Fatal(err)
+	}
+	if e.count(`SELECT count(*) FROM change_event WHERE id = $1::uuid`, old) != 0 {
+		t.Fatal("the maintenance timer must purge expired change events")
 	}
 }
