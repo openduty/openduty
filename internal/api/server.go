@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -63,6 +64,9 @@ type Server struct {
 	SlackSecret string          // Slack signing secret for interactivity callbacks
 	// HostedVerify requires a verified domain before a check may run from a hosted location.
 	HostedVerify bool
+
+	// SlackResponseURLOK, when set, also accepts these Slack response URLs (tests point it at a local server).
+	SlackResponseURLOK func(*url.URL) bool
 	// LookupTXT is for tests; nil uses the system resolver.
 	LookupTXT      func(ctx context.Context, name string) ([]string, error)
 	RCA            *investigate.LLM // when set, people who can respond may ask for a root-cause draft

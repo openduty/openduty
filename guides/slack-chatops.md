@@ -21,6 +21,23 @@ OpenDuty. Everything runs as **you**: your OpenDuty account, with your role.
 `<id>` is the 8-character id `list` shows, or any longer start of the incident id. A reference
 that matches more than one incident is refused rather than guessed. Replies are visible only to you.
 
+## What the message looks like afterwards
+
+When a button press goes through, OpenDuty replaces the message you pressed it on. The buttons are gone, only
+**Open** remains, and a line under the headline says what happened, who pressed it and when:
+
+> 🚨 **HIGH** — checkout is down
+> ✅ **Acknowledged**, pressed by @alex at 14:03
+
+It reads *Acknowledged*, *Snoozed for 1 hour* or *Resolved*. If the incident was already resolved when someone
+pressed a button on an old message, the message says **Already resolved** (or **Already handled**) instead of
+claiming the press did it. Nothing is replaced when nothing was done: an unlinked person, a viewer, or an expired
+button gets a private reply and the message keeps its buttons.
+
+This uses the `response_url` that Slack sends with every button press, so it needs no bot token or extra scope. It
+is best effort and never decides the outcome: if Slack does not accept the update within two seconds, the action
+has still happened and you get the result as a private reply.
+
 ## Set it up
 
 1. Create a Slack app and give it **Interactivity** and a **slash command** `/openduty`. Point both
@@ -53,12 +70,17 @@ ignored, because a message in a channel is pressed by whoever is there.
 
 ## Limits
 
-- Slack's **incoming webhooks** (what `slack_dm` uses) post into a fixed channel or DM; OpenDuty
-  does not edit the message afterwards, so it still shows its buttons after someone acted. A second
-  press says the incident is already handled.
+- Slack's **incoming webhooks** (what `slack_dm` uses) cannot be edited later, so the message is only replaced when
+  the action is taken **with its own buttons**. If the incident is acknowledged or resolved somewhere else (the
+  OpenDuty web app, a phone, another channel, an automatic resolve), the message keeps its buttons. Pressing one
+  then says the incident is already handled, and replaces the message with that state.
+- Only the message you pressed is replaced. If the same alert was sent to several channels or people, the other
+  copies are not touched.
+- Slack lets a response URL be used for 30 minutes and up to five times; after that the press still works but the
+  message is not updated.
 - One instance serves one Slack app (one signing secret), though that app may be installed in several
   workspaces; a link is per workspace.
 - `/openduty list` shows at most 25 open incidents per organization and 15 lines.
 - Commands act on incidents; they cannot create, reassign or edit them.
 - A Slack account links to one OpenDuty account at a time: linking again moves it.
-- Tested against signed requests built the way Slack builds them, not yet against a live Slack workspace.
+- Tested against signed requests built the way Slack builds them, and the message update against a mock of Slack's `response_url` endpoint (replace flag, no buttons, escaping, failures, redirects, non-Slack URLs). **Not yet against a live Slack workspace**, so the exact rendering of the status line there is unverified.

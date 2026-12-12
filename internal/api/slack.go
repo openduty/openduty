@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/openduty/openduty/internal/ackurl"
@@ -111,6 +112,7 @@ func (s *Server) slackButton(w http.ResponseWriter, r *http.Request, payload str
 			ActionID string `json:"action_id"`
 			Value    string `json:"value"`
 		} `json:"actions"`
+		ResponseURL string `json:"response_url"`
 	}
 	if err := json.Unmarshal([]byte(payload), &p); err != nil {
 		httpErr(w, http.StatusBadRequest, "bad payload")
@@ -154,7 +156,95 @@ func (s *Server) slackButton(w http.ResponseWriter, r *http.Request, payload str
 		s.log().Warn("slack action failed", "err", err)
 		msg = "Could not complete that. Open the incident in OpenDuty."
 	}
+	// The action went through (or the incident was already handled): take the buttons off the message so the
+	// channel shows the state, and a second tap is not offered. This never decides the outcome: if Slack does not
+	// accept the update, the person still gets the result as a private reply.
+	if err == nil && p.ResponseURL != "" {
+		if rerr := s.slackReplaceOriginal(r.Context(), p.ResponseURL, c.OrgID, uid, c.IncidentID, msg, name); rerr == nil {
+			writeJSON(w, http.StatusOK, map[string]any{})
+			return
+		} else {
+			s.log().Warn("slack message update failed", "err", rerr)
+		}
+	}
 	slackReply(w, msg)
+}
+
+// slackResponseURLOK accepts only the hosts Slack issues response URLs on. The request is signed by Slack, so the
+// URL is trusted already; this keeps a mistake from turning into a request to somewhere else.
+func slackResponseURLOK(u *url.URL) bool {
+	return u.Scheme == "https" && (u.Hostname() == "hooks.slack.com" || u.Hostname() == "hooks.slack-gov.com") && strings.HasPrefix(u.Path, "/actions/")
+}
+
+const slackUpdateTimeout = 2 * time.Second // Slack wants an answer to the button press within 3 seconds
+
+// slackMessageUpdate is what replaces the original: the same headline, one line saying what happened and who did it,
+// and only the Open link. Alert text is escaped like everywhere else it is shown.
+func slackMessageUpdate(title, urgency, viewURL, status string) map[string]any {
+	head := fmt.Sprintf(":rotating_light: *%s* — %s", strings.ToUpper(slackText(urgency, 10)), slackText(title, 150))
+	return map[string]any{
+		"replace_original": true,
+		"text":             head + " — " + status,
+		"blocks": []any{
+			map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": head}},
+			map[string]any{"type": "context", "elements": []any{map[string]any{"type": "mrkdwn", "text": status}}},
+			map[string]any{"type": "actions", "elements": []any{
+				map[string]any{"type": "button", "action_id": "open", "url": viewURL, "text": map[string]any{"type": "plain_text", "text": "Open"}},
+			}},
+		},
+	}
+}
+
+// slackStatusLine says what happened, by whom and when. When the press found the incident already handled, it
+// says what state it is in instead of claiming the press did it.
+func slackStatusLine(msg, state, who string, at time.Time) string {
+	what := msg
+	if msg == "This incident is already handled" {
+		// Only a resolved incident refuses an action, so that is the state to name.
+		what = "Already handled"
+		if state == "resolved" {
+			what = "Already resolved"
+		}
+	}
+	icon := map[string]string{"Acknowledged": ":white_check_mark:", "Resolved": ":heavy_check_mark:", "Already resolved": ":heavy_check_mark:"}[what]
+	if icon == "" {
+		icon = ":zzz:"
+	}
+	return fmt.Sprintf("%s *%s*, pressed by @%s at <!date^%d^{time}|%s>", icon, what, slackText(who, 40), at.Unix(), at.UTC().Format("15:04 UTC"))
+}
+
+// slackReplaceOriginal reads the incident's current state and replaces the Slack message that carried the button.
+func (s *Server) slackReplaceOriginal(ctx context.Context, responseURL, orgID, userID, incidentID, msg, who string) error {
+	u, err := url.Parse(responseURL)
+	if err != nil || !(s.SlackResponseURLOK != nil && s.SlackResponseURLOK(u) || slackResponseURLOK(u)) {
+		return errors.New("response_url is not a Slack URL")
+	}
+	var title, urgency, state string
+	if err := s.Store.InTenant(ctx, orgID, userID, func(tx tenancy.TenantTx) error {
+		return tx.QueryRow(ctx, `SELECT title, urgency, state FROM incident WHERE id = $1::uuid`, incidentID).Scan(&title, &urgency, &state)
+	}); err != nil {
+		return err
+	}
+	status := slackStatusLine(msg, state, who, s.now())
+	body, _ := json.Marshal(slackMessageUpdate(title, urgency, s.BaseURL+"/incidents/"+url.PathEscape(incidentID), status))
+	cctx, cancel := context.WithTimeout(ctx, slackUpdateTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, "POST", u.String(), strings.NewReader(string(body)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("slack did not answer: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("slack answered HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 const slackHelp = "*OpenDuty*\n" +

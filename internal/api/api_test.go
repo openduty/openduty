@@ -378,9 +378,18 @@ func slackReq(e *env, secret, tok, actionID string, ts time.Time) (*http.Respons
 }
 
 func slackButtonAs(e *env, secret, team, user, name, tok, actionID string, ts time.Time) (*http.Response, error) {
-	payload, _ := json.Marshal(map[string]any{"type": "block_actions", "team": map[string]string{"id": team},
+	return slackButtonWith(e, secret, team, user, name, tok, actionID, ts, nil)
+}
+
+// slackButtonWith is slackButtonAs plus extra top-level payload fields (response_url, ...).
+func slackButtonWith(e *env, secret, team, user, name, tok, actionID string, ts time.Time, extra map[string]any) (*http.Response, error) {
+	p := map[string]any{"type": "block_actions", "team": map[string]string{"id": team},
 		"user":    map[string]string{"id": user, "username": name, "team_id": team},
-		"actions": []map[string]string{{"action_id": actionID, "value": tok}}, "nonce": slackSeq.Add(1)})
+		"actions": []map[string]string{{"action_id": actionID, "value": tok}}, "nonce": slackSeq.Add(1)}
+	for k, v := range extra {
+		p[k] = v
+	}
+	payload, _ := json.Marshal(p)
 	return slackSign(e, secret, url.Values{"payload": {string(payload)}}, ts)
 }
 

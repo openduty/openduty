@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -619,5 +622,295 @@ func TestUnlinkingOneSlackAccountLeavesTheOthers(t *testing.T) {
 	}
 	if got := remaining(); len(got) != 1 || got[0] != T2+"/U1" {
 		t.Fatalf("%v", got)
+	}
+}
+
+// ---- the original message is updated after someone acts ----
+
+// mockSlack stands in for Slack's response_url endpoint and records what it is sent.
+type mockSlack struct {
+	*httptest.Server
+	mu       sync.Mutex
+	bodies   []map[string]any
+	status   int
+	delay    time.Duration
+	location string // when set, answers with a redirect to it
+	name     string // the Slack username that press() uses
+	team     string // the Slack workspace and person used by press(); unique, because links persist across test runs
+	user     string
+}
+
+func (m *mockSlack) got() []map[string]any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]map[string]any(nil), m.bodies...)
+}
+
+func (e *env) mockSlack() *mockSlack {
+	e.t.Helper()
+	m := &mockSlack{status: 200, team: uniq("T"), user: uniq("U")}
+	m.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var v map[string]any
+		_ = json.Unmarshal(b, &v)
+		if r.Header.Get("Content-Type") != "application/json" || r.Method != "POST" {
+			v = map[string]any{"bad_request": r.Method + " " + r.Header.Get("Content-Type")}
+		}
+		m.mu.Lock()
+		m.bodies = append(m.bodies, v)
+		st, d := m.status, m.delay
+		m.mu.Unlock()
+		time.Sleep(d)
+		m.mu.Lock()
+		loc := m.location
+		m.mu.Unlock()
+		if loc != "" {
+			w.Header().Set("Location", loc)
+		}
+		w.WriteHeader(st)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	e.t.Cleanup(m.Close)
+	host := strings.TrimPrefix(m.URL, "http://")
+	e.s.SlackResponseURLOK = func(u *url.URL) bool { return u.Host == host && strings.HasPrefix(u.Path, "/actions/") }
+	return m
+}
+
+func (m *mockSlack) nameOr(def string) string {
+	if m.name != "" {
+		return m.name
+	}
+	return def
+}
+
+func (m *mockSlack) responseURL() string { return m.URL + "/actions/T1/123/abc" }
+
+func (e *env) openIncidentTitled(title string) string {
+	e.t.Helper()
+	body := trigger(e.svcTok, uniq("t"))
+	body["payload"] = map[string]any{"summary": title, "source": "t", "severity": "critical"}
+	e.enqueue(body, 202)
+	var list struct{ Incidents []struct{ ID, Title string } }
+	e.call("GET", "/api/v1/incidents", e.token, nil, 200, &list)
+	for _, i := range list.Incidents {
+		if i.Title == title {
+			return i.ID
+		}
+	}
+	e.t.Fatal("incident not found")
+	return ""
+}
+
+func (e *env) press(m *mockSlack, tok, action string) (int, string) {
+	e.t.Helper()
+	resp, err := slackButtonWith(e, slackSecret, m.team, m.user, m.nameOr("alex"), tok, action, time.Now(), map[string]any{"response_url": m.responseURL()})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	var out struct{ Text string }
+	_ = json.Unmarshal(b, &out)
+	return resp.StatusCode, out.Text
+}
+
+// buttons lists the action ids in an updated message, and the text of its status line.
+func updateParts(t *testing.T, v map[string]any) (actionIDs []string, openURL, head, status string) {
+	t.Helper()
+	blocks, _ := v["blocks"].([]any)
+	for _, b := range blocks {
+		bm := b.(map[string]any)
+		switch bm["type"] {
+		case "section":
+			head = bm["text"].(map[string]any)["text"].(string)
+		case "context":
+			status = bm["elements"].([]any)[0].(map[string]any)["text"].(string)
+		case "actions":
+			for _, el := range bm["elements"].([]any) {
+				em := el.(map[string]any)
+				actionIDs = append(actionIDs, em["action_id"].(string))
+				if em["action_id"] == "open" {
+					openURL, _ = em["url"].(string)
+				}
+			}
+		}
+	}
+	return
+}
+
+func TestPressingAButtonReplacesTheMessageWithoutButtons(t *testing.T) {
+	e := newEnv(t)
+	m := e.mockSlack()
+	e.linkSlack(e.token, m.team, m.user, "alex")
+	id := e.openIncidentTitled("<!channel> db & <b>down</b>")
+
+	// Acknowledge: the message is replaced; Slack's own reply to the press is empty (no extra private message).
+	if st, text := e.press(m, e.slackToken(id, ackurl.Ack), "ack"); st != 200 || text != "" {
+		t.Fatalf("status %d reply %q", st, text)
+	}
+	if e.incidentState(id) != "acknowledged" {
+		t.Fatalf("state %s", e.incidentState(id))
+	}
+	got := m.got()
+	if len(got) != 1 || got[0]["replace_original"] != true {
+		t.Fatalf("%+v", got)
+	}
+	ids, openURL, head, status := updateParts(t, got[0])
+	if len(ids) != 1 || ids[0] != "open" || openURL != e.s.BaseURL+"/incidents/"+id {
+		t.Fatalf("only the Open link may remain: %v %q", ids, openURL)
+	}
+	if !strings.Contains(status, "*Acknowledged*") || !strings.Contains(status, "@alex") || !strings.Contains(status, "<!date^") {
+		t.Fatalf("status %q", status)
+	}
+	// Alert text is escaped: it cannot ping a channel or inject markup.
+	if strings.Contains(head, "<!channel>") || strings.Contains(head, "<b>") || !strings.Contains(head, "&lt;!channel&gt; db &amp; &lt;b&gt;down&lt;/b&gt;") || !strings.Contains(head, "CRITICAL") && !strings.Contains(head, "HIGH") {
+		t.Fatalf("head %q", head)
+	}
+	if text, _ := got[0]["text"].(string); !strings.Contains(text, "Acknowledged") || strings.Contains(text, "<!channel>") {
+		t.Fatalf("fallback text %q", text)
+	}
+
+	// Pressing Acknowledge again is accepted by the engine (it renews the acknowledgement), so the message says so.
+	e.press(m, e.slackToken(id, ackurl.Ack), "ack")
+	_, _, _, status = updateParts(t, m.got()[1])
+	if !strings.Contains(status, "*Acknowledged*") {
+		t.Fatalf("status %q", status)
+	}
+	// Resolve.
+	e.press(m, e.slackToken(id, ackurl.Resolve), "resolve")
+	_, _, _, status = updateParts(t, m.got()[2])
+	if e.incidentState(id) != "resolved" || !strings.Contains(status, "*Resolved*") {
+		t.Fatalf("state %s status %q", e.incidentState(id), status)
+	}
+	// A press on a resolved incident.
+	e.press(m, e.slackToken(id, ackurl.Ack), "ack")
+	_, _, _, status = updateParts(t, m.got()[3])
+	if !strings.Contains(status, "*Already resolved*") {
+		t.Fatalf("status %q", status)
+	}
+
+	// Snooze says so.
+	id2 := e.openIncidentTitled("snoozy")
+	e.press(m, e.slackToken(id2, ackurl.Snooze1h), "snooze1h")
+	_, _, _, status = updateParts(t, m.got()[4])
+	if !strings.Contains(status, "*Snoozed for 1 hour*") {
+		t.Fatalf("status %q", status)
+	}
+}
+
+func TestTheMessageIsLeftAloneWhenNothingWasDone(t *testing.T) {
+	e := newEnv(t)
+	m := e.mockSlack()
+	id := e.openIncident("left-alone")
+	tok := e.slackToken(id, ackurl.Ack)
+
+	// Not linked: a private reply that says how to link, and the message keeps its buttons.
+	if _, text := e.press(m, tok, "ack"); !strings.Contains(text, "not linked") {
+		t.Fatalf("%q", text)
+	}
+	// A viewer is refused.
+	_, _, viewerTok := e.newMember("viewer")
+	e.linkSlack(viewerTok, m.team, m.user, "alex")
+	if _, text := e.press(m, tok, "ack"); !strings.Contains(text, "role does not allow") {
+		t.Fatalf("%q", text)
+	}
+	// An expired or forged button.
+	if _, text := e.press(m, "garbage", "ack"); !strings.Contains(text, "expired") {
+		t.Fatalf("%q", text)
+	}
+	// An action id that does not match the token.
+	if _, text := e.press(m, tok, "resolve"); !strings.Contains(text, "expired") {
+		t.Fatalf("%q", text)
+	}
+	if n := len(m.got()); n != 0 || e.incidentState(id) != "triggered" {
+		t.Fatalf("%d updates sent, state %s", n, e.incidentState(id))
+	}
+}
+
+func TestAFailedMessageUpdateNeverBlocksTheAction(t *testing.T) {
+	for name, set := range map[string]func(m *mockSlack){
+		"slack says 500":    func(m *mockSlack) { m.status = 500 },
+		"slack says 404":    func(m *mockSlack) { m.status = 404 },
+		"slack redirects":   func(m *mockSlack) { m.status = 302 },
+		"slack is too slow": func(m *mockSlack) { m.delay = 3 * time.Second },
+		"slack is down":     func(m *mockSlack) { m.Close() },
+	} {
+		e := newEnv(t)
+		m := e.mockSlack()
+		e.linkSlack(e.token, m.team, m.user, "alex")
+		set(m)
+		id := e.openIncident("fail-" + strings.ReplaceAll(name, " ", "-"))
+		start := time.Now()
+		st, text := e.press(m, e.slackToken(id, ackurl.Ack), "ack")
+		if st != 200 || text != "Acknowledged" {
+			t.Errorf("%s: %d %q (the person must still be told, privately)", name, st, text)
+		}
+		if e.incidentState(id) != "acknowledged" {
+			t.Errorf("%s: the action did not happen", name)
+		}
+		if el := time.Since(start); el > 2800*time.Millisecond {
+			t.Errorf("%s: took %v; Slack wants an answer within 3 seconds", name, el)
+		}
+	}
+}
+
+func TestOnlySlackResponseURLsAreEverCalled(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"https://hooks.slack.com/actions/T1/2/abc":       true,
+		"https://hooks.slack-gov.com/actions/T1/2/abc":   true,
+		"http://hooks.slack.com/actions/T1/2/abc":        false,
+		"https://hooks.slack.com/services/T1/2/abc":      false,
+		"https://hooks.slack.com.evil.example/actions/x": false,
+		"https://evil.example/actions/T1/2/abc":          false,
+		"https://hooks.slack.com@evil.example/actions/x": false,
+		"https://127.0.0.1/actions/x":                    false,
+		"https://slack.com/actions/x":                    false,
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := slackResponseURLOK(u); got != want {
+			t.Errorf("%s: %v, want %v", raw, got, want)
+		}
+	}
+	// With the test hook off, a local URL is never called even though the press itself works.
+	e := newEnv(t)
+	m := e.mockSlack()
+	e.linkSlack(e.token, m.team, m.user, "alex")
+	e.s.SlackResponseURLOK = nil
+	id := e.openIncident("only-slack")
+	if st, text := e.press(m, e.slackToken(id, ackurl.Ack), "ack"); st != 200 || text != "Acknowledged" || len(m.got()) != 0 {
+		t.Fatalf("%d %q, %d requests reached a non-Slack URL", st, text, len(m.got()))
+	}
+}
+
+func TestARedirectFromSlackIsNotFollowed(t *testing.T) {
+	e := newEnv(t)
+	var hits int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { atomic.AddInt32(&hits, 1) }))
+	defer elsewhere.Close()
+	m := e.mockSlack()
+	m.status, m.location = 302, elsewhere.URL+"/internal"
+	e.linkSlack(e.token, m.team, m.user, "alex")
+	id := e.openIncident("redirect-me")
+	if st, text := e.press(m, e.slackToken(id, ackurl.Ack), "ack"); st != 200 || text != "Acknowledged" {
+		t.Fatalf("%d %q", st, text)
+	}
+	if atomic.LoadInt32(&hits) != 0 {
+		t.Fatal("the redirect was followed")
+	}
+}
+
+func TestTheSlackUsernameInTheUpdateCannotPingOrInjectMarkup(t *testing.T) {
+	e := newEnv(t)
+	m := e.mockSlack()
+	m.name = "al<!channel>&<b>"
+	e.linkSlack(e.token, m.team, m.user, "alex")
+	id := e.openIncident("who-escaped")
+	e.press(m, e.slackToken(id, ackurl.Ack), "ack")
+	_, _, _, status := updateParts(t, m.got()[0])
+	if strings.Contains(status, "<!channel>") || strings.Contains(status, "<b>") || !strings.Contains(status, "@al&lt;!channel&gt;&amp;&lt;b&gt;") {
+		t.Fatalf("status %q", status)
 	}
 }
