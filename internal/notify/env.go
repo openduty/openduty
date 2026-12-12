@@ -18,6 +18,7 @@ func FromEnv(cfg Config) map[string]Notifier {
 	add(Ntfy{Cfg: cfg})
 	// Webhook-URL chat channels need no credential of ours: the URL is the address.
 	add(Discord{Cfg: cfg})
+	add(Mattermost{Cfg: cfg})
 	add(Teams{Cfg: cfg})
 	add(GoogleChat{Cfg: cfg})
 	if hs, tok := os.Getenv("OPENDUTY_MATRIX_HOMESERVER"), os.Getenv("OPENDUTY_MATRIX_ACCESS_TOKEN"); hs != "" && tok != "" {

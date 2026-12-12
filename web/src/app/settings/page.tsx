@@ -16,7 +16,7 @@ const kinds = [
   ["telegram", "Telegram", "chat id"], ["slack_dm", "Slack DM webhook", "https://hooks.slack.com/…"],
   ["pushover", "Pushover", "user key"], ["ntfy", "ntfy topic", "https://ntfy.sh/your-topic"],
   ["discord", "Discord", "https://discord.com/api/webhooks/…"], ["teams", "Microsoft Teams", "https://…logic.azure.com/workflows/…"],
-  ["gchat", "Google Chat", "https://chat.googleapis.com/v1/spaces/…"], ["matrix", "Matrix room", "!roomid:example.org"],
+  ["gchat", "Google Chat", "https://chat.googleapis.com/v1/spaces/…"], ["matrix", "Matrix room", "!roomid:example.org"], ["mattermost", "Mattermost", "https://chat.example.com/hooks/…"],
   ["webhook", "Custom webhook", "https://hooks.example.com/openduty"],
 ] as const;
 

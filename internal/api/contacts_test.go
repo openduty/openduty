@@ -46,6 +46,9 @@ func TestContactMethodsValidationMaskingAndPrivacy(t *testing.T) {
 		{"kind": "matrix", "address": "#alias:example.org"},
 		{"kind": "webhook", "address": "http://plain-http.test/hook"},
 		{"kind": "teams", "address": "https://user:pw@example.com/hook"},
+		{"kind": "mattermost", "address": "https://chat.example.com/api/v4/posts"},
+		{"kind": "mattermost", "address": "http://chat.example.com/hooks/abcdefghij1234567890123456"},
+		{"kind": "mattermost", "address": "https://chat.example.com/hooks/abcdefghij1234567890123456?x=1"},
 	}
 	for _, b := range bad {
 		e.call("POST", "/api/v1/me/contact-methods", e.token, b, 400, nil)
@@ -56,6 +59,7 @@ func TestContactMethodsValidationMaskingAndPrivacy(t *testing.T) {
 		{"kind": "matrix", "address": "!room:example.org"},
 		{"kind": "webhook", "address": "https://hooks.example.com/openduty"},
 		{"kind": "teams", "address": "https://prod-1.westus.logic.azure.com/workflows/x"},
+		{"kind": "mattermost", "address": "https://chat.example.com/hooks/abcdefghij1234567890123456"},
 	} {
 		e.call("POST", "/api/v1/me/contact-methods", e.token, ok, 201, nil)
 	}
@@ -70,7 +74,7 @@ func TestContactMethodsValidationMaskingAndPrivacy(t *testing.T) {
 		ContactMethods []struct{ ID, Kind, Address string } `json:"contact_methods"`
 	}
 	e.call("GET", "/api/v1/me/contact-methods", e.token, nil, 200, &l)
-	if len(l.ContactMethods) != 7 { // the seeded sms method, five chat/webhook methods, and the one just added
+	if len(l.ContactMethods) != 8 { // the seeded sms method, six chat/webhook methods, and the one just added
 		t.Fatalf("%+v", l)
 	}
 	for _, m := range l.ContactMethods {

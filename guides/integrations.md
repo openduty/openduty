@@ -14,6 +14,7 @@ and the incident timeline are the worker's job; an adapter makes one outbound ca
 | `slack_dm` | https webhook URL | `OPENDUTY_SLACK_SIGNING_SECRET` for the buttons ([Slack chat-ops](slack-chatops.md)) | buttons, `/openduty` |
 | `discord` | `https://discord.com/api/webhooks/…` | nothing | links |
 | `teams` | Workflows / incoming-webhook https URL | nothing | link buttons |
+| `mattermost` | incoming webhook URL, `https://chat.example.com/hooks/<id>` (any self-hosted server) | nothing | link buttons |
 | `gchat` | `https://chat.googleapis.com/…` webhook URL | nothing | link buttons |
 | `matrix` | room id, `!abc:example.org` | `OPENDUTY_MATRIX_HOMESERVER`, `OPENDUTY_MATRIX_ACCESS_TOKEN` (a bot already in the room) | links |
 | `ntfy`, `pushover` | topic URL / user key | pushover: `OPENDUTY_PUSHOVER_APP_TOKEN` | links |
@@ -21,10 +22,15 @@ and the incident timeline are the worker's job; an adapter makes one outbound ca
 | `push` | device handle | push relay | buttons |
 | `webhook` | https URL | optional `OPENDUTY_WEBHOOK_SECRET` | see below |
 
-Discord, Teams and Google Chat webhooks cannot carry interactive buttons, so those
+Discord, Teams, Google Chat and Mattermost webhooks cannot carry interactive buttons, so those
 messages carry links to OpenDuty's confirm pages. Opening a link shows a button and
 only that click acts, so a chat app's link preview can never acknowledge an incident.
 Alert text cannot trigger `@everyone` in Discord, and Matrix messages escape HTML.
+Mattermost is self-hosted, so the webhook URL can be on any https host (including a sub-path such as
+`https://example.com/mattermost/hooks/<id>`); create it under Integrations, Incoming Webhooks. Alert text
+cannot ping `@channel`, `@all`, `@here` or a person, and only OpenDuty's own links are rendered as markdown.
+A Mattermost server on a private address works for a self-hosted OpenDuty; where OpenDuty is run for many
+organizations, connections to private addresses are refused.
 Matrix aliases (`#room:server`) are refused because an alias can point at a different
 room later; use the room id. Matrix sends use the notification id as the transaction
 id, so a retry never posts twice.

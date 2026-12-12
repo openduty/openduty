@@ -1,7 +1,7 @@
 # SMS, voice and LLM explanations
 
 Contact methods and notification rules are per person: `POST /api/v1/me/contact-methods`
-(`kind` = email, sms, voice, telegram, slack_dm, pushover, ntfy, push) and
+(`kind` = email, sms, voice, telegram, slack_dm, pushover, ntfy, push, discord, teams, gchat, matrix, mattermost, webhook) and
 `POST /api/v1/me/notification-rules` (delay, urgency, `scope` = `default` or `org`).
 Addresses are validated per kind and are never returned in full. A push rule
 cannot exist without a non-push rule in the same plan.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -81,6 +82,59 @@ func (x Discord) Send(ctx context.Context, d Delivery) (string, error) {
 	}
 	body, err := post(ctx, x.Cfg.client(), req)
 	return jsonField(body, "id"), err
+}
+
+// ---- Mattermost (contact kind "mattermost"; address = incoming webhook URL) ----
+
+// Mattermost is self-hosted, so any https host is allowed: the address is the server's own URL, typically
+// https://chat.example.com/hooks/<id>, or under a path prefix when the server is served from a sub-path. Where
+// OpenDuty runs for many organizations, BlockPrivate keeps the connection away from internal addresses.
+type Mattermost struct{ Cfg Config }
+
+func (Mattermost) Kind() string { return "mattermost" }
+
+var reMattermostHook = regexp.MustCompile(`(^|/)hooks/[A-Za-z0-9]{8,64}/?$`)
+
+// ValidMattermostAddress is the shape Mattermost issues: https://<server>[/prefix]/hooks/<id>.
+func ValidMattermostAddress(addr string) bool {
+	u, ok := httpsURL(addr)
+	return ok && u.RawQuery == "" && u.Fragment == "" && reMattermostHook.MatchString(u.Path)
+}
+
+// mmPlain makes alert text inert in Mattermost. It only ever goes into an attachment title, which is plain text, so
+// the one thing to stop is a mention: a zero-width space after each @ means the text cannot notify @channel,
+// @all, @here or a person. Line breaks are folded so the title stays one line.
+func mmPlain(s string) string {
+	return strings.NewReplacer("\r", " ", "\n", " ", "@", "@\u200b").Replace(s)
+}
+
+func (x Mattermost) Send(ctx context.Context, d Delivery) (string, error) {
+	if !ValidMattermostAddress(d.Address) {
+		return "", Permanent{fmt.Errorf("mattermost address must be an https://<server>/hooks/<id> incoming webhook URL")}
+	}
+	m := d.Message
+	var parts []string
+	for _, l := range links(m) {
+		parts = append(parts, fmt.Sprintf("[%s](%s)", l.Label, l.URL))
+	}
+	color := "#6366f1"
+	if m.Urgency == "high" {
+		color = "#dc2626"
+	}
+	title := trim(headline(m), 250)
+	payload := map[string]any{
+		"attachments": []any{map[string]any{
+			"fallback": mmPlain(title) + " " + m.ViewURL, "color": color,
+			"title": mmPlain(title), "title_link": m.ViewURL,
+			"text": strings.Join(parts, "  ·  "),
+		}},
+	}
+	req, err := jsonReq(ctx, "POST", d.Address, payload)
+	if err != nil {
+		return "", err
+	}
+	_, err = post(ctx, x.Cfg.client(), req)
+	return "", err
 }
 
 // ---- Microsoft Teams (contact kind "teams"; address = Workflows / incoming webhook URL) ----

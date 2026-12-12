@@ -166,3 +166,103 @@ func TestWebhookReturnsReceiverRef(t *testing.T) {
 		t.Fatalf("%q %v", ref, err)
 	}
 }
+
+func TestMattermostAddressShape(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"https://chat.example.com/hooks/abcdefghij1234567890123456":       true,
+		"https://chat.example.com/hooks/abcdefghij1234567890123456/":      true,
+		"https://example.com/mattermost/hooks/abcdefghij1234567890123456": true,
+		"https://10.0.0.5:8065/hooks/abcdefghij1234567890123456":          true,
+		"http://chat.example.com/hooks/abcdefghij1234567890123456":        false,
+		"https://u:p@chat.example.com/hooks/abcdefghij1234567890123456":   false,
+		"https://chat.example.com/hooks/abcdefghij1234567890123456?x=1":   false,
+		"https://chat.example.com/hooks/abcdefghij1234567890123456#frag":  false,
+		"https://chat.example.com/hooks/short":                            false,
+		"https://chat.example.com/hooks/":                                 false,
+		"https://chat.example.com/api/v4/posts":                           false,
+		"https://chat.example.com/myhooks/abcdefghij1234567890123456":     false,
+		"https://chat.example.com/hooks/abcdefghij1234567890123456/extra": false,
+		"https://chat.example.com/hooks/abcdefghij12345678901234/../../x": false,
+		"": false,
+		"chat.example.com/hooks/abcdefghij1234567890123456": false,
+	} {
+		if got := ValidMattermostAddress(addr); got != want {
+			t.Errorf("%q: %v, want %v", addr, got, want)
+		}
+	}
+}
+
+func TestMattermostPostsAnAttachmentWithLinksAndNoMentions(t *testing.T) {
+	c := &capture{reply: "ok"}
+	srv := c.server()
+	defer srv.Close()
+	cfg := testCfg(srv)
+	cfg.HTTP = &http.Client{Transport: rewrite(srv)}
+	x := Mattermost{Cfg: cfg}
+
+	if _, err := x.Send(context.Background(), delivery(cfg, "https://chat.example.com/api/v4/posts", "high")); err == nil || !isPermanent(err) {
+		t.Fatalf("a non-webhook address must be refused permanently: %v", err)
+	}
+	if c.method != "" {
+		t.Fatal("a request was sent for a bad address")
+	}
+
+	d := delivery(cfg, "https://chat.example.com/hooks/abcdefghij1234567890123456", "high")
+	d.Message.Title = "@channel @all @here @bob db\r\ndown"
+	ref, err := x.Send(context.Background(), d)
+	if err != nil || ref != "" {
+		t.Fatalf("%q %v", ref, err)
+	}
+	if c.method != "POST" || c.path != "/hooks/abcdefghij1234567890123456" {
+		t.Fatalf("%s %s", c.method, c.path)
+	}
+	att := c.body["attachments"].([]any)[0].(map[string]any)
+	title, fallback, text := att["title"].(string), att["fallback"].(string), att["text"].(string)
+	for _, s := range []string{title, fallback} {
+		for _, mention := range []string{"@channel", "@all", "@here", "@bob"} {
+			if strings.Contains(s, mention) {
+				t.Fatalf("%q can still notify %s", s, mention)
+			}
+		}
+		if strings.ContainsAny(s, "\r\n") {
+			t.Fatalf("%q spans lines", s)
+		}
+	}
+	if !strings.Contains(title, "HIGH") || att["color"] != "#dc2626" || att["title_link"] != d.Message.ViewURL {
+		t.Fatalf("%v", att)
+	}
+	for _, label := range []string{"[Acknowledge](", "[Snooze 1h](", "[Resolve](", "[Open]("} {
+		if !strings.Contains(text, label) {
+			t.Fatalf("missing %s in %q", label, text)
+		}
+	}
+	// Alert text appears in no markdown-rendered field: only OpenDuty's own labels and links do.
+	if strings.Contains(text, "channel") {
+		t.Fatalf("alert text leaked into the markdown body: %q", text)
+	}
+	// Low urgency uses the calm colour.
+	d.Message.Urgency = "low"
+	if _, err := x.Send(context.Background(), d); err != nil || c.body["attachments"].([]any)[0].(map[string]any)["color"] != "#6366f1" {
+		t.Fatalf("%v %v", err, c.body)
+	}
+}
+
+func TestMattermostFailuresAreClassified(t *testing.T) {
+	for status, permanent := range map[int]bool{400: true, 404: true, 500: false, 429: false} {
+		c := &capture{reply: "nope", status: status}
+		srv := c.server()
+		cfg := testCfg(srv)
+		cfg.HTTP = &http.Client{Transport: rewrite(srv)}
+		_, err := (Mattermost{Cfg: cfg}).Send(context.Background(), delivery(cfg, "https://chat.example.com/hooks/abcdefghij1234567890123456", "low"))
+		srv.Close()
+		if err == nil || isPermanent(err) != permanent {
+			t.Errorf("%d: err=%v permanent=%v, want permanent=%v", status, err, isPermanent(err), permanent)
+		}
+	}
+}
+
+func TestMattermostIsRegisteredAndNeedsNoCredential(t *testing.T) {
+	if _, ok := FromEnv(Config{})["mattermost"]; !ok {
+		t.Fatal("not registered")
+	}
+}

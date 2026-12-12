@@ -30,13 +30,13 @@ var (
 	rePushKey = regexp.MustCompile(`^[A-Za-z0-9]{20,40}$`)
 	reHandle  = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 	contactOK = map[string]bool{"push": true, "sms": true, "voice": true, "email": true, "telegram": true, "slack_dm": true, "pushover": true, "ntfy": true,
-		"webhook": true, "discord": true, "teams": true, "gchat": true, "matrix": true}
+		"webhook": true, "discord": true, "teams": true, "gchat": true, "matrix": true, "mattermost": true}
 	errAddress = bad("address is not valid for that kind")
 )
 
 func validateAddress(kind, addr string) error {
 	if !contactOK[kind] {
-		return bad("kind must be one of push, sms, voice, email, telegram, slack_dm, pushover, ntfy, webhook, discord, teams, gchat, matrix")
+		return bad("kind must be one of push, sms, voice, email, telegram, slack_dm, pushover, ntfy, webhook, discord, teams, gchat, matrix, mattermost")
 	}
 	if len(addr) == 0 || len(addr) > 512 || strings.ContainsAny(addr, "\r\n\x00") {
 		return errAddress
@@ -57,6 +57,8 @@ func validateAddress(kind, addr string) error {
 		ok = notify.ValidDiscordAddress(addr)
 	case "gchat":
 		ok = notify.ValidGoogleChatAddress(addr)
+	case "mattermost":
+		ok = notify.ValidMattermostAddress(addr)
 	case "matrix":
 		ok = notify.ValidMatrixRoom(addr)
 	case "webhook", "teams":
