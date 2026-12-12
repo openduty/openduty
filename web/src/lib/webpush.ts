@@ -78,3 +78,47 @@ export async function unsubscribe(): Promise<void> {
   const sub = reg ? await reg.pushManager.getSubscription() : null;
   await sub?.unsubscribe();
 }
+
+// ---- what the service worker needs to keep this device subscribed ----
+//
+// When the browser replaces a push subscription the worker has no login, so it cannot register the new one by
+// itself. This record, in IndexedDB (shared with the worker), is what it uses: the contact method, the endpoint and
+// a renewal token that only works for that one pair, the server's key to subscribe with, and a label.
+
+export type Renewal = { id: string; endpoint: string; token: string; key: string; label: string };
+const DB = "od-push";
+const KV = "kv";
+
+function idb<T>(mode: IDBTransactionMode, fn: (os: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open(DB, 1);
+    open.onupgradeneeded = () => { open.result.createObjectStore(KV); };
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction(KV, mode);
+      const req = fn(tx.objectStore(KV));
+      tx.oncomplete = () => { db.close(); resolve(req.result); };
+      tx.onerror = () => { db.close(); reject(tx.error); };
+    };
+  });
+}
+
+export const renewal = {
+  get: async (): Promise<Renewal | null> => {
+    try { return (await idb<Renewal | undefined>("readonly", (os) => os.get("renewal"))) ?? null; } catch { return null; }
+  },
+  set: async (r: Renewal): Promise<void> => {
+    try { await idb("readwrite", (os) => os.put(r, "renewal")); } catch { /* private mode: the device works until the browser rotates its subscription */ }
+  },
+  clear: async (): Promise<void> => {
+    try { await idb("readwrite", (os) => os.delete("renewal")); } catch { /* ignore */ }
+  },
+};
+
+// currentJSON is this browser's subscription as the server stores it, or null when there is none.
+export async function currentJSON(): Promise<PushSubscriptionJSON | null> {
+  const reg = await navigator.serviceWorker.getRegistration(SW_SCOPE);
+  const sub = reg ? await reg.pushManager.getSubscription() : null;
+  return sub ? sub.toJSON() : null;
+}

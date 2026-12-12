@@ -1,6 +1,7 @@
 /* OpenDuty service worker.
  *
- * It does two things and nothing else: show a notification when the server pushes a page, and act on a tap.
+ * It does three things and nothing else: show a notification when the server pushes a page, act on a tap, and
+ * keep this device's push subscription registered when the browser replaces it.
  * It caches nothing and intercepts no requests, so the app always loads fresh from your own instance.
  *
  * The push message is encrypted for this browser alone (RFC 8291). Its JSON, written by notify/webpush.go:
@@ -118,6 +119,96 @@ function open(d) {
   });
 }
 
+// ---- the browser replaced the push subscription ----
+//
+// Browsers may rotate a subscription ("pushsubscriptionchange"); the old one then stops delivering. The worker holds
+// no login, so the page leaves it what it needs in IndexedDB when notifications are enabled: the contact method id,
+// the endpoint in use, the application server key, a label, and a renewal token. The token is bound to that one
+// contact method and endpoint, so it can replace this subscription and do nothing else, and it changes every time.
+
+var DB = "od-push";
+var KV = "kv";
+var RENEW = "/api/v1/webpush/renew";
+
+function store(mode, fn) {
+  return new Promise(function (resolve, reject) {
+    var open = indexedDB.open(DB, 1);
+    open.onupgradeneeded = function () {
+      open.result.createObjectStore(KV);
+    };
+    open.onerror = function () {
+      reject(open.error);
+    };
+    open.onsuccess = function () {
+      var tx = open.result.transaction(KV, mode);
+      var result;
+      try {
+        result = fn(tx.objectStore(KV));
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      tx.oncomplete = function () {
+        open.result.close();
+        resolve(result && "result" in result ? result.result : undefined);
+      };
+      tx.onerror = function () {
+        reject(tx.error);
+      };
+    };
+  });
+}
+
+function readRenewal() {
+  return store("readonly", function (os) {
+    return os.get("renewal");
+  });
+}
+
+function writeRenewal(v) {
+  return store("readwrite", function (os) {
+    return os.put(v, "renewal");
+  });
+}
+
+function keyBytes(b64url) {
+  var raw = atob(b64url.replace(/-/g, "+").replace(/_/g, "/")); // atob accepts the unpadded form
+  var out = new Uint8Array(raw.length);
+  for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+// renew re-subscribes (when the browser has not already) and tells the server, which swaps the subscription.
+// It resolves to "renewed", "skipped" (nothing to renew: notifications were never enabled here) or "failed".
+function renew(event) {
+  return readRenewal().then(function (rec) {
+    if (!rec || !rec.id || !rec.token || !rec.endpoint || !rec.key) return "skipped";
+    var fresh = event.newSubscription
+      ? Promise.resolve(event.newSubscription)
+      : self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(rec.key) });
+    return fresh.then(function (sub) {
+      var j = sub.toJSON();
+      var body = JSON.stringify({ contact_method_id: rec.id, old_endpoint: rec.endpoint, token: rec.token, endpoint: j.endpoint, keys: j.keys, label: rec.label || "" });
+      return fetch(self.location.origin + RENEW, { method: "POST", credentials: "omit", cache: "no-store", headers: { "Content-Type": "application/json" }, body: body }).then(
+        function (r) {
+          if (!r.ok) return "failed";
+          return r.json().then(function (out) {
+            if (!out || typeof out.renew_token !== "string") return "failed";
+            return writeRenewal({ id: rec.id, endpoint: j.endpoint, token: out.renew_token, key: rec.key, label: rec.label }).then(function () {
+              return "renewed";
+            });
+          });
+        },
+        function () {
+          return "failed";
+        }
+      );
+    });
+  }).catch(function () {
+    return "failed";
+  });
+}
+
 self.addEventListener("install", function () {
   self.skipWaiting();
 });
@@ -138,5 +229,9 @@ self.addEventListener("notificationclick", function (event) {
   event.waitUntil(open(d));
 });
 
+self.addEventListener("pushsubscriptionchange", function (event) {
+  event.waitUntil(renew(event));
+});
+
 // Exposed for the Node test (web/test/sw.test.mjs); a browser worker has no `module`.
-if (typeof module !== "undefined") module.exports = { describe: describe, act: act, open: open };
+if (typeof module !== "undefined") module.exports = { describe: describe, act: act, open: open, renew: renew };

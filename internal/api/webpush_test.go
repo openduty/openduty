@@ -567,3 +567,161 @@ func TestTheLastNonPushContactIsJudgedPerRuleScope(t *testing.T) {
 	// And the default scope still protects its own last non-push method.
 	e.call("DELETE", "/api/v1/me/contact-methods/"+email, tok, nil, 400, nil)
 }
+
+// ---- a browser that replaces its subscription (pushsubscriptionchange) ----
+
+type renewBody map[string]any
+
+func renewReq(id, oldEndpoint, token string, s wpSub) renewBody {
+	return renewBody{"contact_method_id": id, "old_endpoint": oldEndpoint, "token": token, "endpoint": s.Endpoint, "keys": s.Keys, "label": "Chrome on Android"}
+}
+
+// renew posts without any login: the service worker holds none.
+func (e *env) renew(b renewBody, want int, out any) {
+	e.t.Helper()
+	e.call("POST", "/api/v1/webpush/renew", "", b, want, out)
+}
+
+func (e *env) subscribed(s wpSub) (id, token string) {
+	e.t.Helper()
+	var r struct {
+		ID    string `json:"contact_method_id"`
+		Token string `json:"renew_token"`
+	}
+	e.call("POST", "/api/v1/me/webpush", e.token, s, 201, &r)
+	if r.Token == "" {
+		e.t.Fatal("no renewal token given")
+	}
+	return r.ID, r.Token
+}
+
+func (e *env) storedEndpoint(id string) string {
+	e.t.Helper()
+	var ep string
+	e.ownerExec(func(c *pgx.Conn) {
+		if err := c.QueryRow(context.Background(), `SELECT address::jsonb->>'endpoint' FROM contact_method WHERE id = $1::uuid`, id).Scan(&ep); err != nil {
+			e.t.Fatal(err)
+		}
+	})
+	return ep
+}
+
+func TestARotatedBrowserSubscriptionIsReplacedWithoutALogin(t *testing.T) {
+	e := newEnv(t)
+	e.orgHeader = true
+	e.enableWebPush()
+	old := newSub(t, "https://fcm.googleapis.com/fcm/send/old-"+uniq("d"))
+	id, tok := e.subscribed(old)
+
+	// The same person subscribing again from the same browser is given a token for the same subscription.
+	var again struct {
+		Token string `json:"renew_token"`
+	}
+	e.call("POST", "/api/v1/me/webpush", e.token, old, 200, &again)
+	if again.Token != tok {
+		t.Fatalf("a refresh changed the token: %q vs %q", again.Token, tok)
+	}
+
+	fresh := newSub(t, "https://fcm.googleapis.com/fcm/send/new-"+uniq("d"))
+	var done struct {
+		ID    string `json:"contact_method_id"`
+		Token string `json:"renew_token"`
+	}
+	e.renew(renewReq(id, old.Endpoint, tok, fresh), 200, &done)
+	if done.ID != id || done.Token == "" || done.Token == tok {
+		t.Fatalf("%+v", done)
+	}
+	if got := e.storedEndpoint(id); got != fresh.Endpoint {
+		t.Fatalf("endpoint %q, want the new one", got)
+	}
+	// Still one device, with its label and a fresh age (so a push service that has not caught up yet is not read as "gone").
+	var l contactList
+	e.call("GET", "/api/v1/me/contact-methods", e.token, nil, 200, &l)
+	if len(l.browsers()) != 1 {
+		t.Fatalf("%+v", l)
+	}
+	var addr string
+	e.ownerExec(func(c *pgx.Conn) {
+		_ = c.QueryRow(context.Background(), `SELECT address FROM contact_method WHERE id = $1::uuid`, id).Scan(&addr)
+	})
+	var stored webpush.Subscription
+	_ = json.Unmarshal([]byte(addr), &stored)
+	if stored.Label != "Chrome on Android" || stored.Keys.P256dh != fresh.Keys["p256dh"] || stored.Added < time.Now().Add(-time.Minute).Unix() {
+		t.Fatalf("%+v", stored)
+	}
+
+	// The old token is dead now: it was bound to the old endpoint.
+	e.renew(renewReq(id, old.Endpoint, tok, newSub(t, "https://fcm.googleapis.com/fcm/send/evil-"+uniq("d"))), 409, nil)
+	if got := e.storedEndpoint(id); got != fresh.Endpoint {
+		t.Fatalf("a stale token changed the subscription: %q", got)
+	}
+	// A retry of the same renewal (the answer was lost) is accepted and changes nothing.
+	e.renew(renewReq(id, old.Endpoint, tok, fresh), 200, nil)
+	// The new token works for the next rotation.
+	third := newSub(t, "https://fcm.googleapis.com/fcm/send/third-"+uniq("d"))
+	e.renew(renewReq(id, fresh.Endpoint, done.Token, third), 200, nil)
+	if got := e.storedEndpoint(id); got != third.Endpoint {
+		t.Fatalf("endpoint %q", got)
+	}
+}
+
+func TestARenewalTokenOpensNothingElse(t *testing.T) {
+	e := newEnv(t)
+	e.orgHeader = true
+	e.enableWebPush()
+	mine := newSub(t, "https://fcm.googleapis.com/fcm/send/mine-"+uniq("d"))
+	id, tok := e.subscribed(mine)
+
+	other := newEnv(t)
+	other.orgHeader = true
+	other.s.WebPush = e.s.WebPush
+	otherSub := newSub(t, "https://fcm.googleapis.com/fcm/send/other-"+uniq("d"))
+	otherID, otherTok := other.subscribed(otherSub)
+
+	fresh := newSub(t, "https://fcm.googleapis.com/fcm/send/fresh-"+uniq("d"))
+	for name, b := range map[string]renewBody{
+		"no token":                     renewReq(id, mine.Endpoint, "", fresh),
+		"garbage token":                renewReq(id, mine.Endpoint, "AAAA", fresh),
+		"someone else's token":         renewReq(id, mine.Endpoint, otherTok, fresh),
+		"my token for their device":    renewReq(otherID, otherSub.Endpoint, tok, fresh),
+		"my token, wrong old endpoint": renewReq(id, otherSub.Endpoint, tok, fresh),
+		"token of a different purpose": renewReq(id, mine.Endpoint, e.s.Signer.Tag("something-else", id, mine.Endpoint), fresh),
+		"parts shifted between fields": renewReq(id[:10], id[10:]+mine.Endpoint, tok, fresh),
+	} {
+		e.renew(b, 403, nil)
+		if e.storedEndpoint(id) != mine.Endpoint || other.storedEndpoint(otherID) != otherSub.Endpoint {
+			t.Fatalf("%s: a subscription changed", name)
+		}
+	}
+	// A valid token still cannot point pages at somewhere that is not a push service, or at broken keys.
+	for name, s := range map[string]wpSub{
+		"internal address": newSub(t, "https://169.254.169.254/latest"),
+		"not https":        newSub(t, "http://fcm.googleapis.com/fcm/send/x"),
+		"unknown service":  newSub(t, "https://push.attacker.example/x"),
+		"bad keys":         {Endpoint: "https://fcm.googleapis.com/fcm/send/y-" + uniq("d"), Keys: map[string]string{"p256dh": "AAAA", "auth": "BBBB"}},
+	} {
+		e.renew(renewReq(id, mine.Endpoint, tok, s), 400, nil)
+		if e.storedEndpoint(id) != mine.Endpoint {
+			t.Fatalf("%s: the subscription changed", name)
+		}
+	}
+	// A deleted device cannot be revived with its old token.
+	e.call("DELETE", "/api/v1/me/contact-methods/"+id, e.token, nil, 200, nil)
+	e.renew(renewReq(id, mine.Endpoint, tok, fresh), 409, nil)
+	var n int
+	e.ownerExec(func(c *pgx.Conn) {
+		_ = c.QueryRow(context.Background(), `SELECT count(*) FROM contact_method WHERE id = $1::uuid`, id).Scan(&n)
+	})
+	if n != 0 {
+		t.Fatal("the contact method came back")
+	}
+	// Only webpush contacts can be renewed: a token for an sms contact is no use even with a valid signature.
+	var sms struct{ ID string }
+	e.call("POST", "/api/v1/me/contact-methods", e.token, map[string]any{"kind": "sms", "address": "+15557654321"}, 201, &sms)
+	e.renew(renewReq(sms.ID, "x", e.s.Signer.Tag("webpush-renew", sms.ID, "x"), fresh), 409, nil)
+	// Off when web push is not configured, and malformed bodies are refused.
+	e.s.WebPush = nil
+	e.renew(renewReq(otherID, otherSub.Endpoint, otherTok, fresh), 503, nil)
+	e.s.WebPush = other.s.WebPush
+	e.call("POST", "/api/v1/webpush/renew", "", "not json", 400, nil)
+}

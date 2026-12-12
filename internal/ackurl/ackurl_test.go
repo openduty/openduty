@@ -59,3 +59,37 @@ func TestShortTagFitsTelegramAndBindsActionAndIncident(t *testing.T) {
 		t.Fatal("forged action accepted")
 	}
 }
+
+func TestTagsBindPurposeAndEveryValue(t *testing.T) {
+	s := Signer{Secret: []byte("0123456789abcdef0123456789abcdef")}
+	tag := s.Tag("renew", "ab", "c")
+	if !s.TagOK(tag, "renew", "ab", "c") {
+		t.Fatal("a tag does not verify its own values")
+	}
+	for name, other := range map[string]string{
+		"values shifted across the boundary": s.Tag("renew", "a", "bc"),
+		"values merged":                      s.Tag("renew", "abc"),
+		"another purpose":                    s.Tag("other", "ab", "c"),
+		"a separator inside a value":         s.Tag("renew", "a|b", "c"),
+		"the separator moved":                s.Tag("renew", "a", "b|c"),
+		"an empty value added":               s.Tag("renew", "ab", "c", ""),
+	} {
+		if other == tag || s.TagOK(other, "renew", "ab", "c") {
+			t.Errorf("%s gives the same tag", name)
+		}
+	}
+	if s.Tag("renew", "a|b", "c") == s.Tag("renew", "a", "b|c") {
+		t.Error("a separator character inside a value moves the boundary")
+	}
+	if s.TagOK("", "renew", "ab", "c") || s.TagOK(tag+"x", "renew", "ab", "c") {
+		t.Error("a wrong tag verifies")
+	}
+	// A different secret gives different tags, and a server without a secret accepts nothing, not even the tag it computes.
+	if (Signer{Secret: []byte("another-secret-another-secret-12")}).TagOK(tag, "renew", "ab", "c") {
+		t.Error("a tag verified under another secret")
+	}
+	var none Signer
+	if none.TagOK(none.Tag("renew", "ab", "c"), "renew", "ab", "c") {
+		t.Error("a signer without a secret accepts tags")
+	}
+}

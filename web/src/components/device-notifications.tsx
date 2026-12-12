@@ -31,6 +31,26 @@ export function DeviceNotifications({ methods, rules, refresh }: { methods: Cont
     return () => { live = false; };
   }, []);
 
+  // Devices enabled before the worker could renew a replaced subscription have no renewal record yet. Opening
+  // this page gives them one (and re-registers a subscription the browser replaced while nobody was looking).
+  const publicKey = key?.enabled ? key.public_key ?? "" : "";
+  const endpoint = probe?.endpoint ?? null;
+  useEffect(() => {
+    if (!publicKey || !endpoint || !contact) return;
+    let live = true;
+    void (async () => {
+      const have = await wp.renewal.get();
+      if (have && have.id === contact && have.endpoint === endpoint) return;
+      const sub = await wp.currentJSON();
+      if (!sub || !live) return;
+      const r = await api<{ contact_method_id: string; renew_token?: string }>("POST", "/me/webpush", { endpoint: sub.endpoint, keys: sub.keys, label: wp.deviceLabel() });
+      if (!live || !r.renew_token || !sub.endpoint) return;
+      await wp.renewal.set({ id: r.contact_method_id, endpoint: sub.endpoint, token: r.renew_token, key: publicKey, label: wp.deviceLabel() });
+      if (r.contact_method_id !== contact) { wp.remembered.set(r.contact_method_id); setContact(r.contact_method_id); void refresh(); }
+    })().catch(() => { /* best effort: enabling again does the same */ });
+    return () => { live = false; };
+  }, [publicKey, endpoint, contact, refresh]);
+
   if (!key || !probe) return null;
   if (!key.enabled) return null; // the instance has no Web Push key: nothing to offer
 
@@ -45,8 +65,9 @@ export function DeviceNotifications({ methods, rules, refresh }: { methods: Cont
 
   const enable = () => run(async () => {
     const sub = await wp.subscribe(key.public_key ?? "");
-    const r = await api<{ contact_method_id: string }>("POST", "/me/webpush", { endpoint: sub.endpoint, keys: sub.keys, label: wp.deviceLabel() });
+    const r = await api<{ contact_method_id: string; renew_token?: string }>("POST", "/me/webpush", { endpoint: sub.endpoint, keys: sub.keys, label: wp.deviceLabel() });
     wp.remembered.set(r.contact_method_id);
+    if (r.renew_token && sub.endpoint) await wp.renewal.set({ id: r.contact_method_id, endpoint: sub.endpoint, token: r.renew_token, key: key?.public_key ?? "", label: wp.deviceLabel() });
     setContact(r.contact_method_id);
     setProbe({ ...probe, endpoint: sub.endpoint ?? null, permission: "granted" });
     await refresh();
@@ -57,6 +78,7 @@ export function DeviceNotifications({ methods, rules, refresh }: { methods: Cont
     await wp.unsubscribe();
     if (mine) await api("DELETE", `/me/contact-methods/${mine.id}`);
     wp.remembered.clear();
+    await wp.renewal.clear();
     setContact("");
     setProbe({ ...probe, endpoint: null });
     await refresh();

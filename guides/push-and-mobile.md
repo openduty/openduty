@@ -111,8 +111,14 @@ backoff and never deletes anything. The test button answers "try again in a minu
   more took 8 to 20 seconds. The cause was not found. Real use rarely pages a device moments after it was
   enabled, but use **Send a test** after enabling, and do not count on a page in the first minute.
 - **iOS shows no action buttons**, only the notification; tapping it opens the incident.
-- **A browser that replaces its subscription** (rare; it fires `pushsubscriptionchange`) is not handled:
-  the old one expires and you enable notifications again. The worker holds no login, so it cannot re-register by itself.
+- **A browser that replaces its subscription** (rare; it fires `pushsubscriptionchange`) is handled: the service
+  worker subscribes again with the same key and swaps the new subscription in for the old one, so the device keeps
+  receiving pages and keeps its rules. The worker holds no login, so enabling notifications leaves it a renewal token
+  in the browser's own storage. The token works for that one device only, and only while its endpoint is the one in
+  use; each renewal gives a new token and kills the old one. If a renewal cannot be completed (the browser was
+  offline), opening **My settings** repairs it, and enabling notifications again always works. Devices enabled before
+  this was added get their token the next time you open **My settings**. Not tested in a real browser: a
+  `pushsubscriptionchange` event cannot be provoked on demand, so the worker is tested against a simulated one.
 - **The app is not an offline app.** The service worker caches nothing and intercepts no request, so the app
   always loads fresh from your instance.
 - Tested against **desktop Chrome and Google's push service only**. Android, iOS, Firefox, Safari and Edge
@@ -123,7 +129,8 @@ backoff and never deletes anything. The test button answers "try again in a minu
 | | |
 |---|---|
 | `GET /api/v1/webpush/key` | `{"enabled": bool, "public_key": "..."}`: the key a browser subscribes with |
-| `POST /api/v1/me/webpush` | the browser's `PushSubscription` (`endpoint`, `keys.p256dh`, `keys.auth`) and an optional `label`; subscribing again from the same browser refreshes it |
+| `POST /api/v1/me/webpush` | the browser's `PushSubscription` (`endpoint`, `keys.p256dh`, `keys.auth`) and an optional `label`; subscribing again from the same browser refreshes it. The answer carries `renew_token` |
+| `POST /api/v1/webpush/renew` | used by the service worker, no login: `contact_method_id`, `old_endpoint`, `token` (the `renew_token` the last subscribe or renewal returned) and the new `endpoint`/`keys`. Replaces that one subscription; refused for a token that is wrong, already used, or for a device that was removed |
 | `POST /api/v1/me/webpush/{id}/test` | send a test to one of your own devices (one per 10 s) |
 | `DELETE /api/v1/me/contact-methods/{id}` | remove a device |
 

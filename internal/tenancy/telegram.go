@@ -91,3 +91,11 @@ func (s *Store) TelegramUnlinkFromTelegram(ctx context.Context, tgUser int64) (b
 	err := s.pool.QueryRow(ctx, `SELECT telegram_unlink_from_telegram($1)`, tgUser).Scan(&ok)
 	return ok, err
 }
+
+// WebPushRenew replaces the subscription of one web push contact method after the browser rotated it. The caller
+// has already checked the renewal token. It is false when the contact method is gone or holds some other endpoint.
+func (s *Store) WebPushRenew(ctx context.Context, contactMethodID, oldEndpoint, newAddress string) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `SELECT webpush_renew($1::uuid,$2,$3)`, contactMethodID, oldEndpoint, newAddress).Scan(&ok)
+	return ok, err
+}

@@ -13,7 +13,42 @@ const plain = (x) => JSON.parse(JSON.stringify(x));
 const ORIGIN = "https://duty.example.com";
 const ID = "11111111-2222-3333-4444-555555555555";
 
-function load({ fetchImpl, windows = [] } = {}) {
+// A just-enough IndexedDB: one database, one store, get and put, callbacks on a microtask.
+function fakeIDB(initial, { failOpen = false } = {}) {
+  const data = new Map();
+  if (initial) data.set("renewal", JSON.parse(JSON.stringify(initial)));
+  let created = false;
+  const indexedDB = {
+    open() {
+      const req = {};
+      queueMicrotask(() => {
+        if (failOpen) { req.error = new Error("blocked"); req.onerror?.(); return; }
+        const db = {
+          close() {},
+          createObjectStore() { created = true; },
+          transaction() {
+            const tx = {};
+            tx.objectStore = () => ({
+              get: (k) => ({ result: data.has(k) ? JSON.parse(JSON.stringify(data.get(k))) : undefined }),
+              put: (v, k) => { data.set(k, JSON.parse(JSON.stringify(v))); return { result: k }; },
+            });
+            queueMicrotask(() => queueMicrotask(() => tx.oncomplete?.()));
+            return tx;
+          },
+        };
+        req.result = db;
+        if (!created) req.onupgradeneeded?.();
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  return { indexedDB, data };
+}
+
+function load({ fetchImpl, windows = [], record, subscribe, idbFails = false } = {}) {
+  const idb = fakeIDB(record, { failOpen: idbFails });
+  const subscribed = [];
   const handlers = {};
   const shown = [];
   const closed = [];
@@ -30,12 +65,15 @@ function load({ fetchImpl, windows = [] } = {}) {
     },
     registration: {
       showNotification: (title, options) => { shown.push({ title, options }); return Promise.resolve(); },
+      pushManager: {
+        subscribe: (o) => { subscribed.push(o); return Promise.resolve((subscribe || (() => fakeSub(NEW_ENDPOINT)))(o)); },
+      },
       getNotifications: ({ tag }) => Promise.resolve(shown.filter((s) => s.options.tag === tag).map((s) => ({ close: () => closed.push(s.options.tag) }))),
     },
   };
   const module = { exports: {} };
   const ctx = vm.createContext({
-    self, module, URL, setTimeout: (f) => { f(); return 0; }, Promise,
+    self, module, URL, setTimeout: (f) => { f(); return 0; }, Promise, indexedDB: idb.indexedDB, atob, Uint8Array, JSON,
     fetch: (u, o) => { fetched.push({ url: u, ...o }); return (fetchImpl || (() => Promise.resolve({ ok: true })))(u, o); },
   });
   vm.runInContext(src, ctx);
@@ -45,7 +83,7 @@ function load({ fetchImpl, windows = [] } = {}) {
     for (const h of handlers[type] || []) h(event);
     await Promise.all(waits);
   };
-  return { handlers, shown, closed, opened, fetched, fire, api: module.exports };
+  return { handlers, shown, closed, opened, fetched, fire, api: module.exports, subscribed, idb: idb.data };
 }
 
 const push = (payload) => ({ data: { json: () => (payload instanceof Error ? (() => { throw payload; })() : payload) } });
@@ -54,7 +92,7 @@ const click = (data, action = "") => ({ action, notification: { data, close() { 
 
 test("registers only what it needs: no fetch handler, so nothing is cached or intercepted", () => {
   const { handlers } = load();
-  assert.deepEqual(Object.keys(handlers).sort(), ["activate", "install", "notificationclick", "push"]);
+  assert.deepEqual(Object.keys(handlers).sort(), ["activate", "install", "notificationclick", "push", "pushsubscriptionchange"]);
   assert.ok(!/caches\.|\.respondWith|importScripts|XMLHttpRequest/.test(src));
 });
 
@@ -214,4 +252,82 @@ test("an absurdly long incident id cannot make an absurd tag", async () => {
   const w = load();
   await w.fire("push", push({ ...page, incident: "x".repeat(500) }));
   assert.equal(w.shown[0].options.tag, "incident-" + "x".repeat(64));
+});
+
+// ---- the browser replaced the push subscription ----
+
+const OLD_ENDPOINT = "https://fcm.googleapis.com/fcm/send/OLD";
+const NEW_ENDPOINT = "https://fcm.googleapis.com/fcm/send/NEW";
+const KEY_BYTES = Uint8Array.from({ length: 65 }, (_, i) => (i * 7 + 3) % 256);
+const KEY = Buffer.from(KEY_BYTES).toString("base64url");
+const record = { id: "cm-1", endpoint: OLD_ENDPOINT, token: "TOKEN-1", key: KEY, label: "Chrome on Android" };
+const fakeSub = (endpoint) => ({ toJSON: () => ({ endpoint, keys: { p256dh: "P", auth: "A" } }) });
+const answer = (status, body) => () => Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) });
+
+test("a replaced subscription is registered again with the same key and swapped on the server", async () => {
+  const w = load({ record, fetchImpl: answer(200, { renew_token: "TOKEN-2" }) });
+  await w.fire("pushsubscriptionchange", {});
+  assert.equal(w.subscribed.length, 1);
+  assert.equal(w.subscribed[0].userVisibleOnly, true);
+  assert.deepEqual([...w.subscribed[0].applicationServerKey], [...KEY_BYTES]);
+  assert.equal(w.fetched.length, 1);
+  const f = w.fetched[0];
+  assert.equal(f.url, `${ORIGIN}/api/v1/webpush/renew`);
+  assert.equal(f.method, "POST");
+  assert.equal(f.credentials, "omit");
+  assert.equal(f.cache, "no-store");
+  assert.deepEqual(JSON.parse(f.body), {
+    contact_method_id: "cm-1", old_endpoint: OLD_ENDPOINT, token: "TOKEN-1", endpoint: NEW_ENDPOINT,
+    keys: { p256dh: "P", auth: "A" }, label: "Chrome on Android",
+  });
+  // The next rotation needs the new endpoint and the new token, and keeps what else it knew.
+  assert.deepEqual(plain(w.idb.get("renewal")), { id: "cm-1", endpoint: NEW_ENDPOINT, token: "TOKEN-2", key: KEY, label: "Chrome on Android" });
+});
+
+test("a subscription the browser already made is used as it is, not made twice", async () => {
+  const w = load({ record, fetchImpl: answer(200, { renew_token: "TOKEN-2" }) });
+  await w.fire("pushsubscriptionchange", { newSubscription: fakeSub("https://updates.push.services.mozilla.com/wpush/v2/MOZ") });
+  assert.equal(w.subscribed.length, 0);
+  assert.equal(JSON.parse(w.fetched[0].body).endpoint, "https://updates.push.services.mozilla.com/wpush/v2/MOZ");
+  assert.equal(w.idb.get("renewal").endpoint, "https://updates.push.services.mozilla.com/wpush/v2/MOZ");
+});
+
+test("a device that never enabled notifications is left alone", async () => {
+  for (const rec of [undefined, { ...record, token: "" }, { ...record, id: "" }, { ...record, endpoint: "" }, { ...record, key: "" }]) {
+    const w = load({ record: rec });
+    await w.fire("pushsubscriptionchange", {});
+    assert.equal(w.subscribed.length, 0);
+    assert.equal(w.fetched.length, 0);
+  }
+});
+
+test("a renewal that fails keeps what it had and never throws", async () => {
+  for (const [name, impl] of [
+    ["the server says the subscription was replaced", answer(409, { renew_token: "SHOULD-NOT-BE-KEPT" })],
+    ["the token is refused", answer(403, { renew_token: "SHOULD-NOT-BE-KEPT" })],
+    ["the server is down", answer(500, { renew_token: "SHOULD-NOT-BE-KEPT" })],
+    ["no connection", () => Promise.reject(new TypeError("offline"))],
+    ["the answer has no new token", answer(200, {})],
+    ["the new token is not a string", answer(200, { renew_token: 5 })],
+  ]) {
+    const w = load({ record, fetchImpl: impl });
+    await w.fire("pushsubscriptionchange", {}); // would reject the test if the worker let it escape
+    assert.deepEqual(plain(w.idb.get("renewal")), record, name);
+  }
+});
+
+test("storage that cannot be opened, or a browser that refuses to subscribe, does not break the worker", async () => {
+  const a = load({ record, idbFails: true });
+  await a.fire("pushsubscriptionchange", {});
+  assert.equal(a.fetched.length, 0);
+  const b = load({ record, subscribe: () => { throw new Error("not allowed"); } });
+  await b.fire("pushsubscriptionchange", {}).catch(() => assert.fail("the worker let the error escape"));
+  assert.equal(b.fetched.length, 0);
+  assert.deepEqual(plain(b.idb.get("renewal")), record);
+});
+
+test("the worker only ever sends the renewal to its own origin", async () => {
+  const w = load({ record: { ...record, endpoint: "https://evil.example/x" }, fetchImpl: answer(200, { renew_token: "T" }) });
+  await w.fire("pushsubscriptionchange", {});
+  assert.ok(w.fetched.every((f) => f.url.startsWith(ORIGIN + "/")));
 });

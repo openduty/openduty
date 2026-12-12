@@ -20,6 +20,7 @@ func (s *Server) webPushRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/webpush/key", s.with(tenancy.ActionRead, s.webPushKey))
 	mux.HandleFunc("POST /api/v1/me/webpush", s.with(tenancy.ActionRead, s.subscribeWebPush))
 	mux.HandleFunc("POST /api/v1/me/webpush/{id}/test", s.with(tenancy.ActionRead, s.testWebPush))
+	mux.HandleFunc("POST /api/v1/webpush/renew", s.renewWebPush)
 }
 
 // webPushKey tells the web app whether Web Push is on and which application server key to subscribe with.
@@ -84,7 +85,7 @@ func (s *Server) subscribeWebPush(ctx context.Context, tx tenancy.TenantTx, user
 			if _, err := tx.Exec(ctx, `UPDATE contact_method SET address = $2 WHERE id = $1::uuid`, h.id, sub.Encode()); err != nil {
 				return nil, 0, err
 			}
-			return map[string]any{"contact_method_id": h.id, "created": false, "note": noteNeverOnly}, http.StatusOK, nil
+			return map[string]any{"contact_method_id": h.id, "created": false, "note": noteNeverOnly, "renew_token": s.renewToken(h.id, sub.Endpoint)}, http.StatusOK, nil
 		}
 	}
 	if len(mine) >= maxWebPushPerUser {
@@ -94,7 +95,58 @@ func (s *Server) subscribeWebPush(ctx context.Context, tx tenancy.TenantTx, user
 	if err := tx.QueryRow(ctx, `INSERT INTO contact_method (user_id, kind, address) VALUES ($1::uuid,'webpush',$2) RETURNING id::text`, userID, sub.Encode()).Scan(&id); err != nil {
 		return nil, 0, err
 	}
-	return map[string]any{"contact_method_id": id, "created": true, "note": noteNeverOnly}, http.StatusCreated, nil
+	return map[string]any{"contact_method_id": id, "created": true, "note": noteNeverOnly, "renew_token": s.renewToken(id, sub.Endpoint)}, http.StatusCreated, nil
+}
+
+// renewToken lets the service worker, which holds no login, replace this one subscription if the browser rotates it.
+// It is bound to the contact method and the endpoint in use, so it stops working the moment the subscription changes:
+// a token that leaks after a renewal is useless, and a token can never be used for another device or person.
+func (s *Server) renewToken(contactMethodID, endpoint string) string {
+	return s.Signer.Tag("webpush-renew", contactMethodID, endpoint)
+}
+
+// renewWebPush swaps a rotated browser subscription in. It takes no login: the signed token is the proof, and the
+// new subscription goes through the same checks as a first one (a real push service, valid keys).
+func (s *Server) renewWebPush(w http.ResponseWriter, r *http.Request) {
+	if s.WebPush == nil {
+		httpErr(w, http.StatusServiceUnavailable, "web push is not configured on this instance")
+		return
+	}
+	var in struct {
+		ContactMethodID string `json:"contact_method_id"`
+		OldEndpoint     string `json:"old_endpoint"`
+		Token           string `json:"token"`
+		Endpoint        string `json:"endpoint"`
+		Keys            struct {
+			P256dh string `json:"p256dh"`
+			Auth   string `json:"auth"`
+		} `json:"keys"`
+		Label string `json:"label"`
+	}
+	if !s.decode(w, r, &in) {
+		return
+	}
+	if !s.Signer.TagOK(in.Token, "webpush-renew", in.ContactMethodID, in.OldEndpoint) {
+		httpErr(w, http.StatusForbidden, "invalid token")
+		return
+	}
+	sub := webpush.Subscription{Endpoint: in.Endpoint, Label: strings.TrimSpace(in.Label), Added: s.WebPush.Clock().Unix()}
+	sub.Keys.P256dh, sub.Keys.Auth = in.Keys.P256dh, in.Keys.Auth
+	if err := s.WebPush.Validate(sub); err != nil || len(sub.Encode()) > webpush.MaxAddress {
+		httpErr(w, http.StatusBadRequest, "not a valid subscription")
+		return
+	}
+	ok, err := s.Store.WebPushRenew(r.Context(), in.ContactMethodID, in.OldEndpoint, sub.Encode())
+	if err != nil {
+		s.log().Error("webpush renew", "err", err)
+		httpErr(w, http.StatusInternalServerError, "could not renew")
+		return
+	}
+	if !ok {
+		httpErr(w, http.StatusConflict, "this subscription was removed or already replaced")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"contact_method_id": in.ContactMethodID, "renew_token": s.renewToken(in.ContactMethodID, sub.Endpoint)})
 }
 
 const noteNeverOnly = "push is never your only contact method: add a rule for another kind first"

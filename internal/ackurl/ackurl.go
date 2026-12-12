@@ -121,3 +121,20 @@ func (s Signer) SMSCode(incidentID string) string {
 	}
 	return string(out)
 }
+
+// Tag is a signature over a purpose and some values, for capabilities that are checked by recomputing them rather
+// than looking them up. Each value is length-prefixed so that ("ab","c") and ("a","bc") never sign alike, and the
+// purpose keeps a tag made for one use from being accepted for another.
+func (s Signer) Tag(purpose string, parts ...string) string {
+	var b strings.Builder
+	b.WriteString("tag|" + purpose)
+	for _, p := range parts {
+		b.WriteString("|" + strconv.Itoa(len(p)) + ":" + p)
+	}
+	return base64.RawURLEncoding.EncodeToString(s.mac(b.String()))
+}
+
+// TagOK reports whether tag is the Tag for these values. It is false when the server has no signing secret.
+func (s Signer) TagOK(tag, purpose string, parts ...string) bool {
+	return len(s.Secret) > 0 && hmac.Equal([]byte(tag), []byte(s.Tag(purpose, parts...)))
+}
