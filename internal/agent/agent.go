@@ -21,7 +21,7 @@ import (
 )
 
 // ProtocolMinor is the protocol revision this build speaks.
-const ProtocolMinor = 3
+const ProtocolMinor = 4
 
 type Agent struct {
 	Conn      grpc.ClientConnInterface

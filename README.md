@@ -75,6 +75,7 @@ The [wiki](https://github.com/openduty/openduty/wiki) is the map; these are the 
 - [Authentication: two-factor and single sign-on](guides/authentication.md)
 - [SLOs: error budgets and burn-rate alerts](guides/slos.md)
 - [Service dependencies: hold downstream pages during an upstream outage](guides/dependencies.md)
+- [Multi-step HTTP journeys: log in, then check what needs the login](guides/journeys.md)
 - [Check agents](guides/agents.md) and [how many checks one instance handles](guides/check-capacity.md)
 - [Web Push, the installable web app, and the mobile app contract](guides/push-and-mobile.md)
 - [Slack chat-ops: acknowledge and resolve from Slack](guides/slack-chatops.md)

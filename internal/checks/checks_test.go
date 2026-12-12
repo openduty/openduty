@@ -594,8 +594,11 @@ func TestMinProtocolSQLAgreesWithMinProtocol(t *testing.T) {
 			continue
 		}
 		wantMinor := 2 // the kinds added with protocol 2
-		if k == "libp2p" {
+		switch k {
+		case "libp2p":
 			wantMinor = 3
+		case "journey":
+			wantMinor = 4
 		}
 		if want != wantMinor || !strings.Contains(minProtocolSQL, fmt.Sprintf("WHEN '%s' THEN %d", k, wantMinor)) {
 			t.Errorf("%s: MinProtocol=%d, sql=%s", k, want, minProtocolSQL)

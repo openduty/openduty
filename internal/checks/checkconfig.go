@@ -14,6 +14,7 @@ import (
 var allowedConfig = map[string][]string{
 	"external": {},
 	"http":     {"method", "headers", "body", "expect_status", "keyword", "keyword_absent", "body_regex", "json_path", "json_equals", "json_min", "json_max", "expect_headers", "max_response_ms", "max_ttfb_ms", "min_body_bytes", "min_kbps", "follow_redirects", "insecure_skip_verify"},
+	"journey":  {"steps", "insecure_skip_verify"},
 	"tcp":      {},
 	"tls":      {"server_name", "ca_pem", "insecure_skip_verify", "pin_txt", "resolvers", "warn_days"},
 	"dns":      {"record", "resolvers", "baseline"},
@@ -35,11 +36,11 @@ const MaxMinBodyBytes = 64 << 20
 const MinRateBytes = 64 << 10
 
 // Kinds lists every check kind, in the order the UI offers them.
-var Kinds = []string{"http", "tcp", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain", "host", "libp2p", "external"}
+var Kinds = []string{"http", "tcp", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain", "host", "libp2p", "journey", "external"}
 
 // kindMinProtocol is the agent protocol minor each newer kind first appeared in.
 // Kinds not listed predate versioning and any agent core accepts can run them.
-var kindMinProtocol = map[string]int{"icmp": 2, "smtp": 2, "grpc": 2, "postgres": 2, "redis": 2, "domain": 2, "host": 2, "libp2p": 3}
+var kindMinProtocol = map[string]int{"icmp": 2, "smtp": 2, "grpc": 2, "postgres": 2, "redis": 2, "domain": 2, "host": 2, "libp2p": 3, "journey": 4}
 
 // MinProtocol is the lowest agent protocol minor that can run a check of kind.
 func MinProtocol(kind string) int {
@@ -226,6 +227,11 @@ func ValidateConfig(kind string, cfg map[string]any) error {
 			}
 		}
 	}
+	if kind == "journey" {
+		if err := validateJourney(cfg); err != nil {
+			return err
+		}
+	}
 	if v, ok := cfg["headers"]; ok {
 		h, isMap := v.(map[string]any)
 		if !isMap || len(h) > 20 {
@@ -252,6 +258,147 @@ func ValidateConfig(kind string, cfg map[string]any) error {
 		for _, x := range list {
 			if s, isStr := x.(string); !isStr || len(s) > 255 {
 				return fmt.Errorf("config.resolvers has an invalid entry")
+			}
+		}
+	}
+	return nil
+}
+
+// Limits for a journey, repeated in the probe because an agent runs whatever it is handed.
+const (
+	maxJourneySteps = 10
+	maxVarNameLen   = 32
+)
+
+var journeyVarRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,31}$`)
+var journeyTemplateRE = regexp.MustCompile(`\{\{\s*(var|secret)\.([A-Za-z][A-Za-z0-9_]{0,31})\s*\}\}`)
+
+// validateJourney checks config.steps. A step's url is a path on the check's host (or an absolute URL, which the
+// probe refuses unless it is the same host). Headers that look like credentials must take their value from a
+// secret or an extracted variable so a literal credential is never stored in the readable configuration.
+func validateJourney(cfg map[string]any) error {
+	raw, ok := cfg["steps"].([]any)
+	if !ok || len(raw) == 0 || len(raw) > maxJourneySteps {
+		return fmt.Errorf("config.steps must be a list of 1-%d steps", maxJourneySteps)
+	}
+	extracted := map[string]bool{}
+	for i, r := range raw {
+		at := fmt.Sprintf("config.steps[%d]", i)
+		st, ok := r.(map[string]any)
+		if !ok {
+			return fmt.Errorf("%s must be an object", at)
+		}
+		for k := range st {
+			switch k {
+			case "name", "method", "url", "headers", "body", "expect_status", "keyword", "keyword_absent", "json_path", "json_equals", "extract", "max_ms", "timeout_ms":
+			default:
+				return fmt.Errorf("%s.%s is not an option for a journey step", at, k)
+			}
+		}
+		for k, max := range map[string]int{"name": 100, "method": 16, "url": 2048, "body": 8192, "keyword": 512, "keyword_absent": 512, "json_path": 256} {
+			if v, has := st[k]; has {
+				if s, isStr := v.(string); !isStr || len(s) > max {
+					return fmt.Errorf("%s.%s must be text of at most %d bytes", at, k, max)
+				}
+			}
+		}
+		u, _ := st["url"].(string)
+		if u == "" {
+			return fmt.Errorf("%s.url is required (a path such as /login, on the check's host)", at)
+		}
+		if !strings.HasPrefix(u, "/") {
+			if p, err := url.Parse(u); err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" || p.User != nil {
+				return fmt.Errorf("%s.url must be a path starting with / or a full http(s) URL on the same host", at)
+			}
+		}
+		if m, has := st["method"].(string); has && !methods[strings.ToUpper(m)] {
+			return fmt.Errorf("%s.method must be one of GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS", at)
+		}
+		if v, has := st["expect_status"]; has {
+			list, isList := v.([]any)
+			if !isList || len(list) == 0 || len(list) > 20 {
+				return fmt.Errorf("%s.expect_status must be a list of 1-20 HTTP status codes", at)
+			}
+			for _, x := range list {
+				if n, isNum := x.(float64); !isNum || n < 100 || n > 599 || n != float64(int(n)) {
+					return fmt.Errorf("%s.expect_status has %v, which is not an HTTP status code", at, x)
+				}
+			}
+		}
+		if _, has := st["json_equals"]; has {
+			if _, hp := st["json_path"]; !hp {
+				return fmt.Errorf("%s.json_equals needs json_path", at)
+			}
+			switch st["json_equals"].(type) {
+			case string, float64, bool:
+			default:
+				return fmt.Errorf("%s.json_equals must be a string, number or true/false", at)
+			}
+		}
+		for _, k := range []string{"max_ms", "timeout_ms"} {
+			if v, has := st[k]; has {
+				if n, isNum := v.(float64); !isNum || n < 1 || n > 60000 || n != float64(int(n)) {
+					return fmt.Errorf("%s.%s must be a whole number of milliseconds from 1 to 60000", at, k)
+				}
+			}
+		}
+		// Templates may only name variables an earlier step extracts (or a secret, which is checked when saved
+		// credentials are provided and again at run time).
+		check := func(where, text string) error {
+			for _, m := range journeyTemplateRE.FindAllStringSubmatch(text, -1) {
+				if m[1] == "var" && !extracted[m[2]] {
+					return fmt.Errorf("%s uses {{var.%s}}, which no earlier step extracts", where, m[2])
+				}
+			}
+			return nil
+		}
+		if err := check(at+".url", u); err != nil {
+			return err
+		}
+		if b, _ := st["body"].(string); b != "" {
+			if err := check(at+".body", b); err != nil {
+				return err
+			}
+		}
+		if v, has := st["headers"]; has {
+			h, isMap := v.(map[string]any)
+			if !isMap || len(h) > 20 {
+				return fmt.Errorf("%s.headers must be an object of at most 20 headers", at)
+			}
+			for name, val := range h {
+				s, isStr := val.(string)
+				if !headerName.MatchString(name) || !isStr || len(s) > 2048 || strings.ContainsAny(s, "\r\n") {
+					return fmt.Errorf("%s.headers[%q] is invalid", at, name)
+				}
+				if http.CanonicalHeaderKey(name) == "Host" {
+					return fmt.Errorf("the Host header cannot be set")
+				}
+				if IsSensitiveHeader(name) && !journeyTemplateRE.MatchString(s) {
+					return fmt.Errorf("%s.headers[%q] looks like a credential: take its value from a secret ({{secret.name}}) or an extracted value ({{var.name}}), not a literal", at, name)
+				}
+				if err := check(fmt.Sprintf("%s.headers[%q]", at, name), s); err != nil {
+					return err
+				}
+			}
+		}
+		if v, has := st["extract"]; has {
+			ex, isMap := v.(map[string]any)
+			if !isMap || len(ex) == 0 || len(ex) > 10 {
+				return fmt.Errorf("%s.extract must be an object of 1-10 variables", at)
+			}
+			for name, srcv := range ex {
+				src, isStr := srcv.(string)
+				kind, arg, _ := strings.Cut(src, ":")
+				if !journeyVarRE.MatchString(name) || !isStr || (kind != "json" && kind != "header") || arg == "" || len(arg) > 256 {
+					return fmt.Errorf(`%s.extract[%q] must be like "json:$.token" or "header:X-Session"`, at, name)
+				}
+				if kind == "header" && !headerName.MatchString(arg) {
+					return fmt.Errorf("%s.extract[%q] names an invalid header", at, name)
+				}
+			}
+			// A step's own extractions are available to later steps only.
+			for name := range ex {
+				extracted[name] = true
 			}
 		}
 	}

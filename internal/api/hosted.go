@@ -249,7 +249,7 @@ func hostedCheckProblem(kind, target string, cfg map[string]any, interval int, s
 // targetHost extracts the host a check connects to from its target.
 func targetHost(kind, target string) (string, error) {
 	switch kind {
-	case "http":
+	case "http", "journey":
 		u, err := url.Parse(target)
 		if err != nil {
 			return "", errors.New("bad URL")

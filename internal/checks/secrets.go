@@ -23,6 +23,8 @@ type Secrets struct {
 	BasicAuth   *BasicAuth        `json:"basic_auth,omitempty"`
 	BearerToken string            `json:"bearer_token,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
+	// Vars are named secret values a journey uses as {{secret.name}} in its steps.
+	Vars map[string]string `json:"vars,omitempty"`
 }
 
 type BasicAuth struct {
@@ -31,7 +33,7 @@ type BasicAuth struct {
 }
 
 func (s Secrets) Empty() bool {
-	return s.BasicAuth == nil && s.BearerToken == "" && len(s.Headers) == 0
+	return s.BasicAuth == nil && s.BearerToken == "" && len(s.Headers) == 0 && len(s.Vars) == 0
 }
 
 // Summary says what is set without revealing it.
@@ -41,10 +43,17 @@ func (s Secrets) Summary() map[string]any {
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	return map[string]any{"basic_auth": s.BasicAuth != nil, "bearer_token": s.BearerToken != "", "header_names": names}
+	vars := make([]string, 0, len(s.Vars))
+	for k := range s.Vars {
+		vars = append(vars, k)
+	}
+	sort.Strings(vars)
+	return map[string]any{"basic_auth": s.BasicAuth != nil, "bearer_token": s.BearerToken != "", "header_names": names, "var_names": vars}
 }
 
 var headerName = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+var varName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,31}$`)
 
 func (s Secrets) Validate() error {
 	if s.BasicAuth != nil && (s.BasicAuth.Username == "" || len(s.BasicAuth.Username) > 256 || len(s.BasicAuth.Password) > 1024 || strings.Contains(s.BasicAuth.Username, ":")) {
@@ -55,6 +64,14 @@ func (s Secrets) Validate() error {
 	}
 	if s.BearerToken != "" && s.BasicAuth != nil {
 		return errors.New("use either basic_auth or bearer_token, not both: they share the Authorization header")
+	}
+	if len(s.Vars) > 10 {
+		return errors.New("at most 10 secret variables")
+	}
+	for k, v := range s.Vars {
+		if !varName.MatchString(k) || v == "" || len(v) > 4096 || strings.ContainsAny(v, "\r\n") {
+			return fmt.Errorf("secret variable %q is invalid: use a name of letters, digits and underscores starting with a letter, and a value of up to 4096 bytes without line breaks", k)
+		}
 	}
 	if len(s.Headers) > 20 {
 		return errors.New("at most 20 secret headers")
@@ -72,7 +89,7 @@ func (s Secrets) Validate() error {
 
 // Merge returns cfg with the secrets applied, ready for a probe. cfg is not modified.
 func (s Secrets) Merge(cfg map[string]any) map[string]any {
-	out := make(map[string]any, len(cfg)+3)
+	out := make(map[string]any, len(cfg)+4)
 	for k, v := range cfg {
 		out[k] = v
 	}
@@ -81,6 +98,13 @@ func (s Secrets) Merge(cfg map[string]any) map[string]any {
 	}
 	if s.BearerToken != "" {
 		out["bearer_token"] = s.BearerToken
+	}
+	if len(s.Vars) > 0 {
+		v := make(map[string]any, len(s.Vars))
+		for k, x := range s.Vars {
+			v[k] = x
+		}
+		out["secret_vars"] = v
 	}
 	if len(s.Headers) > 0 {
 		h := map[string]any{}

@@ -13,11 +13,11 @@ const sensitive = /(auth|token|secret|key|password|cookie|session|credential)/i;
 
 const placeholder: Record<Check["kind"], string> = {
   http: "https://example.com/health", tcp: "db.example.com:5432", tls: "example.com:443", dns: "example.com",
-  icmp: "db.internal", host: "cpu", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com", libp2p: "bootstrap.example.org", external: "nightly backup job (optional note)",
+  icmp: "db.internal", host: "cpu", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com", libp2p: "bootstrap.example.org", journey: "https://shop.example.com", external: "nightly backup job (optional note)",
 };
 const kindLabels: Record<Check["kind"], string> = {
   http: "HTTP(S)", tcp: "TCP", tls: "TLS certificate", dns: "DNS", icmp: "Ping (ICMP)", smtp: "SMTP mail server", grpc: "gRPC health",
-  postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry", host: "Host usage", libp2p: "libp2p peers", external: "Pushed result (script, cron job, function)",
+  postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry", host: "Host usage", libp2p: "libp2p peers", journey: "Multi-step HTTP journey (login, then more)", external: "Pushed result (script, cron job, function)",
 };
 const kindHelp: Partial<Record<Check["kind"], string>> = {
   icmp: "A hostname or IP, with no port. Needs the agent host to allow unprivileged ping; the agent never uses raw sockets.",
@@ -27,6 +27,7 @@ const kindHelp: Partial<Record<Check["kind"], string>> = {
   redis: "Sends PING. A password-protected server still counts as up.",
   domain: "The bare domain name. Registration expiry is read from the registry (RDAP), at most hourly.",
   libp2p: "A hostname with a _dnsaddr record (or a multiaddr). Every listed peer is dialled over TCP and asked to identify itself. Needs a current agent; peers that only offer QUIC or websockets are counted as unsupported, not down.",
+  journey: "The site's base URL. The steps below run in order on that host with one cookie jar, so a login in step 1 is still in effect in step 2.",
   external: "Nothing is probed. Your script, cron job or function posts ok, warning or critical to this check. If it goes quiet for twice the interval, it alerts.",
   host: "Usage of the machine an agent runs on: CPU, memory, disk or load average. Works on Linux and macOS agents.",
 };
@@ -43,8 +44,15 @@ const managedKeys: Record<string, string[]> = {
   domain: ["warn_days"],
   host: ["max_percent", "max_per_cpu"],
   libp2p: ["min_up", "min_peers"],
+  journey: ["steps"],
   external: [],
 };
+
+const journeyExample = [
+  { name: "login", method: "POST", url: "/api/login", headers: { "Content-Type": "application/json" },
+    body: '{"user":"monitor","password":"{{secret.password}}"}', expect_status: [200], extract: { token: "json:$.token" } },
+  { name: "profile", url: "/api/me", headers: { Authorization: "Bearer {{var.token}}" }, expect_status: [200], json_path: "$.plan", max_ms: 1500 },
+];
 
 interface Props {
   services: Service[];
@@ -78,6 +86,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
     hostPath: existing?.kind === "host" && existing.target.startsWith("disk:") ? existing.target.slice(5) : "/",
     maxPercent: cfg.max_percent === undefined ? "" : String(cfg.max_percent), maxPerCpu: cfg.max_per_cpu === undefined ? "" : String(cfg.max_per_cpu), agentLabels: "", runFrom: "own",
     service_name: String(cfg.service ?? ""), warnDays: cfg.warn_days === undefined ? "" : String(cfg.warn_days),
+    steps: JSON.stringify(Array.isArray(cfg.steps) ? cfg.steps : journeyExample, null, 2),
     expectHeaders: Object.entries((cfg.expect_headers ?? {}) as Record<string, string>).map(([k, v]) => `${k}: ${v}`).join("\n"),
   });
   const { data: hostedData } = useSWR<HostedLocations>(existing ? null : "/hosted/locations", fetcher);
@@ -85,7 +94,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
   const [rows, setRows] = useState<Row[]>(
     Object.entries((cfg.headers ?? {}) as Record<string, string>).map(([name, value]) => ({ name, value })),
   );
-  const hasCreds = !!(existing?.secrets && (existing.secrets.basic_auth || existing.secrets.bearer_token || (existing.secrets.header_names?.length ?? 0) > 0));
+  const hasCreds = !!(existing?.secrets && (existing.secrets.basic_auth || existing.secrets.bearer_token || (existing.secrets.header_names?.length ?? 0) > 0 || (existing.secrets.var_names?.length ?? 0) > 0));
   const [replaceCreds, setReplaceCreds] = useState(!existing || !hasCreds);
   const [clearCreds, setClearCreds] = useState(false);
   const [auth, setAuth] = useState<"none" | "basic" | "bearer">("none");
@@ -93,7 +102,9 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
   const [secretRows, setSecretRows] = useState<Row[]>([]);
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [varRows, setVarRows] = useState<Row[]>([]);
   const http = f.kind === "http";
+  const journey = f.kind === "journey";
 
   function build() {
     const config: Record<string, unknown> = { ...cfg };
@@ -103,6 +114,12 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       if (!Number.isInteger(n) || n < lo || n > hi) throw new Error(`${label} must be a whole number from ${lo} to ${hi}`);
       return n;
     };
+    if (journey) {
+      let steps: unknown;
+      try { steps = JSON.parse(f.steps); } catch { throw new Error("The steps are not valid JSON"); }
+      if (!Array.isArray(steps) || steps.length === 0) throw new Error("A journey needs at least one step");
+      config.steps = steps;
+    }
     if (f.kind === "icmp") {
       if (f.count !== "") config.count = whole("Packets per probe", f.count, 1, 10);
       if (f.maxLoss !== "") config.max_loss_percent = whole("Allowed packet loss", f.maxLoss, 0, 100);
@@ -189,6 +206,11 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
     try {
       const { config, secretHeaders } = build();
       const secrets: Record<string, unknown> = {};
+      if (journey && replaceCreds) {
+        const vars: Record<string, string> = {};
+        for (const r of varRows.filter((r) => r.name.trim())) vars[r.name.trim()] = r.value;
+        if (Object.keys(vars).length) secrets.vars = vars;
+      }
       if (http && replaceCreds) {
         if (auth === "basic") secrets.basic_auth = { username: cred.user, password: cred.pass };
         if (auth === "bearer") secrets.bearer_token = cred.token;
@@ -325,6 +347,45 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
         <Field label="Warn when fewer than (days) remain" hint="Default 30.">{(id) => <Input id={id} inputMode="numeric" placeholder="30" value={f.warnDays} onChange={(e) => setF({ ...f, warnDays: e.target.value })} />}</Field>
       )}
 
+      {journey && (
+        <>
+          <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+            <legend className="px-1 text-xs font-medium text-slate-500">Steps</legend>
+            <Field label="Steps (JSON)" hint="Up to 10, in order. Each has a url (a path such as /login), and optionally method, headers, body, expect_status, keyword, json_path with json_equals, max_ms, timeout_ms and extract. extract takes values from the response as json:$.path or header:Name; later steps use them as {{var.name}}. Secret variables below are {{secret.name}}.">
+              {(id) => <Textarea id={id} rows={14} spellCheck={false} className="font-mono text-xs" value={f.steps} onChange={(e) => setF({ ...f, steps: e.target.value })} />}
+            </Field>
+            <p className="text-xs text-slate-500">The check&apos;s timeout (default 10 s) is the limit for the whole journey. Extracted values and secrets are never stored in results or shown in alerts.</p>
+          </fieldset>
+          <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+            <legend className="px-1 text-xs font-medium text-slate-500">Secret variables</legend>
+            {existing && hasCreds && !replaceCreds ? (
+              <div className="space-y-2 text-sm">
+                <p>Variables are set{(existing.secrets?.var_names?.length ?? 0) > 0 && <>: <span className="font-mono">{existing.secrets!.var_names!.join(", ")}</span></>}. They are stored encrypted and cannot be shown again.</p>
+                {clearCreds ? <p className="text-amber-600">They will be removed when you save.</p> : (
+                  <div className="flex gap-2">
+                    <Button type="button" variant="secondary" size="sm" onClick={() => setReplaceCreds(true)}>Replace…</Button>
+                    <Button type="button" variant="ghost" size="sm" onClick={() => setClearCreds(true)}>Remove</Button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  {varRows.map((r, i) => (
+                    <div key={i} className="grid grid-cols-[1fr_1fr_auto] gap-2">
+                      <Input aria-label="Variable name" placeholder="password" value={r.name} onChange={(e) => setVarRows(varRows.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
+                      <Input aria-label="Variable value" type="password" autoComplete="new-password" placeholder="Value" value={r.value} onChange={(e) => setVarRows(varRows.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))} />
+                      <Button type="button" variant="ghost" size="sm" aria-label="Remove variable" onClick={() => setVarRows(varRows.filter((_, j) => j !== i))}>✕</Button>
+                    </div>
+                  ))}
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setVarRows([...varRows, { name: "", value: "" }])}>+ Add variable</Button>
+                </div>
+                <p className="text-xs text-slate-500">Use them in steps as {"{{secret.name}}"}. Stored encrypted and never shown again. They are sent to every agent that runs this check, so scope it to agents you trust.</p>
+              </>
+            )}
+          </fieldset>
+        </>
+      )}
       {http && (
         <>
           <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">

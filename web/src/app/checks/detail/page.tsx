@@ -87,7 +87,11 @@ function Detail() {
           {data.recent_failures.length === 0 ? <EmptyState title="No failures in this range" /> : (
             <Table head={["When", "Agent", "Error"]}>
               {data.recent_failures.map((f, i) => (
-                <tr key={i}><Td className="whitespace-nowrap text-slate-500" ><span title={fullTime(f.ts)}>{timeAgo(f.ts)}</span></Td><Td>{f.agent}</Td><Td className="font-mono text-xs">{f.error || "failed"}</Td></tr>
+                <tr key={i}><Td className="whitespace-nowrap text-slate-500" ><span title={fullTime(f.ts)}>{timeAgo(f.ts)}</span></Td><Td>{f.agent}</Td><Td className="font-mono text-xs">{f.error || "failed"}{f.steps && f.steps.length > 0 && (
+                  <ol className="mt-1 space-y-0.5 font-sans">
+                    {f.steps.map((s, k) => <li key={k} className={s.ok ? "text-slate-500" : "text-red-600"}>{k + 1}. {s.name}: {s.ok ? "ok" : "failed"}{s.status ? ` (HTTP ${s.status})` : ""}, {s.ms} ms</li>)}
+                  </ol>
+                )}</Td></tr>
               ))}
             </Table>
           )}

@@ -246,7 +246,7 @@ export interface Agent {
 export interface Check {
   id: string;
   name: string;
-  kind: "http" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host" | "libp2p" | "external";
+  kind: "http" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host" | "libp2p" | "journey" | "external";
   target: string;
   state: string;
   confirm_quorum: number;
@@ -256,7 +256,7 @@ export interface Check {
   timeout_seconds: number;
   config?: Record<string, unknown>;
   /** Which credentials are set. Values are never returned by the server. */
-  secrets?: { basic_auth?: boolean; bearer_token?: boolean; header_names?: string[]; error?: string };
+  secrets?: { basic_auth?: boolean; bearer_token?: boolean; header_names?: string[]; var_names?: string[]; error?: string };
   quorum_suggestion?: string;
 }
 
@@ -305,7 +305,7 @@ export interface CheckHistory {
   confirm_quorum: number;
   uptime: Record<"24h" | "7d" | "30d", { percent: number | null; coverage: number }>;
   series: { t: string; total: number; failed: number; avg_ms: number; max_ms: number; down_pct: number }[];
-  recent_failures: { ts: string; agent: string; error: string }[];
+  recent_failures: { ts: string; agent: string; error: string; steps?: { name: string; ok: boolean; status?: number; ms: number; error?: string }[] }[];
   gaps: { agent: string; from: string; to: string; dropped: number }[];
 }
 

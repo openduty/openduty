@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/openduty/openduty/internal/checks"
 	"github.com/openduty/openduty/internal/tenancy"
 )
@@ -171,5 +172,168 @@ func TestCredentialsRefusedWhenNoKeyIsConfigured(t *testing.T) {
 		"secrets": map[string]any{"bearer_token": secretVal}}, 400, nil)
 	if !strings.Contains(string(raw), "OPENDUTY_SECRETS_KEY") || strings.Contains(string(raw), secretVal) {
 		t.Fatalf("%s", raw)
+	}
+}
+
+func TestJourneyCheckAtTheAPIKeepsItsSecretVariablesPrivate(t *testing.T) {
+	e := newEnv(t)
+	zone := uniq("jz")
+	e.enrolAgentAt(map[string]string{"zone": zone}, 4)
+	steps := []any{
+		map[string]any{"name": "login", "method": "POST", "url": "/login", "body": `{"password":"{{secret.pw}}"}`, "extract": map[string]any{"t": "json:$.token"}},
+		map[string]any{"name": "me", "url": "/me", "headers": map[string]any{"Authorization": "Bearer {{var.t}}"}},
+	}
+	body := map[string]any{"service_id": e.svc, "name": uniq("journey"), "kind": "journey", "target": "https://shop.example.com",
+		"agent_selector": map[string]string{"zone": zone}, "config": map[string]any{"steps": steps},
+		"secrets": map[string]any{"vars": map[string]string{"pw": secretVal}}}
+	var c struct {
+		ID string
+		// agents that match but are too old to run a journey are reported
+		Upgrade int `json:"agents_needing_upgrade"`
+	}
+	e.call("POST", "/api/v1/checks", e.token, body, 201, &c)
+
+	raw := e.call("GET", "/api/v1/checks", e.token, nil, 200, nil)
+	if strings.Contains(string(raw), secretVal) {
+		t.Fatalf("a secret variable came back from the API: %s", raw)
+	}
+	var l struct {
+		Checks []struct {
+			ID      string
+			Kind    string
+			Secrets map[string]any
+			Config  map[string]any
+		}
+	}
+	json.Unmarshal(raw, &l)
+	seen := false
+	for _, ch := range l.Checks {
+		if ch.ID == c.ID {
+			seen = true
+			names, _ := ch.Secrets["var_names"].([]any)
+			if ch.Kind != "journey" || len(names) != 1 || names[0] != "pw" || len(ch.Config["steps"].([]any)) != 2 {
+				t.Fatalf("%+v", ch)
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("not listed")
+	}
+
+	ctx := context.Background()
+	var cfgJSON string
+	var enc []byte
+	e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+		return tx.QueryRow(ctx, `SELECT config_json::text, secret_enc FROM check_def WHERE id = $1::uuid`, c.ID).Scan(&cfgJSON, &enc)
+	})
+	if len(enc) == 0 || strings.Contains(string(enc), secretVal) || strings.Contains(cfgJSON, secretVal) {
+		t.Fatal("secret stored in the clear")
+	}
+	var specs []checks.Spec
+	e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+		var id string
+		tx.QueryRow(ctx, `SELECT agent_id::text FROM agent_assignment WHERE check_id = $1::uuid LIMIT 1`, c.ID).Scan(&id)
+		specs, _, _ = checks.AssignmentsForBox(ctx, tx, id, e.s.Secrets)
+		return nil
+	})
+	got := false
+	for _, sp := range specs {
+		if sp.ID == c.ID {
+			got = strings.Contains(sp.ConfigJSON, secretVal) && strings.Contains(sp.ConfigJSON, `"secret_vars"`)
+		}
+	}
+	if !got {
+		t.Fatal("the agent did not receive the secret variable")
+	}
+
+	// Refusals.
+	post := func(mut func(map[string]any), want int) []byte {
+		b := map[string]any{"service_id": e.svc, "name": uniq("j2"), "kind": "journey", "target": "https://shop.example.com",
+			"agent_selector": map[string]string{"zone": zone}, "config": map[string]any{"steps": steps}}
+		mut(b)
+		return e.call("POST", "/api/v1/checks", e.token, b, want, nil)
+	}
+	post(func(b map[string]any) { b["secrets"] = map[string]any{"bearer_token": "x"} }, 400)
+	post(func(b map[string]any) { b["secrets"] = map[string]any{"headers": map[string]string{"X-A": "x"}} }, 400)
+	post(func(b map[string]any) { b["target"] = "ftp://shop.example.com" }, 400)
+	post(func(b map[string]any) {
+		b["config"] = map[string]any{"steps": []any{map[string]any{"url": "/x", "headers": map[string]any{"Authorization": "Bearer literal"}}}}
+	}, 400)
+	post(func(b map[string]any) { b["config"] = map[string]any{"steps": steps, "method": "GET"} }, 400)
+	// variables are only for journeys
+	h := map[string]any{"service_id": e.svc, "name": uniq("h"), "kind": "http", "target": "https://shop.example.com",
+		"agent_selector": map[string]string{"zone": zone}, "secrets": map[string]any{"vars": map[string]string{"a": "b"}}}
+	e.call("POST", "/api/v1/checks", e.token, h, 400, nil)
+}
+
+func TestJourneyNeedsAnAgentThatSpeaksProtocolFour(t *testing.T) {
+	e := newEnv(t)
+	zone := uniq("old")
+	e.enrolAgentAt(map[string]string{"zone": zone}, 3)
+	var c struct {
+		ID      string
+		Match   int `json:"matching_agents"`
+		Upgrade int `json:"agents_needing_upgrade"`
+	}
+	e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": uniq("j"), "kind": "journey", "target": "https://shop.example.com",
+		"agent_selector": map[string]string{"zone": zone}, "config": map[string]any{"steps": []any{map[string]any{"url": "/x"}}}}, 201, &c)
+	if c.Match != 0 || c.Upgrade != 1 {
+		t.Fatalf("an agent on an older protocol cannot run a journey and must be reported as needing an upgrade: %+v", c)
+	}
+	if n := e.count(`SELECT count(*) FROM agent_assignment WHERE check_id = $1::uuid`, c.ID); n != 0 {
+		t.Fatalf("an old agent was assigned the journey (%d)", n)
+	}
+}
+
+func TestHistoryShowsEachJourneyStepOfAFailure(t *testing.T) {
+	e := newEnv(t)
+	var c struct{ ID string }
+	e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": uniq("j"), "kind": "journey", "target": "https://shop.example.com",
+		"config": map[string]any{"steps": []any{map[string]any{"url": "/x"}}}}, 201, &c)
+	agent := e.enrolAgentAt(map[string]string{"zone": uniq("z")}, 4)
+	_ = agent
+	e.ownerExec(func(cn *pgx.Conn) {
+		ctx := context.Background()
+		var org string
+		if err := cn.QueryRow(ctx, `SELECT org_id::text FROM check_def WHERE id = $1::uuid`, c.ID).Scan(&org); err != nil {
+			t.Fatal(err)
+		}
+		var agentID string
+		if err := cn.QueryRow(ctx, `SELECT id::text FROM agent WHERE org_id = $1::uuid LIMIT 1`, org).Scan(&agentID); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []struct{ err, detail string }{
+			{"step 2 (profile): unexpected status 401", `{"failed_step":2,"steps":[{"name":"login","ok":true,"status":200,"ms":41},{"name":"profile","ok":false,"status":401,"ms":12,"error":"unexpected status 401"}]}`},
+			{"timeout", `{}`},
+		} {
+			if _, err := cn.Exec(ctx, `INSERT INTO check_result (org_id, check_id, agent_id, ts, received_at, ok, error, detail_json) VALUES ($1::uuid,$2::uuid,$5::uuid,now(),now(),false,$3,$4::jsonb)`, org, c.ID, row.err, row.detail, agentID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	var h struct {
+		Failures []struct {
+			Error string
+			Steps []struct {
+				Name string
+				OK   bool
+				MS   int
+			}
+		} `json:"recent_failures"`
+	}
+	e.call("GET", "/api/v1/checks/"+c.ID+"/history", e.token, nil, 200, &h)
+	if len(h.Failures) != 2 {
+		t.Fatalf("%+v", h)
+	}
+	var withSteps, without int
+	for _, f := range h.Failures {
+		if len(f.Steps) == 2 && f.Steps[0].Name == "login" && f.Steps[0].OK && !f.Steps[1].OK && f.Steps[1].MS == 12 {
+			withSteps++
+		} else if len(f.Steps) == 0 {
+			without++
+		}
+	}
+	if withSteps != 1 || without != 1 {
+		t.Fatalf("each failure should carry its own steps, and a plain failure none: %+v", h.Failures)
 	}
 }

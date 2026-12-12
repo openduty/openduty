@@ -174,7 +174,9 @@ POST /api/v1/checks
 
 Built-in checks run on agents, so there must be at least one matching agent (`matching_agents`). If it is
 `0` the check exists but nothing runs it: tell the person. Kinds: `http`, `tcp`, `tls`, `dns`, `icmp`, `smtp`,
-`grpc`, `postgres`, `redis`, `domain`, `host`, `libp2p`. Options per kind are in [Check agents](agents.md).
+`grpc`, `postgres`, `redis`, `domain`, `host`, `libp2p`, `journey` (ordered HTTP steps with a login: see
+[journeys](journeys.md); credentials go in `secrets.vars`, never in `config`). Options per kind are in
+[Check agents](agents.md).
 To run from shared locations instead, see [Hosted locations](hosted-locations.md) (domain verification
 needed).
 

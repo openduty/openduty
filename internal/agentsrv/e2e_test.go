@@ -2,6 +2,7 @@ package agentsrv_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"github.com/libp2p/go-libp2p"
 	"net"
@@ -598,4 +599,79 @@ func TestAgentRunsLibP2PPeerChecks(t *testing.T) {
 	eventually(t, 30*time.Second, "the agent reports the peer gone", func() bool {
 		return e.q(`SELECT count(*) FROM check_result WHERE check_id = $1::uuid AND NOT ok`, c) >= 1
 	})
+}
+
+// A journey whose login succeeds and whose second step then fails, from two locations: each location reports
+// one result naming the failed step, the quorum confirms the outage and opens one incident, recovery resolves
+// it, and the token the login handed out never reaches stored results or the incident.
+func TestJourneyLoginThenFailingStepGoesThroughQuorumPagingAndRecovery(t *testing.T) {
+	e := setup(t)
+	const token = "tok-journey-e2e-7731-very-secret"
+	var profileOK atomic.Bool
+	profileOK.Store(true)
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login":
+			w.Write([]byte(`{"token":"` + token + `"}`))
+		case "/me":
+			if r.Header.Get("Authorization") != "Bearer "+token {
+				w.WriteHeader(401)
+				return
+			}
+			if !profileOK.Load() {
+				w.WriteHeader(500)
+				w.Write([]byte("broken for " + token))
+			}
+		}
+	}))
+	defer site.Close()
+	cfg := `{"steps":[{"name":"login","method":"POST","url":"/login","extract":{"t":"json:$.token"}},
+	         {"name":"profile","url":"/me","headers":{"Authorization":"Bearer {{var.t}}"}}]}`
+	c := e.addCheck("shop journey", "journey", site.URL, cfg, 2)
+
+	e.startAgent(t.TempDir(), `{"region":"eu"}`, nil, nil)
+	e.startAgent(t.TempDir(), `{"region":"us"}`, nil, nil)
+	eventually(t, 15*time.Second, "both locations report a passing journey", func() bool {
+		return e.q(`SELECT count(DISTINCT agent_id) FROM check_result WHERE check_id = $1::uuid AND ok AND NOT replayed`, c) == 2
+	})
+	if e.openIncidents() != 0 {
+		t.Fatal("incident while healthy")
+	}
+
+	profileOK.Store(false)
+	eventually(t, 15*time.Second, "the failing second step opens one incident", func() bool { return e.openIncidents() == 1 })
+	eventually(t, 15*time.Second, "both locations report the failed step", func() bool {
+		return e.q(`SELECT count(DISTINCT agent_id) FROM check_result WHERE check_id = $1::uuid AND NOT ok AND NOT replayed AND error LIKE 'step 2 (profile): unexpected status 500%'`, c) == 2
+	})
+	var detail string
+	e.tx(func(ctx context.Context, tx tenancy.TenantTx) error {
+		return tx.QueryRow(ctx, `SELECT detail_json::text FROM check_result WHERE check_id = $1::uuid AND NOT ok ORDER BY ts DESC LIMIT 1`, c).Scan(&detail)
+	})
+	var d struct {
+		FailedStep int `json:"failed_step"`
+		Steps      []struct {
+			Name   string
+			Status int
+			MS     *int `json:"ms"`
+			OK     bool
+		}
+	}
+	if err := json.Unmarshal([]byte(detail), &d); err != nil || d.FailedStep != 2 || len(d.Steps) != 2 ||
+		d.Steps[0].Name != "login" || !d.Steps[0].OK || d.Steps[0].Status != 200 || d.Steps[1].OK || d.Steps[1].Status != 500 || d.Steps[1].MS == nil {
+		t.Fatalf("per-step detail %s (%v)", detail, err)
+	}
+	// Nothing the login extracted is stored anywhere results, incidents or the timeline are kept.
+	for _, q := range []string{
+		`SELECT count(*) FROM check_result WHERE error LIKE '%' || $1 || '%' OR detail_json::text LIKE '%' || $1 || '%'`,
+		`SELECT count(*) FROM incident WHERE title LIKE '%' || $1 || '%'`,
+		`SELECT count(*) FROM incident_event WHERE detail_json::text LIKE '%' || $1 || '%'`,
+		`SELECT count(*) FROM alert WHERE payload_json::text LIKE '%' || $1 || '%'`,
+	} {
+		if n := e.q(q, token); n != 0 {
+			t.Fatalf("the extracted token was stored: %s", q)
+		}
+	}
+
+	profileOK.Store(true)
+	eventually(t, 15*time.Second, "recovery resolves the incident", func() bool { return e.openIncidents() == 0 })
 }

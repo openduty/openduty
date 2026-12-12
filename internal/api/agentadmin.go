@@ -129,7 +129,7 @@ type checkIn struct {
 
 func validateTarget(kind, target string) error {
 	switch kind {
-	case "http":
+	case "http", "journey":
 		u, err := url.Parse(target)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("http target must be an http(s) URL")
@@ -325,8 +325,14 @@ func (s *Server) validateSecrets(kind string, sec *checks.Secrets) error {
 	if sec == nil || sec.Empty() {
 		return nil
 	}
-	if kind != "http" {
-		return bad("credentials are only supported on http checks")
+	if kind != "http" && kind != "journey" {
+		return bad("credentials are only supported on http and journey checks")
+	}
+	if kind == "journey" && (sec.BasicAuth != nil || sec.BearerToken != "" || len(sec.Headers) > 0) {
+		return bad("a journey keeps its credentials in secrets.vars and uses them in steps as {{secret.name}}")
+	}
+	if kind == "http" && len(sec.Vars) > 0 {
+		return bad("secrets.vars are only for journey checks")
 	}
 	if s.Secrets == nil {
 		return bad("credentials are not enabled on this server: set OPENDUTY_SECRETS_KEY (or OPENDUTY_SIGNING_SECRET)")
