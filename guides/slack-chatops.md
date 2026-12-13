@@ -84,3 +84,5 @@ ignored, because a message in a channel is pressed by whoever is there.
 - Commands act on incidents; they cannot create, reassign or edit them.
 - A Slack account links to one OpenDuty account at a time: linking again moves it.
 - Tested against signed requests built the way Slack builds them, and the message update against a mock of Slack's `response_url` endpoint (replace flag, no buttons, escaping, failures, redirects, non-Slack URLs). **Not yet against a live Slack workspace**, so the exact rendering of the status line there is unverified.
+
+To have OpenDuty open a channel for each incident, see [Slack incident channels](slack-incident-channels.md).

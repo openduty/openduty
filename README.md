@@ -73,6 +73,7 @@ The [wiki](https://github.com/openduty/openduty/wiki) is the map; these are the 
 - [On-call: overrides, shift swaps, calendar feed and shift reminders](guides/oncall.md)
 - [Status page subscribers: email and SMS updates for your customers](guides/status-subscribers.md)
 - [Private status pages: readable only by signed-in members of your organization](guides/private-status-pages.md)
+- [Slack incident channels: a room per qualifying incident, resolution posted back](guides/slack-incident-channels.md)
 - [Authentication: two-factor and single sign-on](guides/authentication.md)
 - [SLOs: error budgets and burn-rate alerts](guides/slos.md)
 - [Service dependencies: hold downstream pages during an upstream outage](guides/dependencies.md)

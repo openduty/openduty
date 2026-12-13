@@ -165,6 +165,8 @@ export interface IncidentDetail {
   timeline: TimelineEvent[];
   evidence: Evidence[];
   changes: NearbyChange[];
+  /** The Slack channel for this incident, when its service opted in. */
+  room?: { state: "pending" | "created" | "failed" | "skipped"; channel?: string; url?: string; error?: string; attempts: number };
 }
 
 export interface Service {
@@ -177,6 +179,8 @@ export interface Service {
   hold_max_seconds: number;
   depends_on: string[];
   archived: boolean;
+  incident_room: boolean;
+  incident_room_urgency: "high" | "any";
 }
 
 export interface PolicyStep {

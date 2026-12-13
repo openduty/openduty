@@ -44,11 +44,13 @@ func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, userID 
 	var in struct {
 		Name               *string   `json:"name"`
 		AutoResolve        *bool     `json:"auto_resolve"`
-		RunbookURL         *string   `json:"runbook_url"`          // "" clears it
-		EscalationPolicyID *string   `json:"escalation_policy_id"` // who gets paged from now on
-		DependsOn          *[]string `json:"depends_on"`           // upstream services; replaces the whole list, [] clears it
-		HoldMaxSeconds     *int      `json:"hold_max_seconds"`     // longest a failure is held back while an upstream is down
-		Archived           *bool     `json:"archived"`             // true archives the service, false brings it back
+		RunbookURL         *string   `json:"runbook_url"`           // "" clears it
+		EscalationPolicyID *string   `json:"escalation_policy_id"`  // who gets paged from now on
+		DependsOn          *[]string `json:"depends_on"`            // upstream services; replaces the whole list, [] clears it
+		HoldMaxSeconds     *int      `json:"hold_max_seconds"`      // longest a failure is held back while an upstream is down
+		Archived           *bool     `json:"archived"`              // true archives the service, false brings it back
+		IncidentRoom       *bool     `json:"incident_room"`         // open a Slack channel for qualifying incidents
+		RoomUrgency        *string   `json:"incident_room_urgency"` // "high" (default) or "any": the lowest urgency that qualifies
 	}
 	if err := decodeBody(r, &in); err != nil {
 		return nil, 0, bad("invalid body")
@@ -89,6 +91,12 @@ func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, userID 
 		}
 		depsChanged = !sameSet(depsFrom, depsTo)
 	}
+	if in.RoomUrgency != nil && *in.RoomUrgency != "high" && *in.RoomUrgency != "any" {
+		return nil, 0, bad("incident_room_urgency must be high or any")
+	}
+	if in.IncidentRoom != nil && *in.IncidentRoom && !s.SlackRooms {
+		return nil, 0, conflict("incident channels need a Slack bot token: set OPENDUTY_SLACK_BOT_TOKEN on the server (single-organization installs only), see guides/slack-incident-channels.md")
+	}
 	var archiveNote string
 	if in.Archived != nil {
 		var err error
@@ -105,8 +113,9 @@ func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, userID 
 	tag, err := tx.Exec(ctx, `UPDATE service SET name = coalesce($2, name), auto_resolve = coalesce($3, auto_resolve),
 	      runbook_url = CASE WHEN $4 THEN $5 ELSE runbook_url END,
 	      escalation_policy_id = coalesce($6::uuid, escalation_policy_id),
-	      hold_max_seconds = coalesce($7, hold_max_seconds) WHERE id = $1::uuid`,
-		r.PathValue("id"), in.Name, in.AutoResolve, set, val, nilIfEmpty(newPolicy), in.HoldMaxSeconds)
+	      hold_max_seconds = coalesce($7, hold_max_seconds),
+	      incident_room = coalesce($8, incident_room), incident_room_urgency = coalesce($9, incident_room_urgency) WHERE id = $1::uuid`,
+		r.PathValue("id"), in.Name, in.AutoResolve, set, val, nilIfEmpty(newPolicy), in.HoldMaxSeconds, in.IncidentRoom, in.RoomUrgency)
 	if err != nil {
 		return nil, 0, bad("service id is not valid")
 	}
@@ -132,6 +141,13 @@ func (s *Server) updateService(ctx context.Context, tx tenancy.TenantTx, userID 
 			map[string]any{"from": depsFrom, "to": depsTo}); err != nil {
 			return nil, 0, err
 		}
+	}
+	if in.IncidentRoom != nil || in.RoomUrgency != nil {
+		if err := tx.Audit(ctx, "user:"+userID, "service.incident_room", r.PathValue("id"),
+			map[string]any{"enabled": in.IncidentRoom, "urgency": in.RoomUrgency}); err != nil {
+			return nil, 0, err
+		}
+		out["note"] = "a channel is made for incidents that start after this change; incidents already open are not given one"
 	}
 	if newPolicy != "" && newPolicy != oldPolicy {
 		out["note"] = "new incidents use the new escalation policy; incidents already open keep the one they were paged with"

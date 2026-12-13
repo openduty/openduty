@@ -47,6 +47,7 @@ var registry = map[string]probe{
 	"incident_event":           {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"notification":             {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"evidence":                 {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"incident_room":            {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"heartbeat":                {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"audit_log":                {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"status_page":              {`org_id = $1`, func(f fixture) string { return f.orgB }},

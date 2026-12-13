@@ -129,6 +129,7 @@ func (s *Server) restRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/v1/incidents", s.with(tenancy.ActionRead, s.listIncidents))
 	mux.HandleFunc("GET /api/v1/incidents/{id}", s.with(tenancy.ActionRead, s.getIncident))
+	mux.HandleFunc("POST /api/v1/incidents/{id}/room/retry", s.with(tenancy.ActionRespond, s.retryIncidentRoom))
 	mux.HandleFunc("POST /api/v1/incidents/{id}/ack", s.with(tenancy.ActionRespond, s.ackIncident))
 	mux.HandleFunc("POST /api/v1/incidents/{id}/snooze", s.with(tenancy.ActionRespond, s.snoozeIncident))
 	mux.HandleFunc("POST /api/v1/incidents/{id}/resolve", s.with(tenancy.ActionRespond, s.resolveIncident))
@@ -285,7 +286,13 @@ func (s *Server) getIncident(ctx context.Context, tx tenancy.TenantTx, _ string,
 	if err != nil {
 		return nil, 0, err
 	}
-	return map[string]any{"incident": inc, "timeline": events, "evidence": evidence, "changes": changes}, http.StatusOK, nil
+	out := map[string]any{"incident": inc, "timeline": events, "evidence": evidence, "changes": changes}
+	if room, err := incidentRoomOf(ctx, tx, id); err != nil {
+		return nil, 0, err
+	} else if room != nil {
+		out["room"] = room
+	}
+	return out, http.StatusOK, nil
 }
 
 func (s *Server) ackIncident(ctx context.Context, tx tenancy.TenantTx, uid string, r *http.Request) (any, int, error) {
@@ -327,7 +334,7 @@ func (s *Server) listServices(ctx context.Context, tx tenancy.TenantTx, _ string
 	}
 	rows, err := tx.Query(ctx, `SELECT id::text, name, slug, escalation_policy_id::text, auto_resolve, coalesce(runbook_url,''), hold_max_seconds,
 	       coalesce((SELECT array_agg(d.upstream_id::text ORDER BY d.upstream_id) FROM service_dependency d WHERE d.service_id = service.id), '{}'),
-	       archived_at
+	       archived_at, incident_room, incident_room_urgency
 	  FROM service `+filter+` ORDER BY name`)
 	if err != nil {
 		return nil, 0, err
@@ -340,13 +347,16 @@ func (s *Server) listServices(ctx context.Context, tx tenancy.TenantTx, _ string
 		var hold int
 		var deps []string
 		var archivedAt *time.Time
-		if err := rows.Scan(&id, &name, &slug, &pol, &auto, &runbook, &hold, &deps, &archivedAt); err != nil {
+		var room bool
+		var roomUrgency string
+		if err := rows.Scan(&id, &name, &slug, &pol, &auto, &runbook, &hold, &deps, &archivedAt, &room, &roomUrgency); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, map[string]any{"id": id, "name": name, "slug": slug, "escalation_policy_id": pol, "auto_resolve": auto, "runbook_url": runbook,
-			"hold_max_seconds": hold, "depends_on": deps, "archived": archivedAt != nil, "archived_at": archivedAt})
+			"hold_max_seconds": hold, "depends_on": deps, "archived": archivedAt != nil, "archived_at": archivedAt,
+			"incident_room": room, "incident_room_urgency": roomUrgency})
 	}
-	return map[string]any{"services": out}, http.StatusOK, rows.Err()
+	return map[string]any{"services": out, "slack_rooms_available": s.SlackRooms}, http.StatusOK, rows.Err()
 }
 
 // MintServiceToken creates an ingest token for a service and returns it once;

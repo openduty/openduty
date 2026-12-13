@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/openduty/openduty/internal/relay"
+	"github.com/openduty/openduty/internal/slackroom"
 	"log/slog"
 	"net"
 	"net/http"
@@ -243,7 +244,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		}
 		apiSrv := &api.Server{Store: store, Engine: engine, Signer: ackurl.Signer{Secret: []byte(secret)}, Log: log,
 			BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"), Secrets: secretsBox(log),
-			StatusSingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true", StatusSubscribers: os.Getenv("OPENDUTY_SIGNING_SECRET") != "",
+			StatusSingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true", StatusSubscribers: os.Getenv("OPENDUTY_SIGNING_SECRET") != "", SlackRooms: slackRoomAPI() != nil,
 			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TwilioAuthToken: os.Getenv("OPENDUTY_TWILIO_AUTH_TOKEN"),
 			VonageSignatureSecret: os.Getenv("OPENDUTY_VONAGE_SIGNATURE_SECRET"), VonageSignatureMethod: os.Getenv("OPENDUTY_VONAGE_SIGNATURE_METHOD"), TelegramSecret: os.Getenv("OPENDUTY_TELEGRAM_WEBHOOK_SECRET")}
 		if f := os.Getenv("OPENDUTY_HOSTED_LOCATIONS_FILE"); f != "" {
@@ -390,6 +391,9 @@ func handlers(engine *incident.Engine, store *tenancy.Store) map[string]timerq.H
 	if api := githubClient(); api != nil {
 		h[github.TimerEvidence] = github.EvidenceHandler(api)
 	}
+	if api := slackRoomAPI(); api != nil {
+		h[slackroom.TimerKind] = slackroom.Handler(slackroom.Config{API: api, BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080")})
+	}
 	return h
 }
 
@@ -420,6 +424,16 @@ func metricsAuth(token string, next http.Handler) http.Handler {
 
 // githubClient is configured only when an App id and private key are given;
 // without them webhooks still page, just without log evidence.
+// slackRoomAPI is the Slack client for incident channels, or nil when no bot token is set or the
+// instance is multi-tenant (one workspace token cannot serve several organizations).
+func slackRoomAPI() slackroom.API {
+	tok := os.Getenv("OPENDUTY_SLACK_BOT_TOKEN")
+	if tok == "" || os.Getenv("OPENDUTY_MULTI_TENANT") == "true" {
+		return nil
+	}
+	return &slackroom.Client{Token: tok, BaseURL: os.Getenv("OPENDUTY_SLACK_API_URL")}
+}
+
 func githubClient() github.API {
 	id, keyPath := os.Getenv("OPENDUTY_GITHUB_APP_ID"), os.Getenv("OPENDUTY_GITHUB_APP_KEY_FILE")
 	if id == "" || keyPath == "" {

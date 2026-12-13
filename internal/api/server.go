@@ -51,6 +51,8 @@ type Server struct {
 	// StatusSubscribers is true when subscriber links can be signed (a signing secret is set), which
 	// subscribing to a status page needs. The admin screens say so when it is not.
 	StatusSubscribers bool
+	// SlackRooms is true when a Slack bot token is configured, so services can opt in to an incident channel.
+	SlackRooms bool
 
 	// SSO is OpenID Connect single sign-on (zero value: off).
 	SSO SSO

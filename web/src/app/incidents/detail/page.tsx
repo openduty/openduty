@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, BookOpen, ExternalLink, FileText, Sparkles } from "lucide-react";
+import { ArrowLeft, BookOpen, ExternalLink, FileText, MessageSquare, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
@@ -17,6 +17,7 @@ const eventLabel: Record<string, string> = {
   triggered: "Triggered", acknowledged: "Acknowledged", resolved: "Resolved", snoozed: "Snoozed",
   escalated: "Escalated", notified: "Notification sent", ack_expired: "Acknowledgement expired",
   deduped: "Duplicate alert merged", reopened: "Reopened", flapping: "Flap control engaged",
+  room_created: "Slack channel created", room_failed: "Slack channel could not be created",
   held: "Held (not paged)", maintenance_ended: "Maintenance ended, still open: escalating",
   upstream_hold_ended: "Hold ended, still open: escalating",
   changes_nearby: "Recent changes to this service", rca_draft: "Root-cause draft written (AI)",
@@ -74,6 +75,11 @@ function Detail() {
           <span className="flex flex-wrap items-center gap-2">
             <StateBadge state={inc.state} /> <UrgencyBadge urgency={inc.urgency} />
             <span>via {inc.source} · triggered {timeAgo(inc.triggered_at)}</span>
+            {data.room?.url && (
+              <a href={data.room.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-500 hover:underline">
+                <MessageSquare className="h-3.5 w-3.5" aria-hidden />#{data.room.channel}
+              </a>
+            )}
             {inc.runbook_url && (
               <a href={inc.runbook_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-500 hover:underline">
                 <BookOpen className="h-3.5 w-3.5" aria-hidden />Runbook
@@ -92,6 +98,19 @@ function Detail() {
         }
       />
 
+      {data.room && (data.room.state === "failed" || (data.room.state === "pending" && data.room.error)) && (
+        <div role="alert" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200">
+          <p className="font-medium">{data.room.state === "failed" ? "No Slack channel was made for this incident." : "Making the Slack channel is taking retries."} Paging is not affected.</p>
+          <p className="mt-1 text-xs">{data.room.error}</p>
+          {data.room.state === "failed" && me.can.respond && (
+            <Button className="mt-2" variant="secondary" size="sm" loading={busy === "room"} onClick={async () => {
+              setBusy("room");
+              try { await api("POST", `/incidents/${id}/room/retry`); toast("Trying again"); mutate(); }
+              catch (x) { toast(x instanceof Error ? x.message : "Failed", "err"); } finally { setBusy(""); }
+            }}>Try again</Button>
+          )}
+        </div>
+      )}
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader title="Timeline" />

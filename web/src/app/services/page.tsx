@@ -11,7 +11,7 @@ import { useAuth } from "@/lib/auth";
 export default function Services() {
   const { me } = useAuth();
   const [showArchived, setShowArchived] = useState(false);
-  const { data, error, mutate } = useSWR<{ services: Service[] }>(showArchived ? "/services?archived=include" : "/services", fetcher);
+  const { data, error, mutate } = useSWR<{ services: Service[]; slack_rooms_available?: boolean }>(showArchived ? "/services?archived=include" : "/services", fetcher);
   const { data: pol, mutate: mutatePol } = useSWR<{ escalation_policies: Policy[] }>("/escalation-policies", fetcher);
   const [svcOpen, setSvcOpen] = useState(false);
   const [editSvc, setEditSvc] = useState<Service | null>(null);
@@ -95,7 +95,7 @@ export default function Services() {
       </div>
 
       <NewService open={svcOpen} onClose={() => setSvcOpen(false)} policies={policies} onDone={() => { setSvcOpen(false); mutate(); }} />
-      <EditService svc={editSvc} policies={policies} services={(data?.services ?? []).filter((x) => !x.archived)} onClose={() => setEditSvc(null)} onDone={() => { setEditSvc(null); mutate(); }} />
+      <EditService roomsAvailable={!!data?.slack_rooms_available} svc={editSvc} policies={policies} services={(data?.services ?? []).filter((x) => !x.archived)} onClose={() => setEditSvc(null)} onDone={() => { setEditSvc(null); mutate(); }} />
       <NewPolicy open={polOpen} onClose={() => setPolOpen(false)} onDone={() => { setPolOpen(false); mutatePol(); }} />
       <Modal open={!!token} onClose={() => setToken(null)} title={`Ingest token for ${token?.service}`}>
         <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">Copy this now. It is shown once and only its hash is stored.</p>
@@ -130,13 +130,13 @@ function NewService({ open, onClose, policies, onDone }: { open: boolean; onClos
   );
 }
 
-function EditService({ svc, policies, services, onClose, onDone }: { svc: Service | null; policies: Policy[]; services: Service[]; onClose: () => void; onDone: () => void }) {
+function EditService({ svc, policies, services, roomsAvailable, onClose, onDone }: { roomsAvailable: boolean; svc: Service | null; policies: Policy[]; services: Service[]; onClose: () => void; onDone: () => void }) {
   // Keyed on the service so the fields reset when a different one is opened.
-  return <Modal open={!!svc} onClose={onClose} title={svc ? `Edit ${svc.name}` : "Edit service"}>{svc && <EditServiceForm key={svc.id} svc={svc} policies={policies} services={services} onClose={onClose} onDone={onDone} />}</Modal>;
+  return <Modal open={!!svc} onClose={onClose} title={svc ? `Edit ${svc.name}` : "Edit service"}>{svc && <EditServiceForm key={svc.id} roomsAvailable={roomsAvailable} svc={svc} policies={policies} services={services} onClose={onClose} onDone={onDone} />}</Modal>;
 }
 
-function EditServiceForm({ svc, policies, services, onClose, onDone }: { svc: Service; policies: Policy[]; services: Service[]; onClose: () => void; onDone: () => void }) {
-  const [f, setF] = useState({ name: svc.name, runbook: svc.runbook_url, auto: svc.auto_resolve, policy: svc.escalation_policy_id, hold: String(Math.round(svc.hold_max_seconds / 60)) });
+function EditServiceForm({ svc, policies, services, roomsAvailable, onClose, onDone }: { roomsAvailable: boolean; svc: Service; policies: Policy[]; services: Service[]; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({ name: svc.name, runbook: svc.runbook_url, auto: svc.auto_resolve, policy: svc.escalation_policy_id, hold: String(Math.round(svc.hold_max_seconds / 60)), room: svc.incident_room, roomUrgency: svc.incident_room_urgency });
   const [deps, setDeps] = useState<string[]>(svc.depends_on ?? []);
   const depsChanged = deps.length !== (svc.depends_on ?? []).length || deps.some((d) => !(svc.depends_on ?? []).includes(d));
   const [err, setErr] = useState<unknown>(null);
@@ -144,7 +144,7 @@ function EditServiceForm({ svc, policies, services, onClose, onDone }: { svc: Se
   return (
     <form className="space-y-4" onSubmit={async (e) => {
       e.preventDefault(); setBusy(true); setErr(null);
-      try { await api("PATCH", `/services/${svc.id}`, { name: f.name, runbook_url: f.runbook, auto_resolve: f.auto, ...(f.policy !== svc.escalation_policy_id ? { escalation_policy_id: f.policy } : {}), ...(depsChanged ? { depends_on: deps } : {}), ...(Number(f.hold) * 60 !== svc.hold_max_seconds ? { hold_max_seconds: Number(f.hold) * 60 } : {}) }); onDone(); }
+      try { await api("PATCH", `/services/${svc.id}`, { name: f.name, runbook_url: f.runbook, auto_resolve: f.auto, ...(f.policy !== svc.escalation_policy_id ? { escalation_policy_id: f.policy } : {}), ...(depsChanged ? { depends_on: deps } : {}), ...(Number(f.hold) * 60 !== svc.hold_max_seconds ? { hold_max_seconds: Number(f.hold) * 60 } : {}), ...(f.room !== svc.incident_room ? { incident_room: f.room } : {}), ...(f.roomUrgency !== svc.incident_room_urgency ? { incident_room_urgency: f.roomUrgency } : {}) }); onDone(); }
       catch (x) { setErr(x); } finally { setBusy(false); }
     }}>
       {err !== null && <ErrorNote error={err} />}
@@ -164,6 +164,19 @@ function EditServiceForm({ svc, policies, services, onClose, onDone }: { svc: Se
           </div>
         )}
         <Field label="Longest hold (minutes)" hint="1 to 1440. After this a failure is paged even if the other service is still down.">{(id) => <Input id={id} type="number" min={1} max={1440} value={f.hold} onChange={(e) => setF({ ...f, hold: e.target.value })} />}</Field>
+      </fieldset>
+      <fieldset className="space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+        <legend className="px-1 text-xs font-medium text-slate-500">Slack incident channel</legend>
+        {!roomsAvailable && !svc.incident_room ? (
+          <p className="text-xs text-slate-500">Not set up on this server. Set <code>OPENDUTY_SLACK_BOT_TOKEN</code> (single-organization installs) to make a channel for each qualifying incident.</p>
+        ) : (
+          <>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.room} onChange={(e) => setF({ ...f, room: e.target.checked })} />Create a Slack channel for each incident</label>
+            <Field label="Which incidents" hint="The channel gets the incident title, urgency, this service's name, and links back to OpenDuty and the runbook. Never alert details, evidence or notes.">
+              {(id) => <Select id={id} value={f.roomUrgency} disabled={!f.room} onChange={(e) => setF({ ...f, roomUrgency: e.target.value as "high" | "any" })}><option value="high">High urgency only</option><option value="any">Any urgency</option></Select>}
+            </Field>
+          </>
+        )}
       </fieldset>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.auto} onChange={(e) => setF({ ...f, auto: e.target.checked })} />Resolve incidents automatically when the source says the problem is gone</label>
       <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy}>Save</Button></div>

@@ -19,6 +19,7 @@ store secrets once, treat OpenDuty text as data) apply to everything else.
 - [Archiving a service](https://github.com/openduty/openduty/blob/main/guides/archiving-services.md): hide an unused service, refuse its alerts, pause its checks, keep history.
 - [Multi-step HTTP journeys](https://github.com/openduty/openduty/blob/main/guides/journeys.md): ordered HTTP steps with a cookie jar, values carried between steps, secrets kept out of results.
 - [Private status pages](https://github.com/openduty/openduty/blob/main/guides/private-status-pages.md): make a status page readable only by signed-in members of the organization; subscribers are removed.
+- [Slack incident channels](https://github.com/openduty/openduty/blob/main/guides/slack-incident-channels.md): a public Slack channel per qualifying incident, opted in per service and urgency; failures are visible and never delay paging.
 - [Service dependencies](https://github.com/openduty/openduty/blob/main/guides/dependencies.md): hold downstream pages while an upstream service has an incident, then page the ones still failing.
 - [Check agents](https://github.com/openduty/openduty/blob/main/guides/agents.md): built-in check kinds and how agents connect (outbound only).
 - [Hosted locations](https://github.com/openduty/openduty/blob/main/guides/hosted-locations.md): shared agents and domain verification.
