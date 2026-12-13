@@ -48,3 +48,5 @@ Each objective comes back with its numbers (`sli`, `budget_remaining`, `burn_1h`
 - Long windows use stored rollups, so an hourly bucket only counts once it lies wholly inside the window; the edge can be off by up to an hour of a 30-day window.
 - An objective covers one check. There are no composite objectives across checks and no reports or history of past budget.
 - At most 200 objectives per organization. Deleting a check deletes its objectives.
+
+To see whether a learned latency range would beat a fixed limit on your own history, see the [latency baseline preview](latency-baseline-preview.md).

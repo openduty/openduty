@@ -147,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 	s.icalRoutes(mux)
 	s.reminderRoutes(mux)
 	s.reliabilityRoutes(mux)
+	s.latencyPreviewRoutes(mux)
 	if s.Extra != nil {
 		s.Extra(mux)
 	}

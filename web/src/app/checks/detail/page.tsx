@@ -112,7 +112,60 @@ function Detail() {
           )}
         </Card>
       </div>
+      {check && <BaselinePreview checkId={check.id} />}
     </>
+  );
+}
+
+interface LatencyPreview {
+  summary: { hours: number; judged: number; learning: number; sparse: number; missing: number; anomalous_hours: number; fixed_breach_hours: number; both: number; only_adaptive: number; only_fixed: number };
+  windows: { start: string; end: string; hours: number; peak_ms: number; sustained: boolean; reason: string; ongoing: boolean }[];
+  points: { start: string; observed_ms: number | null; expected_low_ms: number | null; expected_high_ms: number | null; basis?: string; anomaly: boolean; reason?: string }[];
+  preview: { note: string };
+}
+
+// What adaptive latency alerts would have done over this check's own history. It only reads: nothing here alerts.
+function BaselinePreview({ checkId }: { checkId: string }) {
+  const [open, setOpen] = useState(false);
+  const [fixed, setFixed] = useState("");
+  const [k, setK] = useState("3");
+  const q = `?sensitivity=${encodeURIComponent(k)}${fixed ? `&fixed_ms=${encodeURIComponent(fixed)}` : ""}`;
+  const { data, error } = useSWR<LatencyPreview>(open ? `/checks/${checkId}/latency-preview${q}` : null, fetcher, { revalidateOnFocus: false });
+  return (
+    <Card className="mt-6">
+      <CardHeader title="Latency baseline (preview)" subtitle="What a learned range would have flagged over the last 21 days, next to a fixed limit. Nothing here sends an alert." />
+      <div className="space-y-3 p-4 text-sm">
+        {!open ? <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>Show preview</Button> : (
+          <>
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="text-xs text-slate-500">Fixed limit to compare (ms)<input className="mt-1 block w-32 rounded border border-slate-300 bg-transparent px-2 py-1 text-sm dark:border-slate-700" inputMode="numeric" value={fixed} onChange={(e) => setFixed(e.target.value.replace(/[^0-9.]/g, ""))} /></label>
+              <label className="text-xs text-slate-500">Sensitivity (2 flags more, 6 fewer)<input className="mt-1 block w-24 rounded border border-slate-300 bg-transparent px-2 py-1 text-sm dark:border-slate-700" inputMode="decimal" value={k} onChange={(e) => setK(e.target.value.replace(/[^0-9.]/g, ""))} /></label>
+            </div>
+            {error && <ErrorNote error={error} />}
+            {!data && !error && <Spinner />}
+            {data && (
+              <>
+                <p>
+                  {data.summary.judged} hours judged, {data.summary.learning} still learning, {data.summary.missing + data.summary.sparse} without enough results.
+                  The baseline flagged <b>{data.summary.anomalous_hours}</b> hours{fixed ? <>; the fixed limit flagged <b>{data.summary.fixed_breach_hours}</b> (both: {data.summary.both}, only the baseline: {data.summary.only_adaptive}, only the fixed limit: {data.summary.only_fixed})</> : null}.
+                </p>
+                {data.windows.length === 0 ? <p className="text-slate-500">No slowdowns found.</p> : (
+                  <ul className="space-y-1">
+                    {data.windows.map((w) => (
+                      <li key={w.start} className="rounded border border-slate-200 px-3 py-2 dark:border-slate-800">
+                        <span className="font-medium">{fullTime(w.start)}</span> <span className="text-slate-500">for {w.hours} h{w.ongoing ? ", still going" : ""}</span>
+                        <div className="text-xs text-slate-600 dark:text-slate-400">{w.reason}. {data.points.find((p) => p.anomaly && p.start === w.start)?.reason}</div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <p className="text-xs text-slate-500">{data.preview.note}</p>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </Card>
   );
 }
 
