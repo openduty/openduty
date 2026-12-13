@@ -1,0 +1,21 @@
+{
+  "server": "https://duty.example.com",
+  "plugin_dir": "/usr/lib/nagios/plugins",
+  "checks": [
+    {
+      "id": "REPLACE-WITH-THE-EXTERNAL-CHECK-ID",
+      "token_env": "ROOT_DISK_TOKEN",
+      "run": ["check_disk", "-w", "20%", "-c", "10%", "-p", "/"],
+      "every": "1m",
+      "timeout": "30s"
+    },
+    {
+      "id": "REPLACE-WITH-ANOTHER-CHECK-ID",
+      "token_env": "QUEUE_DEPTH_TOKEN",
+      "run": ["check_queue_depth", "--queue", "orders", "--warn", "500", "--crit", "2000"],
+      "every": "30s",
+      "env": { "QUEUE_URL": "http://queue.internal:15672" },
+      "env_from": ["QUEUE_PASSWORD"]
+    }
+  ]
+}

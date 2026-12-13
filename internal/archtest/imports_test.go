@@ -96,6 +96,25 @@ var rules = []rule{
 			"internal/schedule", "internal/api", "internal/agentsrv", "internal/checks"},
 	},
 	{
+		// The plugin runner starts programs written by other people. It is an API client with no database, tenant,
+		// incident or notification code, and neither core nor the standard agent can link it: the agent must never
+		// run external code.
+		why:  "the plugin runner must stay an API client: no database, tenancy, incident, notify or API server code",
+		from: "cmd/openduty-plugins",
+		forbid: []string{"github.com/jackc/pgx", "database/sql", "internal/incident", "internal/notify", "internal/tenancy",
+			"internal/schedule", "internal/api", "internal/agentsrv", "internal/checks", "internal/browserrun"},
+	},
+	{
+		why:    "core, the agent and the notify worker must not link the plugin runner or the program-starting code in it",
+		from:   "cmd/openduty",
+		forbid: []string{"internal/pluginrun"},
+	},
+	{
+		why:    "the agent must never run other people's programs",
+		from:   "cmd/openduty-agent",
+		forbid: []string{"internal/pluginrun", "internal/extreport"},
+	},
+	{
 		why:    "core and the standard agent must not link the browser runner",
 		from:   "cmd/openduty",
 		forbid: []string{"internal/browserrun", "github.com/gorilla/websocket"},

@@ -74,6 +74,7 @@ The [wiki](https://github.com/openduty/openduty/wiki) is the map; these are the 
 - [Status page subscribers: email and SMS updates for your customers](guides/status-subscribers.md)
 - [Private status pages: readable only by signed-in members of your organization](guides/private-status-pages.md)
 - [Weekly reliability report: where pages came from, what repeats, which budgets burn; emailed weekly, no AI](guides/weekly-reliability-report.md)
+- [Plugin runner: run the Nagios plugins you already have and report them as external checks](guides/plugin-runner.md)
 - [Browser journeys: drive a real browser through checkout, see the failed step and a screenshot](guides/browser-journeys.md)
 - [Slack incident channels: a room per qualifying incident, resolution posted back](guides/slack-incident-channels.md)
 - [Authentication: two-factor and single sign-on](guides/authentication.md)

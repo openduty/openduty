@@ -73,3 +73,5 @@ at once. Only a hash is stored, so a lost token cannot be shown again, only repl
 - Anything that can reach your OpenDuty over HTTPS can post: put the token in your secret store.
 
 To watch a page the way a visitor uses it, with a real browser and a screenshot of the failed step, see [browser journeys](browser-journeys.md).
+
+To run Nagios-style plugins you already have without writing glue, see the [plugin runner](plugin-runner.md).
