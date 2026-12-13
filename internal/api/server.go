@@ -29,6 +29,8 @@ import (
 )
 
 type Server struct {
+	agentRL agentLimiter
+
 	Store  *tenancy.Store
 	Engine *incident.Engine
 	Signer ackurl.Signer
@@ -147,6 +149,7 @@ func (s *Server) Handler() http.Handler {
 	s.icalRoutes(mux)
 	s.reminderRoutes(mux)
 	s.reliabilityRoutes(mux)
+	s.automationRoutes(mux)
 	s.latencyPreviewRoutes(mux)
 	if s.Extra != nil {
 		s.Extra(mux)

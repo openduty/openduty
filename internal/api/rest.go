@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -35,6 +37,10 @@ type handler func(ctx context.Context, tx tenancy.TenantTx, userID string, r *ht
 func (s *Server) with(need tenancy.Action, fn handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
+		if tok := bearer(r); strings.HasPrefix(tok, agentTokenPrefix) {
+			s.withAgent(w, r, need, fn, tok)
+			return
+		}
 		userID, orgID, ok := s.authenticate(w, r)
 		if !ok {
 			return
@@ -296,25 +302,57 @@ func (s *Server) getIncident(ctx context.Context, tx tenancy.TenantTx, _ string,
 }
 
 func (s *Server) ackIncident(ctx context.Context, tx tenancy.TenantTx, uid string, r *http.Request) (any, int, error) {
-	return map[string]string{"status": "acknowledged"}, http.StatusOK, s.Engine.Ack(ctx, tx, r.PathValue("id"), uid, "user:"+uid)
+	return map[string]string{"status": "acknowledged"}, http.StatusOK, s.Engine.Ack(ctx, tx, r.PathValue("id"), uid, actorFor(r, uid))
+}
+
+// agentReason reads the reason an automation agent gives for an action that quiets a pager. Members need not give
+// one; an agent must, so the timeline says why.
+func agentReason(r *http.Request, given string) (string, error) {
+	if agentFrom(r.Context()) == nil {
+		return given, nil
+	}
+	given = strings.TrimSpace(given)
+	if given == "" || len([]rune(given)) > maxReason {
+		return "", bad("an automation agent must give a reason of up to 500 characters")
+	}
+	return given, nil
 }
 
 func (s *Server) snoozeIncident(ctx context.Context, tx tenancy.TenantTx, uid string, r *http.Request) (any, int, error) {
-	var in struct{ Minutes int }
+	var in struct {
+		Minutes int
+		Reason  string
+	}
 	if err := decodeBody(r, &in); err != nil {
 		return nil, 0, bad(err.Error())
 	}
 	if in.Minutes <= 0 || in.Minutes > 24*60 {
 		return nil, 0, bad("minutes must be between 1 and 1440")
 	}
-	return map[string]string{"status": "snoozed"}, http.StatusOK,
-		s.Engine.Snooze(ctx, tx, r.PathValue("id"), uid, "user:"+uid, time.Duration(in.Minutes)*time.Minute)
+	reason, err := agentReason(r, in.Reason)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := s.Engine.Snooze(ctx, tx, r.PathValue("id"), uid, actorFor(r, uid), time.Duration(in.Minutes)*time.Minute); err != nil {
+		return nil, 0, err
+	}
+	if reason != "" {
+		if _, err := tx.Exec(ctx, `INSERT INTO incident_event (org_id, incident_id, kind, actor, detail_json) VALUES ($1::uuid, $2::uuid, 'note', $3, $4::jsonb)`,
+			tx.OrgID(), r.PathValue("id"), actorFor(r, uid), noteJSON("Snoozed: "+reason)); err != nil {
+			return nil, 0, err
+		}
+	}
+	return map[string]string{"status": "snoozed"}, http.StatusOK, nil
 }
 
 func (s *Server) resolveIncident(ctx context.Context, tx tenancy.TenantTx, uid string, r *http.Request) (any, int, error) {
 	var in struct{ Note string }
 	_ = decodeBody(r, &in) // body is optional
-	return map[string]string{"status": "resolved"}, http.StatusOK, s.Engine.Resolve(ctx, tx, r.PathValue("id"), uid, "user:"+uid, in.Note)
+	note, err := agentReason(r, in.Note)
+	if err != nil {
+		return nil, 0, err
+	}
+	return map[string]string{"status": "resolved"}, http.StatusOK, s.Engine.Resolve(ctx, tx, r.PathValue("id"), uid, actorFor(r, uid), note)
 }
 
 // ---- services ----
@@ -613,4 +651,10 @@ func (s *Server) listAudit(ctx context.Context, tx tenancy.TenantTx, _ string, r
 		out = append(out, map[string]any{"ts": ts, "actor": actor, "action": action, "subject": subject})
 	}
 	return map[string]any{"entries": out}, http.StatusOK, rows.Err()
+}
+
+// noteJSON is the detail of a timeline note.
+func noteJSON(text string) []byte {
+	b, _ := json.Marshal(map[string]string{"text": text})
+	return b
 }

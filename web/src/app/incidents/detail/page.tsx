@@ -14,6 +14,7 @@ import { kindLabel, offsetText } from "@/lib/changes";
 import { fullTime, timeAgo } from "@/lib/format";
 
 const eventLabel: Record<string, string> = {
+  note: "Note",
   triggered: "Triggered", acknowledged: "Acknowledged", resolved: "Resolved", snoozed: "Snoozed",
   escalated: "Escalated", notified: "Notification sent", ack_expired: "Acknowledgement expired",
   deduped: "Duplicate alert merged", reopened: "Reopened", flapping: "Flap control engaged",
@@ -119,7 +120,7 @@ function Detail() {
               <li key={i} className="flex gap-3">
                 <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-brand-500" aria-hidden />
                 <div className="min-w-0">
-                  <p className="text-sm font-medium">{eventLabel[e.kind] ?? e.kind}{e.actor && <span className="font-normal text-slate-500"> · {e.actor}</span>}</p>
+                  <p className="text-sm font-medium">{eventLabel[e.kind] ?? e.kind}{e.actor && <span className="font-normal text-slate-500"> · {e.actor}{e.actor.startsWith("agent:") && " (automation)"}</span>}</p>
                   <p className="text-xs text-slate-500" title={fullTime(e.ts)}>{timeAgo(e.ts)}</p>
                   {e.kind === "changes_nearby" && Array.isArray((e.detail as { changes?: unknown }).changes) ? (
                     <ul className="mt-1 space-y-0.5 text-sm">
@@ -127,6 +128,8 @@ function Detail() {
                         <li key={k}>{kindLabel[c.kind] ?? c.kind}: {c.title} <span className="text-slate-500">· {offsetText(c.minutes_before)}</span></li>
                       ))}
                     </ul>
+                  ) : e.kind === "note" && typeof (e.detail as { text?: unknown }).text === "string" ? (
+                    <p className="mt-1 whitespace-pre-wrap break-words text-sm text-slate-700 dark:text-slate-300">{(e.detail as { text: string }).text}</p>
                   ) : e.kind === "held" && (e.detail as { reason?: string }).reason ? (
                     <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{heldReason(e.detail as unknown as HeldDetail)}</p>
                   ) : e.detail && Object.keys(e.detail).length > 0 && (

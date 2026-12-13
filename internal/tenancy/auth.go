@@ -213,3 +213,37 @@ func (s *Store) BootstrapFirstOwner(ctx context.Context, email, password string)
 	}
 	return true, nil
 }
+
+// AgentPrincipal is an automation agent resolved from its token.
+type AgentPrincipal struct {
+	ID, OrgID, Name, Role string
+	Scopes                []string
+	RatePerMinute         int
+}
+
+// HasScope reports whether the agent was granted the scope.
+func (p *AgentPrincipal) HasScope(s string) bool {
+	for _, x := range p.Scopes {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveAutomationToken finds the agent a token belongs to. An unknown, revoked or expired token gives nil.
+func (s *Store) ResolveAutomationToken(ctx context.Context, token string) (*AgentPrincipal, error) {
+	var p AgentPrincipal
+	err := s.pool.QueryRow(ctx, `SELECT id::text, org_id::text, name, role, scopes, rate_per_minute FROM resolve_automation_token($1)`,
+		tokenHash(token)).Scan(&p.ID, &p.OrgID, &p.Name, &p.Role, &p.Scopes, &p.RatePerMinute)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// HashAutomationToken is the digest stored for a token.
+func HashAutomationToken(token string) []byte { return tokenHash(token) }

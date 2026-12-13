@@ -394,3 +394,9 @@ export interface ReliabilitySettings {
   contact_method_id: string;
   recipients: number;
 }
+
+// ---- automation agents ----
+export interface AutomationAgent {
+  id: string; name: string; role: "viewer" | "responder"; scopes: string[]; token_hint: string;
+  expires_at: string | null; revoked_at: string | null; rate_per_minute: number; created_at: string; last_used_at: string | null;
+}
