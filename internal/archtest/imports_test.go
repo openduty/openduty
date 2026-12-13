@@ -87,6 +87,25 @@ var rules = []rule{
 		forbid: []string{"os/exec", "plugin", "debug/elf", "internal/relay", "internal/twilio"},
 	},
 	{
+		// The browser runner starts a browser, the most exposed program OpenDuty ever runs. It is a client of the
+		// public API only: no database, no tenant, incident or notification code, so a compromised page cannot
+		// reach any of it, and core never links a browser driver.
+		why:  "the browser runner must stay an API client: no database, tenancy, incident, notify or API server code",
+		from: "cmd/openduty-browser",
+		forbid: []string{"github.com/jackc/pgx", "database/sql", "internal/incident", "internal/notify", "internal/tenancy",
+			"internal/schedule", "internal/api", "internal/agentsrv", "internal/checks"},
+	},
+	{
+		why:    "core and the standard agent must not link the browser runner",
+		from:   "cmd/openduty",
+		forbid: []string{"internal/browserrun", "github.com/gorilla/websocket"},
+	},
+	{
+		why:    "core and the standard agent must not link the browser runner",
+		from:   "cmd/openduty-agent",
+		forbid: []string{"internal/browserrun", "github.com/gorilla/websocket"},
+	},
+	{
 		why:    "notify must not link the DNS/check stack or the incident engine",
 		from:   "cmd/openduty-notify",
 		forbid: []string{"internal/check", "internal/incident", "github.com/miekg/dns"},

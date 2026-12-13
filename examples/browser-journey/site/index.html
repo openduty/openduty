@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Test shop</title>
+<style>body{font:16px system-ui;max-width:32rem;margin:2rem auto}input,button{font:inherit;padding:.4rem;margin:.2rem 0}</style>
+<h1>Test shop</h1>
+<p>A page for trying the OpenDuty browser runner. The <b>Pay</b> button works; add <code>?broken</code> to the address and its script breaks, which is what a failed deploy looks like to a visitor.</p>
+<label>Email<br><input id="email" type="email" autocomplete="off"></label><br>
+<label>Card number<br><input id="card" autocomplete="off"></label><br>
+<label>Password<br><input id="password" type="password" autocomplete="off"></label><br>
+<button id="pay">Pay</button>
+<p id="result" role="status"></p>
+<script>
+  document.getElementById('pay').addEventListener('click', function () {
+    if (location.search.includes('broken')) { notDefinedAnywhere(); }   // the bug
+    document.getElementById('result').textContent = 'Order confirmed';
+  });
+</script>

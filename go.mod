@@ -5,6 +5,7 @@ go 1.27.5
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/ebitengine/purego v0.11.3
+	github.com/gorilla/websocket v1.5.3
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/libp2p/go-libp2p v0.52.0
 	github.com/libp2p/go-msgio v0.3.0
@@ -32,7 +33,6 @@ require (
 	github.com/flynn/noise v1.1.0 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.8 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/huin/goupnp v1.3.1 // indirect
 	github.com/ipfs/go-cid v0.6.2 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect

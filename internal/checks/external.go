@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -32,7 +33,16 @@ type ExternalResult struct {
 	Message   string
 	LatencyMS int
 	Details   string // JSON object, already size-checked
+	// Screenshot is a PNG the caller has already checked (magic bytes, size). It is kept as an artifact of
+	// the check and the result's details point to it.
+	Screenshot []byte
 }
+
+// MaxArtifactBytes is the largest screenshot kept; MaxArtifactsPerCheck how many a check keeps (the newest).
+const (
+	MaxArtifactBytes     = 512 * 1024
+	MaxArtifactsPerCheck = 20
+)
 
 // ErrTooFast is returned when a result arrives within a second of the previous one.
 var ErrTooFast = errors.New("results may be posted at most once a second per check")
@@ -52,6 +62,27 @@ func RecordExternal(ctx context.Context, tx tenancy.TenantTx, rz core.Raiser, ch
 	detail := "{}"
 	if r.Details != "" {
 		detail = string(redact.JSON([]byte(r.Details)))
+	}
+	if len(r.Screenshot) > 0 {
+		var aid string
+		if err := tx.QueryRow(ctx, `INSERT INTO check_artifact (org_id, check_id, content_type, size_bytes, content) VALUES ($1::uuid, $2::uuid, 'image/png', $3, $4) RETURNING id::text`,
+			tx.OrgID(), checkID, len(r.Screenshot), r.Screenshot).Scan(&aid); err != nil {
+			return "", fmt.Errorf("store screenshot: %w", err)
+		}
+		// Only the newest few are kept, so a check that fails for days cannot fill the database.
+		if _, err := tx.Exec(ctx, `DELETE FROM check_artifact WHERE check_id = $1::uuid AND id NOT IN
+		    (SELECT id FROM check_artifact WHERE check_id = $1::uuid ORDER BY created_at DESC, id LIMIT $2)`, checkID, MaxArtifactsPerCheck); err != nil {
+			return "", err
+		}
+		b, _ := json.Marshal(aid)
+		var m map[string]json.RawMessage
+		_ = json.Unmarshal([]byte(detail), &m)
+		if m == nil {
+			m = map[string]json.RawMessage{}
+		}
+		m["screenshot"] = b
+		out, _ := json.Marshal(m)
+		detail = string(out)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO check_result (org_id, check_id, agent_id, ts, received_at, ok, latency_ms, error, detail_json)
 	    VALUES ($1::uuid, $2::uuid, $2::uuid, now(), now(), $3, $4, $5, jsonb_set($6::jsonb, '{status}', to_jsonb($7::text)))

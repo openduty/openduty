@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,6 +21,7 @@ import (
 
 func (s *Server) externalRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/checks/{id}/result", s.handleExternalResult)
+	mux.HandleFunc("GET /api/v1/checks/{id}/artifacts/{aid}", s.getCheckArtifact)
 	mux.HandleFunc("POST /api/v1/checks/{id}/rotate-token", s.with(tenancy.ActionManage, s.rotateResultToken))
 }
 
@@ -29,7 +32,11 @@ type externalIn struct {
 	Message   string          `json:"message"`
 	LatencyMS int             `json:"latency_ms"`
 	Details   json.RawMessage `json:"details"`
+	// Screenshot is a base64 PNG of at most 512 KiB, for a failing result (a browser journey's failed step).
+	Screenshot string `json:"screenshot"`
 }
+
+var pngMagic = []byte("\x89PNG\r\n\x1a\n")
 
 func newResultToken() string {
 	b := make([]byte, 24)
@@ -82,10 +89,18 @@ func (s *Server) handleExternalResult(w http.ResponseWriter, r *http.Request) {
 		}
 		details = string(in.Details)
 	}
+	var shot []byte
+	if in.Screenshot != "" {
+		var derr error
+		if shot, derr = base64.StdEncoding.DecodeString(in.Screenshot); derr != nil || len(shot) > checks.MaxArtifactBytes || !bytes.HasPrefix(shot, pngMagic) {
+			httpErr(w, http.StatusBadRequest, "screenshot must be a base64 PNG of at most 512 KiB")
+			return
+		}
+	}
 	var state string
 	err = s.Store.InTenant(r.Context(), org, "", func(tx tenancy.TenantTx) error {
 		var e error
-		state, e = checks.RecordExternal(r.Context(), tx, s.Engine.Raiser(), checkID, checks.ExternalResult{Status: status, Message: in.Message, LatencyMS: in.LatencyMS, Details: details})
+		state, e = checks.RecordExternal(r.Context(), tx, s.Engine.Raiser(), checkID, checks.ExternalResult{Status: status, Message: in.Message, LatencyMS: in.LatencyMS, Details: details, Screenshot: shot})
 		return e
 	})
 	switch {

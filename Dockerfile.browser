@@ -1,0 +1,21 @@
+# The browser runner as its own image: docker build -f Dockerfile.browser -t openduty-browser .
+# It is separate from the core and agent images on purpose: it carries Chromium, and nothing else OpenDuty ships does.
+FROM golang:1.27 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/openduty-browser ./cmd/openduty-browser
+
+FROM debian:12-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends chromium fonts-liberation ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --uid 10001 runner
+COPY --from=build /out/openduty-browser /usr/local/bin/openduty-browser
+USER runner
+ENV OPENDUTY_BROWSER=/usr/bin/chromium
+# Docker's default profile blocks Chrome's sandbox: set "no_sandbox": true in the journeys file (the container is the sandbox).
+# Mount the journeys file at /config/browser.json and pass each journey's result token as an environment variable.
+ENTRYPOINT ["/usr/local/bin/openduty-browser"]
+CMD ["-config", "/config/browser.json"]

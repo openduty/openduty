@@ -1,0 +1,23 @@
+{
+  "server": "https://duty.example.com",
+  "journeys": [
+    {
+      "name": "checkout",
+      "check_id": "REPLACE-WITH-THE-CHECK-ID",
+      "token_env": "ODB_CHECKOUT_TOKEN",
+      "every": "5m",
+      "timeout": "60s",
+      "allow_hosts": ["127.0.0.1"],
+      "mask": ["#email", "#card"],
+      "steps": [
+        { "name": "Open the shop", "goto": "http://127.0.0.1:8000/" },
+        { "name": "Type the email", "fill": "#email", "value": "qa@example.com" },
+        { "name": "Type the card", "fill": "#card", "value": "4242 4242 4242 4242" },
+        { "name": "Type the password", "fill": "#password", "value_env": "ODB_SHOP_PASSWORD", "secret": true },
+        { "name": "Pay", "click": "#pay" },
+        { "name": "See the confirmation", "wait_text": "Order confirmed", "timeout": "5s" },
+        { "name": "No error shown", "assert_not_text": "Something went wrong" }
+      ]
+    }
+  ]
+}

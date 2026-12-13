@@ -10,7 +10,7 @@ import { HistoryChart } from "@/components/history-chart";
 import { Button, Card, CardHeader, EmptyState, ErrorNote, Modal, PageHeader, Spinner, Table, Td } from "@/components/ui";
 import { CheckForm } from "@/components/check-form";
 import { useAuth } from "@/lib/auth";
-import { fetcher } from "@/lib/api";
+import { fetcher, fetchBlobUrl } from "@/lib/api";
 import type { Check, CheckHistory } from "@/lib/api";
 import { dur, fullTime, timeAgo } from "@/lib/format";
 
@@ -25,6 +25,7 @@ function Detail() {
   const { me } = useAuth();
   const [editing, setEditing] = useState(false);
   const check = list?.checks.find((c) => c.id === id);
+  const [shot, setShot] = useState<string | null>(null);
 
   if (!id) return <ErrorNote error="No check selected." />;
   if (error) return <ErrorNote error={error} />;
@@ -45,6 +46,10 @@ function Detail() {
           <CheckForm services={[]} existing={check} onCancel={() => setEditing(false)} onDone={() => { setEditing(false); refresh(); }} />
         </Modal>
       )}
+
+      <Modal open={shot !== null} onClose={() => setShot(null)} title="Failure screenshot">
+        {shot && check && <ScreenshotView checkId={check.id} id={shot} />}
+      </Modal>
 
       <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
         {ranges.map((r) => {
@@ -89,9 +94,9 @@ function Detail() {
               {data.recent_failures.map((f, i) => (
                 <tr key={i}><Td className="whitespace-nowrap text-slate-500" ><span title={fullTime(f.ts)}>{timeAgo(f.ts)}</span></Td><Td>{f.agent}</Td><Td className="font-mono text-xs">{f.error || "failed"}{f.steps && f.steps.length > 0 && (
                   <ol className="mt-1 space-y-0.5 font-sans">
-                    {f.steps.map((s, k) => <li key={k} className={s.ok ? "text-slate-500" : "text-red-600"}>{k + 1}. {s.name}: {s.ok ? "ok" : "failed"}{s.status ? ` (HTTP ${s.status})` : ""}, {s.ms} ms</li>)}
+                    {f.steps.map((s, k) => <li key={k} className={s.ok ? "text-slate-500" : "text-red-600"}>{k + 1}. {s.name}: {s.ok ? "ok" : "failed"}{s.status ? ` (HTTP ${s.status})` : ""}, {s.ms} ms{!s.ok && s.error ? ` — ${s.error}` : ""}</li>)}
                   </ol>
-                )}</Td></tr>
+                )}{f.screenshot && me.can.respond && <div className="mt-2 font-sans"><Button variant="secondary" size="sm" onClick={() => setShot(f.screenshot ?? null)}>View screenshot</Button></div>}</Td></tr>
               ))}
             </Table>
           )}
@@ -109,6 +114,16 @@ function Detail() {
       </div>
     </>
   );
+}
+
+// The picture is read with the session (an <img> cannot send it) and shown from a local object URL. Password
+// fields and any listed selectors were blacked out by the runner before it was taken.
+function ScreenshotView({ checkId, id }: { checkId: string; id: string }) {
+  const { data, error } = useSWR(`shot:${checkId}:${id}`, () => fetchBlobUrl(`/checks/${checkId}/artifacts/${id}`), { revalidateOnFocus: false });
+  if (error) return <ErrorNote error={error} />;
+  if (!data) return <Spinner />;
+  // eslint-disable-next-line @next/next/no-img-element
+  return <><img src={data} alt="The page as the browser saw it at the failed step" className="max-h-[70vh] w-full rounded border border-slate-200 object-contain dark:border-slate-700" /><p className="mt-2 text-xs text-slate-500">Taken at the failed step. Password fields and fields listed under <code>mask</code> are blacked out; other text on the page is visible.</p></>;
 }
 
 export default function Page() {

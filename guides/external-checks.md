@@ -71,3 +71,5 @@ at once. Only a hash is stored, so a lost token cannot be shown again, only repl
 - An external check takes no agents, labels, config or credentials, and does not run from hosted locations.
 - It has one source, so there is no quorum: one `critical` is an outage.
 - Anything that can reach your OpenDuty over HTTPS can post: put the token in your secret store.
+
+To watch a page the way a visitor uses it, with a real browser and a screenshot of the failed step, see [browser journeys](browser-journeys.md).

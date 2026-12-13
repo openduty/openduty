@@ -52,6 +52,9 @@ type Failure struct {
 	// Steps is the per-step timing of a journey, as the agent reported it (names, status, milliseconds, the first
 	// failure). It never holds extracted values or secrets: the probe does not put them in a result.
 	Steps json.RawMessage `json:"steps,omitempty"`
+	// Screenshot is the id of the picture a browser journey took at the failed step, when it sent one.
+	// It is fetched with GET /api/v1/checks/{id}/artifacts/{screenshot}, which needs the responder role.
+	Screenshot string `json:"screenshot,omitempty"`
 }
 
 type HistoryGap struct {
@@ -226,7 +229,7 @@ func CheckHistory(ctx context.Context, tx tenancy.TenantTx, checkID, rangeName s
 	}
 	h := compute(samples, quorum, rng, now)
 
-	fr, err := tx.Query(ctx, `SELECT r.ts, coalesce(a.name, 'external'), r.error, r.detail_json->'steps' FROM check_result r LEFT JOIN agent a ON a.id = r.agent_id
+	fr, err := tx.Query(ctx, `SELECT r.ts, coalesce(a.name, 'external'), r.error, r.detail_json->'steps', coalesce(r.detail_json->>'screenshot', '') FROM check_result r LEFT JOIN agent a ON a.id = r.agent_id
 	    WHERE r.check_id = $1::uuid AND NOT r.ok AND r.ts >= $2 ORDER BY r.ts DESC LIMIT 20`, checkID, now.Add(-rng.Window))
 	if err != nil {
 		return History{}, err
@@ -234,7 +237,7 @@ func CheckHistory(ctx context.Context, tx tenancy.TenantTx, checkID, rangeName s
 	h.Failures = []Failure{}
 	for fr.Next() {
 		var f Failure
-		if err := fr.Scan(&f.TS, &f.Agent, &f.Error, &f.Steps); err != nil {
+		if err := fr.Scan(&f.TS, &f.Agent, &f.Error, &f.Steps, &f.Screenshot); err != nil {
 			fr.Close()
 			return History{}, err
 		}

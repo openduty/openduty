@@ -59,6 +59,19 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   return data as T;
 }
 
+/** Fetches a file the API protects (a failure screenshot) with the session, as an object URL for an <img>. */
+export async function fetchBlobUrl(path: string): Promise<string> {
+  const headers: Record<string, string> = {};
+  if (session.token) headers["Authorization"] = `Bearer ${session.token}`;
+  if (session.org) headers["X-OpenDuty-Org"] = session.org;
+  let res: Response;
+  try { res = await fetch(`/api/v1${path}`, { headers }); } catch { throw new ApiError(0, "Cannot reach the server"); }
+  if (res.status === 404) throw new ApiError(404, "This screenshot has expired or was replaced by newer ones.");
+  if (res.status === 403) throw new ApiError(403, "Screenshots are visible to responders and above.");
+  if (!res.ok) throw new ApiError(res.status, `Request failed (${res.status})`);
+  return URL.createObjectURL(await res.blob());
+}
+
 export const fetcher = <T,>(path: string) => api<T>("GET", path);
 
 // ---- types ----
@@ -310,7 +323,7 @@ export interface CheckHistory {
   confirm_quorum: number;
   uptime: Record<"24h" | "7d" | "30d", { percent: number | null; coverage: number }>;
   series: { t: string; total: number; failed: number; avg_ms: number; max_ms: number; down_pct: number }[];
-  recent_failures: { ts: string; agent: string; error: string; steps?: { name: string; ok: boolean; status?: number; ms: number; error?: string }[] }[];
+  recent_failures: { ts: string; agent: string; error: string; steps?: { name: string; ok: boolean; status?: number; ms: number; error?: string }[]; screenshot?: string }[];
   gaps: { agent: string; from: string; to: string; dropped: number }[];
 }
 

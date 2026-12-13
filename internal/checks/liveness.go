@@ -82,9 +82,16 @@ func MaintenanceHandler(st *tenancy.Store) timerq.Handler {
 		}
 		// Expired change events go once a day. A failure is retried with the next run and does not hold up the rest.
 		if time.Since(lastPurge) >= 24*time.Hour {
+			failed := false
 			if _, err := st.PurgeChangeEvents(ctx); err != nil {
 				slog.Error("purging expired change events", "err", err)
-			} else {
+				failed = true
+			}
+			if _, err := st.PurgeCheckArtifacts(ctx); err != nil {
+				slog.Error("purging expired check artifacts", "err", err)
+				failed = true
+			}
+			if !failed {
 				lastPurge = time.Now()
 			}
 		}
