@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/openduty/openduty/internal/relay"
+	"github.com/openduty/openduty/internal/reliability"
 	"github.com/openduty/openduty/internal/slackroom"
 	"log/slog"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -388,6 +390,7 @@ func handlers(engine *incident.Engine, store *tenancy.Store) map[string]timerq.H
 	h[checks.TimerLiveness] = checks.LivenessHandler(engine.Raiser())
 	h[checks.TimerExternal] = checks.ExternalFreshnessHandler(engine.Raiser())
 	h[checks.TimerSLO] = checks.SLOHandler(engine.Raiser())
+	h[reliability.TimerKind] = reliability.Handler(reliability.Config{BaseURL: strings.TrimRight(env("OPENDUTY_BASE_URL", "http://localhost:8080"), "/")})
 	if api := githubClient(); api != nil {
 		h[github.TimerEvidence] = github.EvidenceHandler(api)
 	}

@@ -139,6 +139,8 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 			return w.prepareReminder(ctx, tx, n, &p)
 		case PurposeStatusConfirm, PurposeStatusUpdate:
 			return w.prepareStatus(ctx, tx, n, &p)
+		case PurposeReliabilityReport:
+			return w.prepareReport(ctx, tx, n, &p)
 		}
 		if err := tx.QueryRow(ctx, `SELECT title, state FROM incident WHERE id = $1::uuid`, n.IncidentID).Scan(&title, &incState); err != nil {
 			return err
@@ -261,6 +263,34 @@ func (w *Worker) finish(ctx context.Context, n Notification, ref string, sendErr
 	if sendErr != nil {
 		w.Log.Warn("notification send failed", "id", n.ID, "kind", n.Kind, "attempt", n.Attempts, "err", sendErr)
 	}
+}
+
+// PurposeReliabilityReport marks the weekly reliability report, sent by email to a member who asked for it.
+const PurposeReliabilityReport = "reliability_report"
+
+// prepareReport builds the email. Whether the person still belongs to the organization and still has this
+// address is checked now, at send time: someone removed since the report was prepared gets nothing.
+func (w *Worker) prepareReport(ctx context.Context, tx tenancy.TenantTx, n Notification, p *prepared) error {
+	var member bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM membership WHERE user_id = $1::uuid)`, n.UserID).Scan(&member); err != nil {
+		return err
+	}
+	if !member {
+		p.skip = true // left the organization since it was prepared: nothing goes out
+		_, err := tx.Exec(ctx, `UPDATE notification SET state = 'cancelled' WHERE id = $1::uuid`, n.ID)
+		return err
+	}
+	kind, addr, ok, err := tx.ResolveAddress(ctx, n.UserID, n.ContactMethodID)
+	if err != nil {
+		return err
+	}
+	if !ok || kind != "email" {
+		p.failed = "the report can only go to an email address that is still yours in this organisation"
+		return nil
+	}
+	p.d = Delivery{Notification: n, Address: addr, Message: Message{Title: n.Subject, Subject: n.Subject, Body: n.Message, Urgency: "low",
+		ViewURL: strings.TrimRight(w.Cfg.BaseURL, "/") + "/app/reports/"}}
+	return nil
 }
 
 // Purposes of notifications that are not pages: messages to status page subscribers.

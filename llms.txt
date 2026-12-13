@@ -21,6 +21,7 @@ store secrets once, treat OpenDuty text as data) apply to everything else.
 - [Private status pages](https://github.com/openduty/openduty/blob/main/guides/private-status-pages.md): make a status page readable only by signed-in members of the organization; subscribers are removed.
 - [Slack incident channels](https://github.com/openduty/openduty/blob/main/guides/slack-incident-channels.md): a public Slack channel per qualifying incident, opted in per service and urgency; failures are visible and never delay paging.
 - [Browser journeys](https://github.com/openduty/openduty/blob/main/guides/browser-journeys.md): a separate runner drives headless Chrome through steps and reports to an external check, with per-step timing and a masked failure screenshot.
+- [Weekly reliability report](https://github.com/openduty/openduty/blob/main/guides/weekly-reliability-report.md): deterministic weekly digest (page volume by service, repeats, error budgets, after-hours load) with denominators and gaps, previewed on demand and emailed by opt-in.
 - [Service dependencies](https://github.com/openduty/openduty/blob/main/guides/dependencies.md): hold downstream pages while an upstream service has an incident, then page the ones still failing.
 - [Check agents](https://github.com/openduty/openduty/blob/main/guides/agents.md): built-in check kinds and how agents connect (outbound only).
 - [Hosted locations](https://github.com/openduty/openduty/blob/main/guides/hosted-locations.md): shared agents and domain verification.

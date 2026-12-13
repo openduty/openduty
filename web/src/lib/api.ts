@@ -366,3 +366,31 @@ export interface HostedLocation { slug: string; name: string; enabled: boolean; 
 export interface HostedLocations { locations: HostedLocation[]; max_enabled: number }
 export interface HostedDomain { domain: string; verified: boolean; verified_at?: string | null; record_type: string; record_name: string; record_value: string }
 export interface HostedDomains { domains: HostedDomain[]; required: boolean; max: number }
+
+// ---- weekly reliability report ----
+export interface ReliabilityTotals {
+  alerts: number; incidents: number; paged: number; high_urgency: number; self_cleared: number; after_hours: number;
+  still_open: number; resolved: number; resolved_paged: number; acknowledged_paged: number;
+  mttr_median_seconds: number | null; mtta_median_seconds: number | null;
+}
+export interface ReliabilityReport {
+  period: { from: string; to: string; time_zone: string };
+  totals: ReliabilityTotals;
+  previous?: ReliabilityTotals;
+  services: ({ id: string; name: string; archived?: boolean; share_of_pages: number; note?: string } & ReliabilityTotals)[];
+  repeats: { service_id: string; service: string; title: string; count: number; count_previous_period: number; incident_ids: string[]; first: string; last: string }[];
+  slos: { id: string; name: string; check: string; target: number; window_days: number; events: number; failed: number; sli: number | null; budget_remaining: number | null; met: boolean | null }[];
+  missing: string[];
+  definitions: string[];
+}
+export interface ReliabilityPreview {
+  report: ReliabilityReport;
+  text: string;
+  people?: { id: string; name: string; incidents_paged: number; night_incidents_paged: number; acknowledged: number; resolved: number; on_call_hours: number }[];
+}
+export interface ReliabilitySettings {
+  schedule: { enabled: boolean; weekday: number; hour: number; time_zone: string; last_period_end?: string };
+  subscribed: boolean;
+  contact_method_id: string;
+  recipients: number;
+}

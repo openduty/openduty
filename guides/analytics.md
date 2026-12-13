@@ -53,3 +53,5 @@ GET /api/v1/analytics?from=2026-06-01T00:00:00Z&to=2026-07-01T00:00:00Z
 `days` (1 to 366) means "up to now"; otherwise give `from` and `to` as RFC 3339 times (defaults: the
 last 30 days). The reply has `summary`, `daily`, `services` and `people`. Durations are in seconds, and
 an average with nothing to average is `null` rather than zero.
+
+For a weekly digest that adds repeats, error budgets and after-hours load, see the [weekly reliability report](weekly-reliability-report.md).
