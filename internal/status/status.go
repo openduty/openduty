@@ -92,8 +92,13 @@ func (s *Server) HostHandler(next http.Handler, primaryHost string) http.Handler
 			if s.hostSubscribe(w, r, h) {
 				return
 			}
+			asJSON := strings.HasSuffix(r.URL.Path, "/json") || r.URL.Path == "/json"
 			if page, ok, err := s.load(r.Context(), "", h); err == nil && ok {
-				s.write(w, r, page, strings.HasSuffix(r.URL.Path, "/json") || r.URL.Path == "/json")
+				s.write(w, r, page, asJSON, false)
+				return
+			}
+			// A members-only page answers here too, but only to a signed-in member of its organization.
+			if s.private(w, r, "", h, asJSON, true) {
 				return
 			}
 		}
@@ -108,9 +113,26 @@ func hostOnly(h string) string {
 	return h
 }
 
+// Querier is what the loaders read through: the pool for public pages, a tenant transaction for the
+// signed-in view of a members-only page.
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// LoadPage reads one page of the transaction's organization by id, for the signed-in view. The
+// caller decides whether the person may see it; nothing here checks that.
+func LoadPage(ctx context.Context, q Querier, pageID string) (Page, bool, error) {
+	return load(ctx, q, "", "", &pageID, false)
+}
+
 func (s *Server) load(ctx context.Context, slug, host string) (Page, bool, error) {
+	return load(ctx, s.Pool, slug, host, nil, len(s.Secret) > 0)
+}
+
+func load(ctx context.Context, q Querier, slug, host string, page *string, subscribe bool) (Page, bool, error) {
 	var p Page
-	rows, err := s.Pool.Query(ctx, `SELECT title, coalesce(component,''), coalesce(status,''), sort_order FROM public_status($1, $2)`, slug, host)
+	rows, err := q.Query(ctx, `SELECT title, coalesce(component,''), coalesce(status,''), sort_order FROM public_status($1, $2, $3::uuid)`, slug, host, page)
 	if err != nil {
 		return p, false, err
 	}
@@ -130,8 +152,8 @@ func (s *Server) load(ctx context.Context, slug, host string) (Page, bool, error
 	if err := rows.Err(); err != nil || !found {
 		return p, false, err
 	}
-	if len(s.Secret) > 0 {
-		if err := s.Pool.QueryRow(ctx, `SELECT email, sms FROM public_subscribe_options($1, $2)`, slug, host).Scan(&p.SubEmail, &p.SubSMS); err != nil && err != pgx.ErrNoRows {
+	if subscribe && page == nil {
+		if err := q.QueryRow(ctx, `SELECT email, sms FROM public_subscribe_options($1, $2)`, slug, host).Scan(&p.SubEmail, &p.SubSMS); err != nil && err != pgx.ErrNoRows {
 			return p, false, err
 		}
 		p.SubAction = "/subscribe"
@@ -147,13 +169,13 @@ func (s *Server) load(ctx context.Context, slug, host string) (Page, bool, error
 			p.Overall = "degraded"
 		}
 	}
-	if err := s.loadDays(ctx, &p, slug, host); err != nil {
+	if err := loadDays(ctx, q, &p, slug, host, page); err != nil {
 		return p, false, err
 	}
-	if err := s.loadMaintenance(ctx, &p, slug, host); err != nil {
+	if err := loadMaintenance(ctx, q, &p, slug, host, page); err != nil {
 		return p, false, err
 	}
-	pr, err := s.Pool.Query(ctx, `SELECT title, body, state, started_at, resolved_at FROM public_status_posts($1, $2)`, slug, host)
+	pr, err := q.Query(ctx, `SELECT title, body, state, started_at, resolved_at FROM public_status_posts($1, $2, $3::uuid)`, slug, host, page)
 	if err != nil {
 		return p, false, err
 	}
@@ -168,8 +190,8 @@ func (s *Server) load(ctx context.Context, slug, host string) (Page, bool, error
 	return p, true, pr.Err()
 }
 
-func (s *Server) loadDays(ctx context.Context, p *Page, slug, host string) error {
-	rows, err := s.Pool.Query(ctx, `SELECT component, status FROM public_status_days($1, $2)`, slug, host)
+func loadDays(ctx context.Context, q Querier, p *Page, slug, host string, page *string) error {
+	rows, err := q.Query(ctx, `SELECT component, status FROM public_status_days($1, $2, $3::uuid)`, slug, host, page)
 	if err != nil {
 		return err
 	}
@@ -193,8 +215,8 @@ func (s *Server) loadDays(ctx context.Context, p *Page, slug, host string) error
 // loadMaintenance lists current and upcoming windows (next 14 days) and marks
 // components inside one as "maintenance". Planned work is not an outage, so it
 // does not make the overall status worse.
-func (s *Server) loadMaintenance(ctx context.Context, p *Page, slug, host string) error {
-	rows, err := s.Pool.Query(ctx, `SELECT component, starts_at, ends_at, recurrence, repeat_until, timezone, public_note FROM public_maintenance($1, $2)`, slug, host)
+func loadMaintenance(ctx context.Context, q Querier, p *Page, slug, host string, page *string) error {
+	rows, err := q.Query(ctx, `SELECT component, starts_at, ends_at, recurrence, repeat_until, timezone, public_note FROM public_maintenance($1, $2, $3::uuid)`, slug, host, page)
 	if err != nil {
 		return err
 	}
@@ -236,19 +258,86 @@ func (s *Server) loadMaintenance(ctx context.Context, p *Page, slug, host string
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
+	asJSON := strings.HasSuffix(r.URL.Path, "/json")
 	page, ok, err := s.load(r.Context(), slug, "")
 	if err != nil {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	if !ok {
-		http.NotFound(w, r)
+		if !s.private(w, r, slug, "", asJSON, false) {
+			notFound(w)
+		}
 		return
 	}
-	s.write(w, r, page, strings.HasSuffix(r.URL.Path, "/json"))
+	s.write(w, r, page, asJSON, false)
 }
 
-func (s *Server) write(w http.ResponseWriter, r *http.Request, p Page, asJSON bool) {
+// notFound is the answer for a page that does not exist and for a members-only page the visitor may
+// not read, so the two cannot be told apart. It is never cached.
+func notFound(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	http.Error(w, "404 page not found", http.StatusNotFound)
+}
+
+// private serves a published members-only page to a signed-in member of its organization. It reports
+// whether it wrote the response. A browser cannot send the session token on a plain link, so people
+// read the page inside the app; this path is for API clients and scripts that send a bearer token.
+// Anyone else (no token, an expired or revoked one, a member of another organization, a person
+// removed from this one) gets the same answer as a page that does not exist, except on a custom
+// domain, where the host already shows there is a page: there the answer is 401.
+func (s *Server) private(w http.ResponseWriter, r *http.Request, slug, host string, asJSON, onHost bool) bool {
+	if s.Store == nil {
+		return false
+	}
+	var pageID, orgID string
+	if err := s.Pool.QueryRow(r.Context(), `SELECT page_id::text, org_id::text FROM status_private_target($1, $2)`, slug, host).Scan(&pageID, &orgID); err != nil {
+		return false // no such members-only page
+	}
+	deny := func() bool {
+		w.Header().Set("Cache-Control", "no-store")
+		if onHost {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="status"`)
+			http.Error(w, "this status page is for members: sign in to OpenDuty and send your session token", http.StatusUnauthorized)
+		} else {
+			http.Error(w, "404 page not found", http.StatusNotFound)
+		}
+		return true
+	}
+	h := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(h) < 8 || !strings.EqualFold(h[:7], "bearer ") {
+		return deny()
+	}
+	userID, err := s.Store.ResolveSession(r.Context(), strings.TrimSpace(h[7:]))
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return true
+	}
+	if userID == "" {
+		return deny()
+	}
+	var page Page
+	var found bool
+	err = s.Store.InTenant(r.Context(), orgID, userID, func(tx tenancy.TenantTx) error {
+		role, err := tx.RoleOf(r.Context(), userID)
+		if err != nil || role == "" {
+			return err
+		}
+		page, found, err = LoadPage(r.Context(), tx, pageID)
+		return err
+	})
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return true
+	}
+	if !found {
+		return deny()
+	}
+	s.write(w, r, page, asJSON, true)
+	return true
+}
+
+func (s *Server) write(w http.ResponseWriter, r *http.Request, p Page, asJSON, private bool) {
 	var body []byte
 	ctype := "text/html; charset=utf-8"
 	if asJSON {
@@ -267,7 +356,14 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, p Page, asJSON bo
 	}
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "public, max-age="+strconv.Itoa(int(age.Seconds())))
+	if private {
+		// For one signed-in person: no shared cache or proxy may keep it, and a different token must
+		// never be answered from a copy made for another.
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Vary", "Authorization")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age="+strconv.Itoa(int(age.Seconds())))
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(http.StatusNotModified)

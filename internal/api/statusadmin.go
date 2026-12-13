@@ -8,12 +8,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/openduty/openduty/internal/redact"
+	"github.com/openduty/openduty/internal/status"
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
 func (s *Server) statusRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/status-pages", s.with(tenancy.ActionRead, s.listStatusPages))
 	mux.HandleFunc("PATCH /api/v1/status-pages/{id}", s.with(tenancy.ActionManage, s.updateStatusPage))
+	mux.HandleFunc("GET /api/v1/status-pages/{id}/view", s.with(tenancy.ActionRead, s.viewStatusPage))
 	mux.HandleFunc("DELETE /api/v1/status-pages/{id}", s.with(tenancy.ActionManage, s.deleteStatusPage))
 	mux.HandleFunc("DELETE /api/v1/status-pages/{id}/components/{service}", s.with(tenancy.ActionManage, s.removeStatusComponent))
 	mux.HandleFunc("DELETE /api/v1/status-pages/{id}/domains/{host}", s.with(tenancy.ActionManage, s.removeStatusDomain))
@@ -33,13 +35,20 @@ func (s *Server) createStatusPage(ctx context.Context, tx tenancy.TenantTx, _ st
 	var in struct {
 		Slug, Title string
 		Published   bool
+		Audience    string
 	}
 	if err := decodeBody(r, &in); err != nil || in.Slug == "" || in.Title == "" {
 		return nil, 0, bad("slug and title are required")
 	}
+	if in.Audience == "" {
+		in.Audience = "public"
+	}
+	if in.Audience != "public" && in.Audience != "members" {
+		return nil, 0, bad("audience must be public or members")
+	}
 	var id string
-	if err := tx.QueryRow(ctx, `INSERT INTO status_page (org_id, slug, title, published) VALUES ($1::uuid,$2,$3,$4) RETURNING id::text`,
-		tx.OrgID(), in.Slug, in.Title, in.Published).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO status_page (org_id, slug, title, published, audience) VALUES ($1::uuid,$2,$3,$4,$5) RETURNING id::text`,
+		tx.OrgID(), in.Slug, in.Title, in.Published, in.Audience).Scan(&id); err != nil {
 		return nil, 0, bad("could not create page (slug must be lowercase letters, digits and dashes, and unused)")
 	}
 	return map[string]any{"id": id}, http.StatusCreated, nil
@@ -127,13 +136,17 @@ func (s *Server) listStatusPages(ctx context.Context, tx tenancy.TenantTx, _ str
 		ResolvedAt *time.Time `json:"resolved_at"`
 	}
 	type page struct {
-		ID         string `json:"id"`
-		Slug       string `json:"slug"`
-		Title      string `json:"title"`
-		Published  bool   `json:"published"`
-		Components []comp `json:"components"`
-		Domains    []dom  `json:"domains"`
-		Posts      []post `json:"posts"`
+		ID        string `json:"id"`
+		Slug      string `json:"slug"`
+		Title     string `json:"title"`
+		Published bool   `json:"published"`
+		// Audience is public, or members: only signed-in members of the organization. AudienceCount is
+		// how many people that is today (the preview of who would be able to read a members-only page).
+		Audience      string `json:"audience"`
+		AudienceCount int    `json:"audience_count"`
+		Components    []comp `json:"components"`
+		Domains       []dom  `json:"domains"`
+		Posts         []post `json:"posts"`
 		// Subscriptions: which forms the public page offers, and how many people are subscribed.
 		Subscriptions struct {
 			Email     bool `json:"email"`
@@ -144,13 +157,14 @@ func (s *Server) listStatusPages(ctx context.Context, tx tenancy.TenantTx, _ str
 	}
 	pages := []*page{}
 	byID := map[string]*page{}
-	rows, err := tx.Query(ctx, `SELECT id::text, slug, title, published, subscribe_email, subscribe_sms FROM status_page ORDER BY created_at`)
+	rows, err := tx.Query(ctx, `SELECT id::text, slug, title, published, subscribe_email, subscribe_sms, audience,
+	       CASE WHEN audience = 'members' THEN (SELECT count(*) FROM membership)::int ELSE 0 END FROM status_page ORDER BY created_at`)
 	if err != nil {
 		return nil, 0, err
 	}
 	for rows.Next() {
 		p := &page{Components: []comp{}, Domains: []dom{}, Posts: []post{}}
-		if err := rows.Scan(&p.ID, &p.Slug, &p.Title, &p.Published, &p.Subscriptions.Email, &p.Subscriptions.SMS); err != nil {
+		if err := rows.Scan(&p.ID, &p.Slug, &p.Title, &p.Published, &p.Subscriptions.Email, &p.Subscriptions.SMS, &p.Audience, &p.AudienceCount); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}
@@ -231,16 +245,83 @@ func (s *Server) listStatusPages(ctx context.Context, tx tenancy.TenantTx, _ str
 	return map[string]any{"status_pages": pages, "single_org_urls": s.StatusSingleOrg, "subscribers_available": s.StatusSubscribers}, http.StatusOK, nil
 }
 
-func (s *Server) updateStatusPage(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
-	var in struct{ Title string }
-	if err := decodeBody(r, &in); err != nil || strings.TrimSpace(in.Title) == "" || len(in.Title) > 200 {
+// updateStatusPage renames a page and/or changes who may read it. Making a page members-only removes
+// its subscribers (they are people outside the organization, and the page no longer reaches them):
+// when there are any the request must say so with confirm_remove_subscribers, so nobody loses a list
+// by accident. Their queued messages go with them.
+func (s *Server) updateStatusPage(ctx context.Context, tx tenancy.TenantTx, userID string, r *http.Request) (any, int, error) {
+	var in struct {
+		Title                    *string
+		Audience                 *string
+		ConfirmRemoveSubscribers bool `json:"confirm_remove_subscribers"`
+	}
+	if err := decodeBody(r, &in); err != nil || (in.Title == nil && in.Audience == nil) {
+		return nil, 0, bad("title and/or audience is required")
+	}
+	if in.Title != nil && (strings.TrimSpace(*in.Title) == "" || len(*in.Title) > 200) {
 		return nil, 0, bad("title is required (at most 200 characters)")
 	}
-	tag, err := tx.Exec(ctx, `UPDATE status_page SET title = $2 WHERE id = $1::uuid`, r.PathValue("id"), in.Title)
-	if err != nil || tag.RowsAffected() == 0 {
+	if in.Audience != nil && *in.Audience != "public" && *in.Audience != "members" {
+		return nil, 0, bad("audience must be public or members")
+	}
+	id := r.PathValue("id")
+	var oldAudience string
+	if err := tx.QueryRow(ctx, `SELECT audience FROM status_page WHERE id = $1::uuid FOR UPDATE`, id).Scan(&oldAudience); err != nil {
 		return nil, 0, notFound("page not found")
 	}
-	return map[string]string{"status": "updated"}, http.StatusOK, nil
+	removed := 0
+	if in.Audience != nil && *in.Audience == "members" && oldAudience != "members" {
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM status_subscriber WHERE page_id = $1::uuid`, id).Scan(&n); err != nil {
+			return nil, 0, err
+		}
+		if n > 0 && !in.ConfirmRemoveSubscribers {
+			return nil, 0, conflict("this page has subscribers; a members-only page has none, so they would be removed: send confirm_remove_subscribers=true to go ahead")
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM status_subscriber WHERE page_id = $1::uuid`, id)
+		if err != nil {
+			return nil, 0, err
+		}
+		removed = int(tag.RowsAffected())
+		if _, err := tx.Exec(ctx, `UPDATE status_page SET subscribe_email = false, subscribe_sms = false WHERE id = $1::uuid`, id); err != nil {
+			return nil, 0, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE status_page SET title = coalesce($2, title), audience = coalesce($3, audience) WHERE id = $1::uuid`, id, in.Title, in.Audience); err != nil {
+		return nil, 0, err
+	}
+	if in.Audience != nil && *in.Audience != oldAudience {
+		if err := tx.Audit(ctx, "user:"+userID, "status_page.audience", id, map[string]any{"from": oldAudience, "to": *in.Audience, "subscribers_removed": removed}); err != nil {
+			return nil, 0, err
+		}
+	}
+	return map[string]any{"status": "updated", "subscribers_removed": removed}, http.StatusOK, nil
+}
+
+// viewStatusPage is what a signed-in member reads: the page exactly as visitors would see it, plus
+// who may. A members-only page that is published is open to every member; anything else (a draft, or
+// a public page, which has its own address) is for administrators, as a preview.
+func (s *Server) viewStatusPage(ctx context.Context, tx tenancy.TenantTx, userID string, r *http.Request) (any, int, error) {
+	var published bool
+	var audience, slug string
+	if err := tx.QueryRow(ctx, `SELECT published, audience, slug FROM status_page WHERE id = $1::uuid`, r.PathValue("id")).Scan(&published, &audience, &slug); err != nil {
+		return nil, 0, notFound("page not found")
+	}
+	role, err := tx.RoleOf(ctx, userID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !(published && audience == "members") && !tenancy.Can(role, tenancy.ActionManage) {
+		return nil, 0, notFound("page not found")
+	}
+	page, ok, err := status.LoadPage(ctx, tx, r.PathValue("id"))
+	if err != nil {
+		return nil, 0, err
+	}
+	if !ok {
+		return nil, 0, notFound("page not found")
+	}
+	return map[string]any{"page": page, "audience": audience, "published": published, "slug": slug, "preview": !(published && audience == "members")}, http.StatusOK, nil
 }
 
 func (s *Server) deleteStatusPage(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {

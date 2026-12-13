@@ -304,16 +304,20 @@ func (w *Worker) prepareStatus(ctx context.Context, tx tenancy.TenantTx, n Notif
 	}
 	var channel, addr, slug string
 	var confirmed, published bool
+	var audience string
 	var domain *string
-	err := tx.QueryRow(ctx, `SELECT s.channel, s.address, s.confirmed_at IS NOT NULL, sp.published, sp.slug,
+	err := tx.QueryRow(ctx, `SELECT s.channel, s.address, s.confirmed_at IS NOT NULL, sp.published, sp.audience, sp.slug,
 	        (SELECT d.hostname FROM custom_domain d WHERE d.page_id = sp.id AND d.org_id = sp.org_id AND d.cert_state = 'issued' ORDER BY d.hostname LIMIT 1)
 	   FROM status_subscriber s JOIN status_page sp ON sp.id = s.page_id AND sp.org_id = s.org_id
-	  WHERE s.id = $1::uuid`, n.SubscriberID).Scan(&channel, &addr, &confirmed, &published, &slug, &domain)
+	  WHERE s.id = $1::uuid`, n.SubscriberID).Scan(&channel, &addr, &confirmed, &published, &audience, &slug, &domain)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cancel() // unsubscribed
 	}
 	if err != nil {
 		return err
+	}
+	if audience != "public" {
+		return cancel() // the page became members-only: nothing goes to people outside the organization
 	}
 	if n.Purpose == PurposeStatusConfirm && confirmed {
 		return cancel() // already confirmed through an earlier message

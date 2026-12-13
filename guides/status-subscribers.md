@@ -68,3 +68,5 @@ subscriber unsubscribes or you remove them.
 - No per-component subscriptions: a subscriber hears about every update on the page.
 - No webhook, RSS or Slack subscribers.
 - Updates are not re-sent when a delivery fails after its retries.
+
+Subscriptions are for public pages. A [members-only page](private-status-pages.md) has no subscribers.

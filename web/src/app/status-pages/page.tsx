@@ -1,7 +1,8 @@
 "use client";
 
-import { ExternalLink, Globe, Plus, Trash2, Users } from "lucide-react";
+import { ExternalLink, Globe, Lock, Plus, Trash2, Users } from "lucide-react";
 import { useState } from "react";
+import Link from "next/link";
 import useSWR from "swr";
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, Textarea, useToast } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
@@ -17,7 +18,7 @@ export default function StatusPages() {
   const { data, error, mutate } = useSWR<{ status_pages: StatusPage[]; single_org_urls: boolean; subscribers_available: boolean }>("/status-pages", fetcher, { refreshInterval: 20000 });
   const { data: svc } = useSWR<{ services: Service[] }>("/services", fetcher);
   const [open, setOpen] = useState(false);
-  const [f, setF] = useState({ slug: "", title: "" });
+  const [f, setF] = useState({ slug: "", title: "", audience: "public" });
   const [err, setErr] = useState<unknown>(null);
   const toast = useToast();
 
@@ -43,12 +44,18 @@ export default function StatusPages() {
       <Modal open={open} onClose={() => setOpen(false)} title="New status page">
         <form className="space-y-4" onSubmit={async (e) => {
           e.preventDefault(); setErr(null);
-          try { await api("POST", "/status-pages", { slug: f.slug, title: f.title }); setOpen(false); setF({ slug: "", title: "" }); mutate(); }
+          try { await api("POST", "/status-pages", { slug: f.slug, title: f.title, audience: f.audience }); setOpen(false); setF({ slug: "", title: "", audience: "public" }); mutate(); }
           catch (x) { setErr(x); }
         }}>
           {err !== null && <ErrorNote error={err} />}
           <Field label="Title">{(id) => <Input id={id} required value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder="Acme Status" />}</Field>
           <Field label="Address" hint="Lowercase letters, digits and dashes. It starts unpublished.">{(id) => <Input id={id} required pattern="[a-z0-9\-]+" value={f.slug} onChange={(e) => setF({ ...f, slug: e.target.value })} placeholder="acme" />}</Field>
+          <Field label="Who can read it" hint="Members-only pages need a signed-in member of this organization, and have no subscribers.">{(id) => (
+            <Select id={id} value={f.audience} onChange={(e) => setF({ ...f, audience: e.target.value })}>
+              <option value="public">Anyone with the link</option>
+              <option value="members">Signed-in members of this organization</option>
+            </Select>
+          )}</Field>
           <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button><Button type="submit">Create</Button></div>
         </form>
       </Modal>
@@ -67,14 +74,33 @@ function PageCard({ p, services, singleOrg, subsAvailable, canManage, run }: { p
   const free = services.filter((s) => !p.components.some((c) => c.service_id === s.id));
   const svcName = (id: string) => services.find((s) => s.id === id)?.name ?? "a service";
   const pick = comp.service || free[0]?.id || "";
+  const members = p.audience === "members";
+  // Changing who can read a page is confirmed here, with what it will do spelled out.
+  async function setAudience(to: "public" | "members") {
+    if (to === p.audience) return;
+    const subs = p.subscriptions.confirmed + p.subscriptions.pending;
+    if (to === "members") {
+      const msg = `Make "${p.title}" readable only by signed-in members (${p.audience_count > 0 ? p.audience_count : "all"} people in this organization)? Anonymous visitors, its custom domains and its public address stop working.` +
+        (subs > 0 ? ` Its ${subs} subscriber${subs === 1 ? "" : "s"} will be removed and get no more updates.` : "");
+      if (!confirm(msg)) return;
+      await run("PATCH", base, { audience: "members", confirm_remove_subscribers: subs > 0 }, "Now members only");
+    } else {
+      if (!confirm(`Make "${p.title}" public? Anyone with the link will be able to read it${p.published ? ", right away" : " once it is published"}.`)) return;
+      await run("PATCH", base, { audience: "public" }, "Now public");
+    }
+  }
 
   return (
     <Card>
       <CardHeader
-        title={<span className="flex items-center gap-2">{p.title}<Badge tone={p.published ? "green" : "slate"}>{p.published ? "Published" : "Draft"}</Badge></span>}
-        subtitle={url ? <a className="inline-flex items-center gap-1 text-brand-600 hover:underline" href={url} target="_blank" rel="noreferrer">{url}<ExternalLink className="h-3 w-3" aria-hidden /></a> : "Add a custom domain to get a public address."}
+        title={<span className="flex items-center gap-2">{p.title}<Badge tone={p.published ? "green" : "slate"}>{p.published ? "Published" : "Draft"}</Badge>{members && <Badge tone="blue"><Lock className="mr-1 inline h-3 w-3" aria-hidden />Members only</Badge>}</span>}
+        subtitle={members ? <Link className="inline-flex items-center gap-1 text-brand-600 hover:underline" href={`/status-pages/view/?id=${p.id}`}>Open the members view</Link> : url ? <a className="inline-flex items-center gap-1 text-brand-600 hover:underline" href={url} target="_blank" rel="noreferrer">{url}<ExternalLink className="h-3 w-3" aria-hidden /></a> : "Add a custom domain to get a public address."}
         action={canManage && (
           <div className="flex gap-2">
+            <Select aria-label="Who can read this page" value={p.audience} onChange={(e) => setAudience(e.target.value as "public" | "members")}>
+              <option value="public">Public</option>
+              <option value="members">Members only</option>
+            </Select>
             <Button variant="secondary" onClick={() => { const t = prompt("Page title", p.title); if (t?.trim()) run("PATCH", base, { title: t }); }}>Rename</Button>
             <Button variant="secondary" onClick={() => run("POST", `${base}/publish`, { published: !p.published }, p.published ? "Unpublished" : "Published")}>{p.published ? "Unpublish" : "Publish"}</Button>
             <Button variant="ghost" aria-label={`Delete ${p.title}`} onClick={() => { if (confirm(`Delete "${p.title}", its updates and domains? The public page disappears.`)) run("DELETE", base, undefined, "Deleted"); }}><Trash2 className="h-4 w-4" /></Button>
@@ -118,12 +144,16 @@ function PageCard({ p, services, singleOrg, subsAvailable, canManage, run }: { p
           )}
           <p className="mt-2 text-xs text-slate-500">Point the hostname at this server and terminate TLS in front of it. The certificate state is informational.</p>
 
-          <Subscribers p={p} base={base} available={subsAvailable} canManage={canManage} run={run} />
+          {members ? (
+            <p className="mt-6 text-xs text-slate-500"><Lock className="mr-1 inline h-3 w-3" aria-hidden />Members-only pages have no subscribers. {p.audience_count} {p.audience_count === 1 ? "person" : "people"} in this organization can read it, signed in.</p>
+          ) : (
+            <Subscribers p={p} base={base} available={subsAvailable} canManage={canManage} run={run} />
+          )}
         </section>
 
         <section aria-label="Updates">
           <h3 className="mb-2 text-sm font-semibold">Updates</h3>
-          <p className="mb-2 text-xs text-slate-500">Everything written here is public once the page is published. Credentials are removed automatically, but do not rely on that.</p>
+          <p className="mb-2 text-xs text-slate-500">{members ? "Everything written here is visible to every signed-in member once the page is published." : "Everything written here is public once the page is published."} Credentials are removed automatically, but do not rely on that.</p>
           <form className="mb-4 space-y-2" onSubmit={async (e) => { e.preventDefault(); if (await run("POST", `${base}/posts`, post, "Update posted")) setPost({ title: "", body: "", state: "investigating" }); }}>
             <Input aria-label="Update title" required placeholder="Elevated errors on checkout" value={post.title} onChange={(e) => setPost({ ...post, title: e.target.value })} />
             <Textarea aria-label="Update details" rows={2} placeholder="What customers should know" value={post.body} onChange={(e) => setPost({ ...post, body: e.target.value })} />

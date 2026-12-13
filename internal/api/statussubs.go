@@ -24,10 +24,11 @@ func cut(s string, n int) string {
 func notifySubscribers(ctx context.Context, tx tenancy.TenantTx, pageID, postID string) error {
 	var pageTitle, title, body, state string
 	var published bool
-	err := tx.QueryRow(ctx, `SELECT sp.title, sp.published, p.title, p.body, p.state FROM status_post p
+	var audience string
+	err := tx.QueryRow(ctx, `SELECT sp.title, sp.published, sp.audience, p.title, p.body, p.state FROM status_post p
 	                          JOIN status_page sp ON sp.id = p.page_id AND sp.org_id = p.org_id
-	                         WHERE p.id = $2::uuid AND p.page_id = $1::uuid`, pageID, postID).Scan(&pageTitle, &published, &title, &body, &state)
-	if err != nil || !published {
+	                         WHERE p.id = $2::uuid AND p.page_id = $1::uuid`, pageID, postID).Scan(&pageTitle, &published, &audience, &title, &body, &state)
+	if err != nil || !published || audience != "public" {
 		return err
 	}
 	label := stageLabel[state]
@@ -49,6 +50,13 @@ func (s *Server) setSubscriptions(ctx context.Context, tx tenancy.TenantTx, _ st
 	var in struct{ Email, SMS *bool }
 	if err := decodeBody(r, &in); err != nil || (in.Email == nil && in.SMS == nil) {
 		return nil, 0, bad("email and/or sms (true|false) is required")
+	}
+	var audience string
+	if err := tx.QueryRow(ctx, `SELECT audience FROM status_page WHERE id = $1::uuid`, r.PathValue("id")).Scan(&audience); err != nil {
+		return nil, 0, notFound("page not found")
+	}
+	if audience != "public" && ((in.Email != nil && *in.Email) || (in.SMS != nil && *in.SMS)) {
+		return nil, 0, conflict("a members-only page has no subscribers: make the page public to offer subscriptions")
 	}
 	var email, sms bool
 	err := tx.QueryRow(ctx, `UPDATE status_page SET subscribe_email = coalesce($2, subscribe_email), subscribe_sms = coalesce($3, subscribe_sms)
