@@ -46,6 +46,41 @@ jobs:
       - name: UI unit tests
         run: node --test web/test/*.test.mjs
 
+  terraform-provider:
+    # The provider is its own Go module and talks to the REST API only. This runs the acceptance tests with a real
+    # terraform against a server built from this commit, on a database created just for the run.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: openduty
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - name: Create the database roles
+        run: |
+          PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d openduty -v ON_ERROR_STOP=1 \
+            -v owner_pw=ownerpw -v app_pw=apppw -v claim_pw=claimpw -f deploy/bootstrap.sql
+      - run: cd terraform-provider-openduty && go vet ./... && go test -count=1 ./...
+      - name: Acceptance tests
+        env:
+          PG_ADMIN_CMD: env PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1
+          PG_HOST_PORT: 127.0.0.1:5432
+          OWNER_PW: ownerpw
+          APP_PW: apppw
+          CLAIM_PW: claimpw
+        run: terraform-provider-openduty/scripts/acceptance.sh
+
   vulncheck:
     # One scan per release artifact, against the linked binary, so a
     # vulnerability in code an artifact does not contain cannot fail another.

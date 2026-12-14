@@ -532,6 +532,9 @@ func (s *Server) createPolicy(ctx context.Context, tx tenancy.TenantTx, _ string
 		if st.TargetKind != "user" && st.TargetKind != "schedule" {
 			return nil, 0, bad(fmt.Sprintf("step %d: target_kind must be user or schedule", i))
 		}
+		if err := checkStepTarget(ctx, tx, i, st.TargetKind, st.TargetID); err != nil {
+			return nil, 0, err
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO escalation_step (org_id, policy_id, step_index, delay_seconds, target_kind, target_id)
 		                            VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6::uuid)`, tx.OrgID(), id, i, st.DelaySeconds, st.TargetKind, st.TargetID); err != nil {
 			return nil, 0, bad(fmt.Sprintf("step %d is invalid", i))

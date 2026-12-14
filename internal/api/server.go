@@ -157,6 +157,7 @@ func (s *Server) Handler() http.Handler {
 	s.proposalRoutes(mux)
 	s.similarRoutes(mux)
 	s.relatedRoutes(mux)
+	s.policyUpdateRoutes(mux)
 	s.latencyPreviewRoutes(mux)
 	s.openAPIRoutes(mux)
 	if s.Extra != nil {
