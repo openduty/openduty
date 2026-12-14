@@ -15,7 +15,7 @@ only bus. Three binaries: `openduty` (API, UI, timers), `openduty-notify`
 
 ```sh
 OPENDUTY_ADMIN_EMAIL=you@example.com OPENDUTY_ADMIN_PASSWORD='choose-one' docker compose up --build
-open http://localhost:8080/login
+open http://localhost:8080/
 ```
 
 Create an escalation policy and a service with the REST API (see

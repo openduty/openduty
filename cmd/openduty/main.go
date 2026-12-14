@@ -299,7 +299,9 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			// Exact-path UI routes take precedence over the API's catch-all.
 			mux.Handle(ui.Prefix+"/", ui.Handler())
 			(&web.Server{Store: store, Engine: engine, BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"),
-				DisablePasswordLogin: !sso.passwordLogin, SSOLabel: ssoLabel(sso.sso)}).Routes(mux)
+				DisablePasswordLogin: !sso.passwordLogin, SSOLabel: ssoLabel(sso.sso),
+				// The styled app is the entry. The plain pages serve only when asked for, or when this binary has no front-end.
+				Classic: os.Getenv("OPENDUTY_CLASSIC_UI") == "true" || !ui.Available()}).Routes(mux)
 		}
 		mux.Handle("/metrics", metricsAuth(os.Getenv("OPENDUTY_METRICS_TOKEN"), selfmon.MetricsHandler(appPool)))
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {

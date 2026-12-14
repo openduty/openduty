@@ -25,7 +25,7 @@ func newBrowser(t *testing.T, e *env) *browser {
 	ui := httptest.NewServer(mux)
 	t.Cleanup(ui.Close)
 	mux.Handle("/", e.s.Handler())
-	(&web.Server{Store: e.store, Engine: e.s.Engine, BaseURL: ui.URL}).Routes(mux)
+	(&web.Server{Store: e.store, Engine: e.s.Engine, BaseURL: ui.URL, Classic: true}).Routes(mux)
 	jar, _ := cookiejar.New(nil)
 	c := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return &browser{t: t, c: c, base: ui.URL}

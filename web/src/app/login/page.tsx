@@ -7,6 +7,7 @@ import { Button, ErrorNote, Field, Input } from "@/components/ui";
 import { ApiError, fetcher } from "@/lib/api";
 import type { AuthConfig } from "@/lib/api";
 import { exchangeSso, signIn, signInSecondStep } from "@/lib/auth";
+import { safeNext } from "@/lib/signin";
 
 // Only fixed texts are shown for sign-in errors, never anything from the address.
 const ssoErrors: Record<string, string> = {
@@ -21,8 +22,7 @@ const ssoErrors: Record<string, string> = {
 
 // Only same-site paths are honoured, so a crafted link cannot redirect off-site.
 function nextPath(): string {
-  const next = new URLSearchParams(window.location.search).get("next") ?? "";
-  return next.startsWith("/") && !next.startsWith("//") ? next : "/incidents/";
+  return safeNext(new URLSearchParams(window.location.search).get("next"), "/incidents/");
 }
 
 function LoginForm() {
@@ -97,6 +97,7 @@ function LoginForm() {
         <div>
           <p aria-hidden className="font-mono text-3xl font-black tracking-tight text-brand-600 dark:text-brand-500">OPENDUTY</p>
           <h1 className="mt-2 text-sm text-slate-500 dark:text-slate-400">{challenge ? "Two-factor authentication" : "Sign in to continue"}</h1>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Self-hosted on-call and incident paging.</p>
         </div>
         {notice && <p role="alert" className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">{notice}</p>}
         {err !== null && <ErrorNote error={err} />}

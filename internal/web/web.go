@@ -34,6 +34,10 @@ type Server struct {
 
 	// DisablePasswordLogin hides and refuses password sign-in (single sign-on only).
 	DisablePasswordLogin bool
+	// Classic serves these plain pages as the sign-in and incident screens. By default they are not: the styled app is
+	// the entry, and the same addresses redirect to it. Classic is the explicit fallback, for a binary built without
+	// the front-end or for someone who wants pages that need no JavaScript.
+	Classic bool
 	// SSOLabel, when set, offers single sign-on on the login page with this text.
 	SSOLabel string
 }
@@ -49,6 +53,10 @@ func (s *Server) secure() bool { return strings.HasPrefix(s.BaseURL, "https://")
 
 // Routes registers the UI on mux.
 func (s *Server) Routes(mux *http.ServeMux) {
+	if !s.Classic {
+		redirectRoutes(mux)
+		return
+	}
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.loginPost)
 	mux.HandleFunc("POST /login/2fa", s.login2FA)

@@ -429,7 +429,7 @@ func newSSO(t *testing.T, e *env, tweak func(*oidcauth.Config)) *ssoEnv {
 	}
 	e.s.SSO = SSO{Provider: p}
 	mux.Handle("/", e.s.Handler())
-	(&web.Server{Store: e.store, Engine: e.s.Engine, BaseURL: ui.URL, SSOLabel: p.Label()}).Routes(mux)
+	(&web.Server{Store: e.store, Engine: e.s.Engine, BaseURL: ui.URL, Classic: true, SSOLabel: p.Label()}).Routes(mux)
 	jar, _ := cookiejar.New(nil)
 	return &ssoEnv{e: e, idp: idp, web: ui.URL, c: &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
@@ -710,7 +710,7 @@ func TestPlainPagesHonourTheSwitchForPasswords(t *testing.T) {
 	ui := httptest.NewServer(mux)
 	t.Cleanup(ui.Close)
 	mux.Handle("/", e.s.Handler())
-	(&web.Server{Store: e.store, Engine: e.s.Engine, BaseURL: ui.URL, DisablePasswordLogin: true, SSOLabel: "Sign in with Acme"}).Routes(mux)
+	(&web.Server{Store: e.store, Engine: e.s.Engine, BaseURL: ui.URL, Classic: true, DisablePasswordLogin: true, SSOLabel: "Sign in with Acme"}).Routes(mux)
 	b := newBrowserAt(t, ui.URL)
 	if _, body, _ := b.do("GET", "/login", nil, ""); strings.Contains(body, `name="password"`) || !strings.Contains(body, "Sign in with Acme") {
 		t.Fatalf("login page: %s", body)

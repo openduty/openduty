@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import useSWR, { mutate } from "swr";
 import { api, fetcher, session, setUnauthorizedHandler } from "@/lib/api";
 import type { Me } from "@/lib/api";
+import { loginUrl } from "@/lib/signin";
 import { Spinner } from "@/components/ui";
 
 interface AuthCtx {
@@ -55,10 +56,11 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   const token = useSyncExternalStore(() => () => {}, () => session.token, () => null);
 
   useEffect(() => {
-    if (!session.token) router.replace(`/login/?next=${encodeURIComponent(path)}`);
+    // The query is part of the address: an incident link is /incidents/detail/?id=..., and losing the id strands the person.
+    if (!session.token) router.replace(loginUrl(path, window.location.search));
     setUnauthorizedHandler(() => {
       session.token = null;
-      router.replace(`/login/?next=${encodeURIComponent(path)}`);
+      router.replace(loginUrl(path, window.location.search));
     });
   }, [router, path]);
 

@@ -16,6 +16,14 @@ var dist embed.FS
 // Prefix is where the UI is mounted. It must match basePath in web/next.config.ts.
 const Prefix = "/app"
 
+// Available reports whether this binary carries a built UI. A build made without the front-end (for example a plain
+// go build in a fresh checkout) serves only a placeholder at Prefix.
+func Available() bool {
+	root, _ := fs.Sub(dist, "dist")
+	_, err := fs.Stat(root, "index.html")
+	return err == nil
+}
+
 // Handler serves the UI under Prefix. Unknown paths get the exported 404 page.
 func Handler() http.Handler {
 	root, _ := fs.Sub(dist, "dist")

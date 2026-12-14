@@ -7,6 +7,19 @@ OpenDuty signs people in with a password, and can add two things on top:
 
 Both are optional and off until you configure them.
 
+## Where people sign in
+
+The web app at `/app/` is the sign-in and the interface. The bare address (`/`) and the older addresses
+(`/login`, `/agents`, `/incidents/<id>`, which emailed and chat links may still point at) redirect to the same place in
+the app, and a `next` link is kept when it is a path on this site. Nothing else from the address is carried over.
+Redirects are relative, so they work behind a reverse proxy and on any host name. Custom status-page domains are not
+affected: they are answered before any of this.
+
+The older server-rendered pages, which need no JavaScript, are an explicit fallback: set `OPENDUTY_CLASSIC_UI=true` to
+serve them at `/login` and `/`. A binary built without the front-end (a plain `go build` in a fresh checkout) serves
+them automatically, since there is no app to send people to. They are the older screens: they do not follow the app in
+every detail, so use them only if you need that.
+
 ## Two-factor
 
 Needs `OPENDUTY_SIGNING_SECRET` on the core server. Authenticator seeds are stored encrypted with a key derived from it. Without the secret, the Settings card says two-factor is not available.
