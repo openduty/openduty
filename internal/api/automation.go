@@ -40,6 +40,7 @@ var agentRoutes = map[string]string{
 	"GET /api/v1/proposals":               "read",
 	"GET /api/v1/incidents/{id}/similar":  "read",
 	"GET /api/v1/incidents/search":        "read",
+	"GET /api/v1/incidents/{id}/related":  "read",
 	"GET /api/v1/services":                "read",
 	"GET /api/v1/oncall":                  "read",
 	"GET /api/v1/schedules":               "read",

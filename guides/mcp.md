@@ -42,6 +42,7 @@ Only the tools a token's scopes allow are listed, and a call outside them is ref
 |---|---|---|
 | `list_incidents` | read | newest first; optional `state` and `limit` |
 | `get_incident_context` | read | start here: timeline, nearby changes, merged alerts, failing checks, objectives, timings, earlier similar incidents |
+| `related_incidents` | read | linked incidents and suggestions of others that may be part of the same problem |
 | `similar_incidents` | read | past resolved incidents that share an incident's words, with what fixed them |
 | `search_incidents` | read | words in titles, notes, resolutions and reviews |
 | `get_incident` | read | one incident with timeline, notes, evidence |

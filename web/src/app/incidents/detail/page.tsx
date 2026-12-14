@@ -15,6 +15,7 @@ import { fullTime, timeAgo } from "@/lib/format";
 
 const eventLabel: Record<string, string> = {
   note: "Note",
+  incident_linked: "Linked to another incident", incident_unlinked: "Link removed",
   agent_proposal: "Automation agent proposes", agent_proposal_approved: "Proposal approved", agent_proposal_rejected: "Proposal rejected",
   triggered: "Triggered", acknowledged: "Acknowledged", resolved: "Resolved", snoozed: "Snoozed",
   escalated: "Escalated", notified: "Notification sent", ack_expired: "Acknowledgement expired",
@@ -106,6 +107,54 @@ function Similar({ incidentId }: { incidentId: string }) {
   );
 }
 
+interface RelItem { id: string; title: string; service: string; state: string; reasons: { signal: string; text: string }[] }
+
+function Related({ incidentId }: { incidentId: string }) {
+  const { me } = useAuth();
+  const toast = useToast();
+  const { data, mutate } = useSWR<{ linked: RelItem[]; suggestions: RelItem[] }>(`/incidents/${incidentId}/related`, fetcher, { refreshInterval: 15000 });
+  const [busy, setBusy] = useState("");
+  if (!data || (data.linked.length === 0 && data.suggestions.length === 0)) return null;
+  async function decide(other: string, state: "linked" | "dismissed" | "undo") {
+    setBusy(other + state);
+    try {
+      if (state === "undo") await api("DELETE", `/incidents/${incidentId}/related/${other}`);
+      else await api("PUT", `/incidents/${incidentId}/related/${other}`, { state });
+      toast(state === "linked" ? "Linked" : state === "dismissed" ? "Dismissed" : "Link removed");
+      await mutate();
+    } catch (x) { toast(x instanceof Error ? x.message : "Failed", "err"); } finally { setBusy(""); }
+  }
+  const row = (it: RelItem, linked: boolean) => (
+    <li key={it.id} className="space-y-1 p-4 text-sm">
+      <p>
+        <Link href={`/incidents/detail/?id=${it.id}`} className="font-medium text-brand-500 hover:underline">{it.title}</Link>
+        <span className="text-slate-500"> · {it.service} · {it.state}</span>
+      </p>
+      {it.reasons.map((r, i) => <p key={i} className="text-xs text-slate-500">{r.text}</p>)}
+      {me.can.respond && (
+        <div className="flex gap-2 pt-1">
+          {linked ? <Button size="sm" variant="secondary" loading={busy === it.id + "undo"} onClick={() => decide(it.id, "undo")}>Unlink</Button> : <>
+            <Button size="sm" loading={busy === it.id + "linked"} onClick={() => decide(it.id, "linked")}>Link</Button>
+            <Button size="sm" variant="secondary" loading={busy === it.id + "dismissed"} onClick={() => decide(it.id, "dismissed")}>Not related</Button>
+          </>}
+        </div>
+      )}
+    </li>
+  );
+  return (
+    <>
+      {data.linked.length > 0 && <Card><CardHeader title="Linked incidents" /><ul className="divide-y divide-slate-200 dark:divide-slate-800">{data.linked.map((i) => row(i, true))}</ul></Card>}
+      {data.suggestions.length > 0 && (
+        <Card>
+          <CardHeader title="Possibly related" />
+          <p className="px-4 pt-3 text-xs text-slate-500">Hints from timing, dependencies, labels and changes. Nothing is merged or silenced: every incident still pages on its own.</p>
+          <ul className="divide-y divide-slate-200 dark:divide-slate-800">{data.suggestions.map((i) => row(i, false))}</ul>
+        </Card>
+      )}
+    </>
+  );
+}
+
 function Detail() {
   const id = useSearchParams().get("id") ?? "";
   const { me } = useAuth();
@@ -184,6 +233,7 @@ function Detail() {
         </div>
       )}
       <Proposals incidentId={id} onDone={() => mutate()} />
+      <Related incidentId={id} />
       <Similar incidentId={id} />
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2">

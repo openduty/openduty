@@ -123,6 +123,12 @@ func mcpTools() []mcpTool {
 				}
 				return "GET", "/api/v1/incidents/search?q=" + url.QueryEscape(q), nil, ""
 			}},
+		{Name: "related_incidents", Description: "Incidents a person linked to this one, and suggestions for ones that may be part of the same problem, each with the reasons. Suggestions are hints only.", scope: "read",
+			InputSchema: obj(idProp, "id"),
+			build: func(a map[string]any) (string, string, any, string) {
+				id, e := argID(a, "id")
+				return "GET", "/api/v1/incidents/" + id + "/related", nil, e
+			}},
 		{Name: "list_services", Description: "List services.", scope: "read", InputSchema: obj(map[string]any{}), build: get("read", "/api/v1/services")},
 		{Name: "list_schedules", Description: "List on-call schedules.", scope: "read", InputSchema: obj(map[string]any{}), build: get("read", "/api/v1/schedules")},
 		{Name: "who_is_on_call", Description: "Who is on call now for a schedule.", scope: "read",
