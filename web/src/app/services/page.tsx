@@ -56,7 +56,7 @@ export default function Services() {
             { header: "Service", sort: (s) => s.name, cell: (s) => <><p className={s.archived ? "font-medium text-slate-500" : "font-medium"}>{s.name} {s.archived && <Badge>Archived</Badge>}</p><p className="font-mono text-xs text-slate-500">{s.slug}</p></> },
             { header: "Escalation policy", sort: (s) => polName.get(s.escalation_policy_id), cell: (s) => polName.get(s.escalation_policy_id) ?? "—" },
             { header: "Runbook", sort: (s) => s.runbook_url, cell: (s) => s.runbook_url
-              ? <a href={s.runbook_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-500 hover:underline">Open<ExternalLink className="h-3 w-3" aria-hidden /></a>
+              ? <a href={s.runbook_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-700 hover:underline dark:text-brand-400">Open<ExternalLink className="h-3 w-3" aria-hidden /></a>
               : <span className="text-slate-400">—</span> },
             { header: "Auto-resolve", sort: (s) => s.auto_resolve, cell: (s) => (s.auto_resolve ? <Badge tone="green">On</Badge> : <Badge>Off</Badge>) },
             { header: "", className: "text-right whitespace-nowrap", cell: (s) => me.can.manage && (

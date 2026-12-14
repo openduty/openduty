@@ -77,7 +77,7 @@ export default function Changes() {
             { header: "Change", sort: (c) => c.title, cell: (c) => (
               <div className="min-w-0">
                 <p className="font-medium">{c.title}</p>
-                {c.url && <a href={c.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-brand-500 hover:underline">Open<ExternalLink className="h-3 w-3" aria-hidden /></a>}
+                {c.url && <a href={c.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-brand-700 hover:underline dark:text-brand-400">Open<ExternalLink className="h-3 w-3" aria-hidden /></a>}
               </div>
             ) },
             { header: "Type", sort: (c) => c.kind, cell: (c) => <Badge>{kindLabel[c.kind] ?? c.kind}</Badge> },

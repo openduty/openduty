@@ -79,7 +79,7 @@ function Preview({ days, tz, people }: { days: number; tz: string; people: boole
                 <span className="font-mono font-semibold">{x.count}×</span> {x.service}: {x.title}
                 <span className="ml-2 text-xs text-slate-500">previous period: {x.count_previous_period}</span>
                 <div className="mt-1 flex flex-wrap gap-2 text-xs">
-                  {x.incident_ids.map((id, i) => <Link key={id} href={`/incidents/detail/?id=${id}`} className="text-brand-600 hover:underline">incident {i + 1}</Link>)}
+                  {x.incident_ids.map((id, i) => <Link key={id} href={`/incidents/detail/?id=${id}`} className="text-brand-700 hover:underline dark:text-brand-400">incident {i + 1}</Link>)}
                 </div>
               </li>
             ))}
@@ -150,7 +150,7 @@ function Schedule({ settings, mutate, methods }: { settings: ReliabilitySettings
         )}
         <div className="border-t border-slate-100 pt-4 dark:border-slate-800">
           {emails.length === 0 ? (
-            <p className="text-sm text-slate-600 dark:text-slate-400">Add an email address under <Link className="text-brand-600 hover:underline" href="/settings/">My settings</Link> to receive it. It goes by email only.</p>
+            <p className="text-sm text-slate-600 dark:text-slate-400">Add an email address under <Link className="text-brand-700 underline dark:text-brand-400" href="/settings/">My settings</Link> to receive it. It goes by email only.</p>
           ) : (
             <div className="flex flex-wrap items-end gap-3">
               <Field label="Email me at">{(id) => <Select id={id} value={cur} onChange={(e) => setMethod(e.target.value)}>{emails.map((m) => <option key={m.id} value={m.id}>{m.address}</option>)}</Select>}</Field>

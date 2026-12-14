@@ -228,7 +228,7 @@ function TwoFactorCard() {
               }); }}>
                 <p className="text-sm text-slate-600 dark:text-slate-300">Add this account to your authenticator app by entering the key (or opening the link on your phone), then type the 6-digit code it shows.</p>
                 <CopyField value={setup.secret} />
-                <a className="block break-all text-xs text-brand-600 underline dark:text-brand-500" href={setup.uri}>{setup.uri}</a>
+                <a className="block break-all text-xs text-brand-600 underline dark:text-brand-400" href={setup.uri}>{setup.uri}</a>
                 <Field label="Code">{(id) => <Input id={id} inputMode="numeric" autoComplete="one-time-code" required value={code} onChange={(e) => setCode(e.target.value)} />}</Field>
                 <div className="flex gap-2"><Button type="submit" size="sm">Turn on</Button><Button type="button" size="sm" variant="ghost" onClick={reset}>Cancel</Button></div>
               </form>

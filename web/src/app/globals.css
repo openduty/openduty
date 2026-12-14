@@ -15,8 +15,9 @@
   --color-slate-100: #f4f4f5;
   --color-slate-200: #e4e4e7;
   --color-slate-300: #d4d4d8;
-  --color-slate-400: #a1a1aa;
-  --color-slate-500: #8b8b94;
+  /* Light theme values: secondary text must reach 4.5:1 on white. The dark theme restores the paler greys below. */
+  --color-slate-400: #6f6f78;
+  --color-slate-500: #62626b;
   --color-slate-600: #5b5b63;
   --color-slate-700: #3a3a40;
   --color-slate-800: #232326;
@@ -26,6 +27,7 @@
   /* The one accent: the wordmark and links. Everything else is monochrome. */
   --color-brand-50: #eef3ff;
   --color-brand-100: #dbe6ff;
+  --color-brand-400: #7b98ff;
   --color-brand-500: #3d6bff;
   --color-brand-600: #2f5cff;
   --color-brand-700: #2347d6;
@@ -40,6 +42,7 @@
 }
 
 html { color-scheme: light dark; }
+.dark { --color-slate-400: #a1a1aa; --color-slate-500: #8b8b94; }
 body { @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100; }
 :focus-visible { @apply outline-2 outline-offset-2 outline-brand-500; }
 ::selection { background: color-mix(in srgb, var(--color-brand-500) 35%, transparent); }

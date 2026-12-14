@@ -122,7 +122,7 @@ export function ErrorNote({ error }: { error: unknown }) {
 // ---- Table ----
 export function Table({ head, children }: { head: ReactNode[]; children: ReactNode }) {
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table className="w-full text-left text-sm">
         <thead className="border-b border-slate-200 text-sm text-slate-900 dark:border-slate-800 dark:text-slate-100">
           <tr>
@@ -196,7 +196,7 @@ export function DataTable<T>({
 
   return (
     <>
-      <div className="overflow-x-auto">
+      <div className="relative overflow-x-auto">
         <table className="w-full text-left text-sm">
           <thead className="border-b border-slate-200 text-sm text-slate-900 dark:border-slate-800 dark:text-slate-100">
             <tr>
@@ -306,7 +306,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div aria-live="polite" className="fixed left-1/2 top-4 z-50 flex w-full max-w-sm -translate-x-1/2 flex-col gap-2 px-4">
+      <div aria-live="polite" className="fixed inset-x-0 top-4 z-50 mx-auto flex w-full max-w-sm flex-col gap-2 px-4">
         {items.map((t) => (
           <div
             key={t.id}

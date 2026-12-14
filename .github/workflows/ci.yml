@@ -46,6 +46,52 @@ jobs:
       - name: UI unit tests
         run: node --test web/test/*.test.mjs
 
+  browser:
+    # Drives the real UI in Chromium, Firefox and WebKit (plus a phone-sized Chromium) against the real binary on a
+    # fresh database. Traces, screenshots and video are kept for failures only.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: openduty
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Create the database roles
+        run: |
+          PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d openduty -v ON_ERROR_STOP=1 \
+            -v owner_pw=ownerpw -v app_pw=apppw -v claim_pw=claimpw -f deploy/bootstrap.sql
+          PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d openduty -c "GRANT CREATE ON DATABASE openduty TO openduty_owner"
+      - run: npm ci
+        working-directory: web
+      - name: Install the browsers
+        run: npx playwright install --with-deps chromium firefox webkit
+        working-directory: web
+      - name: Browser tests
+        working-directory: web
+        env:
+          E2E_PG_ADMIN: env PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1
+          E2E_PG_HOSTPORT: 127.0.0.1:5432
+        run: npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-failures
+          path: |
+            web/test-results
+            web/playwright-report
+          retention-days: 7
+
   terraform-provider:
     # The provider is its own Go module and talks to the REST API only. This runs the acceptance tests with a real
     # terraform against a server built from this commit, on a database created just for the run.

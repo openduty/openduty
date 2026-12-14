@@ -93,14 +93,14 @@ function Similar({ incidentId }: { incidentId: string }) {
         {list.map((m) => (
           <li key={m.id} className="space-y-1 p-4 text-sm">
             <p>
-              <Link href={`/incidents/detail/?id=${m.id}`} className="font-medium text-brand-500 hover:underline">{m.title}</Link>
+              <Link href={`/incidents/detail/?id=${m.id}`} className="font-medium text-brand-700 hover:underline dark:text-brand-400">{m.title}</Link>
               <span className="text-slate-500"> · {m.service}{m.same_service ? " (same service)" : ""} · {timeAgo(m.triggered_at)}{m.seconds_to_resolve !== undefined && ` · fixed in ${Math.max(1, Math.round(m.seconds_to_resolve / 60))} min`}</span>
             </p>
             {m.resolution_note && <p className="whitespace-pre-wrap break-words text-slate-700 dark:text-slate-300">What fixed it: {m.resolution_note}</p>}
             {m.review_excerpt && <p className="break-words text-xs text-slate-500">Review: {m.review_excerpt}</p>}
             <p className="flex flex-wrap gap-x-3 text-xs text-slate-500">
               {m.matched_terms && m.matched_terms.length > 0 && <span>Shared words: {m.matched_terms.join(", ")}</span>}
-              {m.runbook_url && <a href={m.runbook_url} target="_blank" rel="noopener noreferrer" className="text-brand-500 hover:underline">Runbook</a>}
+              {m.runbook_url && <a href={m.runbook_url} target="_blank" rel="noopener noreferrer" className="text-brand-700 hover:underline dark:text-brand-400">Runbook</a>}
             </p>
           </li>
         ))}
@@ -140,7 +140,7 @@ function Related({ incidentId, state, title }: { incidentId: string; state: stri
   const row = (it: RelItem, linked: boolean) => (
     <li key={it.id} className="space-y-1 p-4 text-sm">
       <p>
-        <Link href={`/incidents/detail/?id=${it.id}`} className="font-medium text-brand-500 hover:underline">{it.title}</Link>
+        <Link href={`/incidents/detail/?id=${it.id}`} className="font-medium text-brand-700 hover:underline dark:text-brand-400">{it.title}</Link>
         <span className="text-slate-500"> · {it.service} · {it.state}</span>
       </p>
       {it.reasons.map((r, i) => <p key={i} className="text-xs text-slate-500">{r.text}</p>)}
@@ -164,7 +164,7 @@ function Related({ incidentId, state, title }: { incidentId: string; state: stri
         <Card>
           <CardHeader title="Merged into another incident" />
           <div className="space-y-2 p-4 text-sm">
-            <p><Link href={`/incidents/detail/?id=${data.merged_into.id}`} className="font-medium text-brand-500 hover:underline">{data.merged_into.title}</Link><span className="text-slate-500"> · {data.merged_into.service} · {data.merged_into.state}</span></p>
+            <p><Link href={`/incidents/detail/?id=${data.merged_into.id}`} className="font-medium text-brand-700 hover:underline dark:text-brand-400">{data.merged_into.title}</Link><span className="text-slate-500"> · {data.merged_into.service} · {data.merged_into.state}</span></p>
             <p className="text-xs text-slate-500">This incident keeps its own history and state, but its further escalation waits while that one is open. It escalates again as soon as that one resolves.</p>
             {me.can.respond && <Button size="sm" variant="secondary" loading={busy === "unmerge" + incidentId} onClick={() => unmerge(incidentId)}>Undo merge</Button>}
           </div>
@@ -175,7 +175,7 @@ function Related({ incidentId, state, title }: { incidentId: string; state: stri
           <CardHeader title="Merged into this incident" />
           <ul className="divide-y divide-slate-200 dark:divide-slate-800">{data.merged.map((it) => (
             <li key={it.id} className="space-y-1 p-4 text-sm">
-              <p><Link href={`/incidents/detail/?id=${it.id}`} className="font-medium text-brand-500 hover:underline">{it.title}</Link><span className="text-slate-500"> · {it.service} · {it.state}</span></p>
+              <p><Link href={`/incidents/detail/?id=${it.id}`} className="font-medium text-brand-700 hover:underline dark:text-brand-400">{it.title}</Link><span className="text-slate-500"> · {it.service} · {it.state}</span></p>
               {me.can.respond && <Button size="sm" variant="secondary" loading={busy === "unmerge" + it.id} onClick={() => unmerge(it.id)}>Undo merge</Button>}
             </li>
           ))}</ul>
@@ -235,12 +235,12 @@ function Detail() {
             <StateBadge state={inc.state} /> <UrgencyBadge urgency={inc.urgency} />
             <span>via {inc.source} · triggered {timeAgo(inc.triggered_at)}</span>
             {data.room?.url && (
-              <a href={data.room.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-500 hover:underline">
+              <a href={data.room.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-700 hover:underline dark:text-brand-400">
                 <MessageSquare className="h-3.5 w-3.5" aria-hidden />#{data.room.channel}
               </a>
             )}
             {inc.runbook_url && (
-              <a href={inc.runbook_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-500 hover:underline">
+              <a href={inc.runbook_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-700 hover:underline dark:text-brand-400">
                 <BookOpen className="h-3.5 w-3.5" aria-hidden />Runbook
               </a>
             )}
@@ -273,7 +273,7 @@ function Detail() {
       <Proposals incidentId={id} onDone={() => mutate()} />
       <Related incidentId={id} state={inc.state} title={inc.title} />
       <Similar incidentId={id} />
-      <div className="grid gap-6 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader title="Timeline" />
           <ol className="space-y-4 p-4">
@@ -322,7 +322,7 @@ function Detail() {
                     <p className="text-xs text-slate-500">
                       {kindLabel[c.kind] ?? c.kind} · {offsetText(c.offset_minutes)}{c.actor && ` · ${c.actor}`}
                     </p>
-                    {c.url && <a href={c.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-brand-500 hover:underline">Open<ExternalLink className="h-3 w-3" aria-hidden /></a>}
+                    {c.url && <a href={c.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-brand-700 hover:underline dark:text-brand-400">Open<ExternalLink className="h-3 w-3" aria-hidden /></a>}
                   </li>
                 ))}
               </ul>
@@ -466,7 +466,7 @@ function GatheredEvidence({ body }: { body: Record<string, unknown> }) {
             <p className="text-sm font-medium">
               {it.title} {it.source && <span className="ml-1 text-xs font-normal text-slate-500">{it.source}</span>}
               {it.link && /^https?:\/\//.test(it.link) && (
-                <a href={it.link} target="_blank" rel="noopener noreferrer" className="ml-2 inline-flex items-center gap-1 text-xs text-brand-500 hover:underline">Open<ExternalLink className="h-3 w-3" aria-hidden /></a>
+                <a href={it.link} target="_blank" rel="noopener noreferrer" className="ml-2 inline-flex items-center gap-1 text-xs text-brand-700 hover:underline dark:text-brand-400">Open<ExternalLink className="h-3 w-3" aria-hidden /></a>
               )}
             </p>
             {it.text && <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-slate-100 p-2 font-mono text-xs dark:bg-slate-800">{it.text}</pre>}
