@@ -52,8 +52,14 @@ func TestThePreviewShowsPeaksAsNormalAndARegressionWithItsRangeAndReason(t *test
 	e := newEnv(t)
 	c := e.newExternal(uniq("api"), 300)
 	// 21 days: 80 ms, a 300 ms peak at 18:00 UTC every day, and a regression to 250 ms for 8 hours on day 18.
+	// The regression starts at the first 02:00 UTC after day 18, so it never meets the 18:00 peak whatever time of
+	// day the test runs.
+	regStart := -1
 	e.seedLatency(c.ID, 21, func(i int, tm time.Time) float64 {
-		if i >= 18*24+2 && i < 18*24+10 {
+		if regStart < 0 && i >= 18*24 && tm.Hour() == 2 {
+			regStart = i
+		}
+		if regStart >= 0 && i < regStart+8 {
 			return 250
 		}
 		if tm.Hour() == 18 {
