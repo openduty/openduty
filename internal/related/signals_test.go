@@ -54,7 +54,7 @@ func TestEachSignalOnItsOwn(t *testing.T) {
 	x := fx("x", "A", 0, Labels{})
 	// A dependency, in either direction, with both starting close together.
 	y := fx("y", "B", 5*time.Minute, Labels{})
-	for _, dep := range []Dep{{"A", "B"}, {"B", "A"}} {
+	for _, dep := range []Dep{{"A", "B", 1}, {"B", "A", 1}} {
 		if got := signals(Compare(x, y, []Dep{dep}, nil)); got != "dependency" {
 			t.Errorf("%+v: %q", dep, got)
 		}
@@ -75,7 +75,7 @@ func TestEachSignalOnItsOwn(t *testing.T) {
 	}
 	// A change to something both depend on, before both, is enough.
 	ch := []Change{{ID: "c1", ServiceID: "U", Title: "deploy v9", At: t0.Add(-20 * time.Minute)}}
-	deps := []Dep{{"A", "U"}, {"B", "U"}}
+	deps := []Dep{{"A", "U", 1}, {"B", "U", 1}}
 	got := Compare(x, y, deps, ch)
 	if signals(got) != "change" || !strings.Contains(got[0].Text, "deploy v9") || !strings.Contains(got[0].Text, "20 minute") {
 		t.Errorf("%+v", got)
@@ -90,7 +90,7 @@ func TestNothingCountsWithoutBeingClose(t *testing.T) {
 	x := fx("x", "A", 0, Labels{Host: "h"})
 	for _, gap := range []time.Duration{Window + time.Second, -Window - time.Second, 3 * time.Hour} {
 		y := fx("y", "B", gap, Labels{Host: "h"})
-		if got := Compare(x, y, []Dep{{"A", "B"}}, nil); got != nil {
+		if got := Compare(x, y, []Dep{{"A", "B", 1}}, nil); got != nil {
 			t.Errorf("gap %v: %+v", gap, got)
 		}
 	}
@@ -113,10 +113,10 @@ func TestAChangeToOnlyOneSideIsNotEvidence(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 	// But if B depends on A, a deploy of A is shared.
-	if got := Compare(x, y, []Dep{{"B", "A"}}, []Change{{ServiceID: "A", Title: "d", At: t0.Add(-10 * time.Minute)}}); !strings.Contains(signals(got), "change") {
+	if got := Compare(x, y, []Dep{{"B", "A", 1}}, []Change{{ServiceID: "A", Title: "d", At: t0.Add(-10 * time.Minute)}}); !strings.Contains(signals(got), "change") {
 		t.Errorf("%+v", got)
 	}
-	shared := []Dep{{"A", "U"}, {"B", "U"}}
+	shared := []Dep{{"A", "U", 1}, {"B", "U", 1}}
 	late := []Change{{ServiceID: "U", Title: "d", At: t0.Add(5 * time.Minute)}}    // after the first incident
 	old := []Change{{ServiceID: "U", Title: "d", At: t0.Add(-ChangeLookback - 1)}} // too long before
 	for _, ch := range [][]Change{late, old} {
@@ -145,5 +145,34 @@ func TestSimilarTitlesOnUnrelatedServicesAreNotSuggested(t *testing.T) {
 func TestStrengthsAddUpToTheThreshold(t *testing.T) {
 	if Threshold != Medium || Weak*2 < Threshold || Weak >= Threshold {
 		t.Fatalf("the thresholds changed meaning: %d %d %d", Weak, Medium, Threshold)
+	}
+}
+
+func TestADependencyThroughOtherServicesIsOnlyAWeakSignal(t *testing.T) {
+	x, y := fx("x", "A", 0, Labels{}), fx("y", "C", time.Minute, Labels{})
+	via := []Dep{{"A", "B", 1}, {"B", "C", 1}, {"A", "C", 2}}
+	// On its own it is not enough: a long chain explains too many pairs.
+	if got := Compare(x, y, via, nil); got != nil {
+		t.Errorf("one indirect dependency alone was suggested: %+v", got)
+	}
+	// With a second signal it is, and the reason says how far.
+	y.Labels = Labels{Cluster: "c"}
+	x.Labels = Labels{Cluster: "c"}
+	got := Compare(x, y, via, nil)
+	if signals(got) != "indirect_dependency,cluster" || !strings.Contains(got[0].Text, "through 1 other service") {
+		t.Errorf("%+v", got)
+	}
+	// The same chain the other way round reads the same.
+	if got := Compare(y, x, via, nil); signals(got) != "indirect_dependency,cluster" {
+		t.Errorf("%+v", got)
+	}
+	// Too far is ignored, and a direct dependency wins over an indirect one.
+	far := []Dep{{"A", "C", MaxHops + 1}}
+	if got := Compare(x, y, far, nil); got != nil {
+		t.Errorf("a dependency beyond MaxHops counted: %+v", got)
+	}
+	both := []Dep{{"A", "C", 3}, {"A", "C", 1}}
+	if got := Compare(x, y, both, nil); signals(got) != "dependency,cluster" {
+		t.Errorf("%+v", got)
 	}
 }

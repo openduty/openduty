@@ -479,6 +479,9 @@ func (e *Engine) Resolve(ctx context.Context, tx tenancy.TenantTx, incidentID, u
 	if err := addEvent(ctx, tx, incidentID, "resolved", actor, map[string]any{"note": note, "cancelled_notifications": n}); err != nil {
 		return err
 	}
+	if err := e.releaseMerged(ctx, tx, incidentID); err != nil {
+		return err
+	}
 	// If this service is something others depend on, failures held for it may now be re-checked.
 	return e.upstreamMayHaveRecovered(ctx, tx)
 }

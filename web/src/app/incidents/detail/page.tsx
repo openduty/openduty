@@ -16,6 +16,8 @@ import { fullTime, timeAgo } from "@/lib/format";
 const eventLabel: Record<string, string> = {
   note: "Note",
   evidence_added: "Evidence added", incident_linked: "Linked to another incident", incident_unlinked: "Link removed",
+  merged_into: "Merged into another incident", merge_received: "Another incident merged into this one", unmerged: "Merge undone",
+  merge_removed: "Merge undone", merge_released: "Merge ended: escalation resumes",
   agent_proposal: "Automation agent proposes", agent_proposal_approved: "Proposal approved", agent_proposal_rejected: "Proposal rejected",
   triggered: "Triggered", acknowledged: "Acknowledged", resolved: "Resolved", snoozed: "Snoozed",
   escalated: "Escalated", notified: "Notification sent", ack_expired: "Acknowledgement expired",
@@ -109,21 +111,32 @@ function Similar({ incidentId }: { incidentId: string }) {
 
 interface RelItem { id: string; title: string; service: string; state: string; reasons: { signal: string; text: string }[] }
 
-function Related({ incidentId }: { incidentId: string }) {
+interface RelData { linked: RelItem[]; suggestions: RelItem[]; merged_into: RelItem | null; merged: RelItem[] }
+
+const isOpen = (state: string) => state === "triggered" || state === "acknowledged";
+
+function Related({ incidentId, state, title }: { incidentId: string; state: string; title: string }) {
   const { me } = useAuth();
   const toast = useToast();
-  const { data, mutate } = useSWR<{ linked: RelItem[]; suggestions: RelItem[] }>(`/incidents/${incidentId}/related`, fetcher, { refreshInterval: 15000 });
+  const { data, mutate } = useSWR<RelData>(`/incidents/${incidentId}/related`, fetcher, { refreshInterval: 15000 });
   const [busy, setBusy] = useState("");
-  if (!data || (data.linked.length === 0 && data.suggestions.length === 0)) return null;
-  async function decide(other: string, state: "linked" | "dismissed" | "undo") {
-    setBusy(other + state);
+  if (!data || (data.linked.length === 0 && data.suggestions.length === 0 && !data.merged_into && data.merged.length === 0)) return null;
+  async function run(key: string, message: string, call: () => Promise<unknown>) {
+    setBusy(key);
     try {
-      if (state === "undo") await api("DELETE", `/incidents/${incidentId}/related/${other}`);
-      else await api("PUT", `/incidents/${incidentId}/related/${other}`, { state });
-      toast(state === "linked" ? "Linked" : state === "dismissed" ? "Dismissed" : "Link removed");
+      await call();
+      toast(message);
       await mutate();
     } catch (x) { toast(x instanceof Error ? x.message : "Failed", "err"); } finally { setBusy(""); }
   }
+  const decide = (other: string, st: "linked" | "dismissed" | "undo") => run(other + st, st === "linked" ? "Linked" : st === "dismissed" ? "Dismissed" : "Link removed", () =>
+    st === "undo" ? api("DELETE", `/incidents/${incidentId}/related/${other}`) : api("PUT", `/incidents/${incidentId}/related/${other}`, { state: st }));
+  function merge(child: string, into: string, childTitle: string, intoTitle: string) {
+    if (!confirm(`Merge "${childTitle}" into "${intoTitle}"? The merged incident stops escalating while the other one is open, and resumes the moment it resolves or you undo the merge. Notifications already sent or queued are not recalled.`)) return;
+    void run("merge" + child, "Merged", () => api("PUT", `/incidents/${child}/merge`, { into }));
+  }
+  const unmerge = (child: string) => run("unmerge" + child, "Merge undone", () => api("DELETE", `/incidents/${child}/merge`));
+  const mergeable = me.can.respond && isOpen(state) && !data.merged_into;
   const row = (it: RelItem, linked: boolean) => (
     <li key={it.id} className="space-y-1 p-4 text-sm">
       <p>
@@ -132,8 +145,12 @@ function Related({ incidentId }: { incidentId: string }) {
       </p>
       {it.reasons.map((r, i) => <p key={i} className="text-xs text-slate-500">{r.text}</p>)}
       {me.can.respond && (
-        <div className="flex gap-2 pt-1">
-          {linked ? <Button size="sm" variant="secondary" loading={busy === it.id + "undo"} onClick={() => decide(it.id, "undo")}>Unlink</Button> : <>
+        <div className="flex flex-wrap gap-2 pt-1">
+          {linked ? <>
+            <Button size="sm" variant="secondary" loading={busy === it.id + "undo"} onClick={() => decide(it.id, "undo")}>Unlink</Button>
+            {mergeable && isOpen(it.state) && data.merged.length === 0 && <Button size="sm" variant="secondary" loading={busy === "merge" + incidentId} onClick={() => merge(incidentId, it.id, title, it.title)}>Merge this one into it</Button>}
+            {mergeable && isOpen(it.state) && <Button size="sm" variant="secondary" loading={busy === "merge" + it.id} onClick={() => merge(it.id, incidentId, it.title, title)}>Merge it into this one</Button>}
+          </> : <>
             <Button size="sm" loading={busy === it.id + "linked"} onClick={() => decide(it.id, "linked")}>Link</Button>
             <Button size="sm" variant="secondary" loading={busy === it.id + "dismissed"} onClick={() => decide(it.id, "dismissed")}>Not related</Button>
           </>}
@@ -143,11 +160,32 @@ function Related({ incidentId }: { incidentId: string }) {
   );
   return (
     <>
+      {data.merged_into && (
+        <Card>
+          <CardHeader title="Merged into another incident" />
+          <div className="space-y-2 p-4 text-sm">
+            <p><Link href={`/incidents/detail/?id=${data.merged_into.id}`} className="font-medium text-brand-500 hover:underline">{data.merged_into.title}</Link><span className="text-slate-500"> · {data.merged_into.service} · {data.merged_into.state}</span></p>
+            <p className="text-xs text-slate-500">This incident keeps its own history and state, but its further escalation waits while that one is open. It escalates again as soon as that one resolves.</p>
+            {me.can.respond && <Button size="sm" variant="secondary" loading={busy === "unmerge" + incidentId} onClick={() => unmerge(incidentId)}>Undo merge</Button>}
+          </div>
+        </Card>
+      )}
+      {data.merged.length > 0 && (
+        <Card>
+          <CardHeader title="Merged into this incident" />
+          <ul className="divide-y divide-slate-200 dark:divide-slate-800">{data.merged.map((it) => (
+            <li key={it.id} className="space-y-1 p-4 text-sm">
+              <p><Link href={`/incidents/detail/?id=${it.id}`} className="font-medium text-brand-500 hover:underline">{it.title}</Link><span className="text-slate-500"> · {it.service} · {it.state}</span></p>
+              {me.can.respond && <Button size="sm" variant="secondary" loading={busy === "unmerge" + it.id} onClick={() => unmerge(it.id)}>Undo merge</Button>}
+            </li>
+          ))}</ul>
+        </Card>
+      )}
       {data.linked.length > 0 && <Card><CardHeader title="Linked incidents" /><ul className="divide-y divide-slate-200 dark:divide-slate-800">{data.linked.map((i) => row(i, true))}</ul></Card>}
       {data.suggestions.length > 0 && (
         <Card>
           <CardHeader title="Possibly related" />
-          <p className="px-4 pt-3 text-xs text-slate-500">Hints from timing, dependencies, labels and changes. Nothing is merged or silenced: every incident still pages on its own.</p>
+          <p className="px-4 pt-3 text-xs text-slate-500">Hints from timing, dependencies, labels and changes. Nothing is merged or silenced: every incident still pages on its own until a person merges it.</p>
           <ul className="divide-y divide-slate-200 dark:divide-slate-800">{data.suggestions.map((i) => row(i, false))}</ul>
         </Card>
       )}
@@ -233,7 +271,7 @@ function Detail() {
         </div>
       )}
       <Proposals incidentId={id} onDone={() => mutate()} />
-      <Related incidentId={id} />
+      <Related incidentId={id} state={inc.state} title={inc.title} />
       <Similar incidentId={id} />
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2">

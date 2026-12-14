@@ -323,3 +323,138 @@ func TestAtMostTenSuggestionsComeBackStrongestFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestADependencyThroughAnotherServiceIsFollowedButNeedsASecondSignal(t *testing.T) {
+	e := newEnv(t)
+	mid, _ := e.newService(uniq("mid"))
+	far, farTok := e.newService(uniq("far"))
+	e.dependsOn(e.svc, mid)
+	e.dependsOn(mid, far)
+	host := uniq("h")
+	near := e.alertOn(e.svcTok, "web errors "+uniq("w"), nil)
+	root := e.alertOn(farTok, "storage down "+uniq("s"), nil)
+	if r := e.related(e.token, root); len(r.Suggestions) != 0 {
+		t.Fatalf("a long chain alone was suggested: %+v", r)
+	}
+	// With a shared host as well, it is, and the reasons say how far apart they are.
+	e.ownerExec(func(c *pgx.Conn) {
+		for _, id := range []string{near, root} {
+			if _, err := c.Exec(context.Background(), `UPDATE alert SET payload_json = jsonb_build_object('host', $2::text) WHERE incident_id = $1::uuid`, id, host); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	r := e.related(e.token, root)
+	got := r.has(r.Suggestions, near)
+	if got == nil {
+		t.Fatalf("%+v", r)
+	}
+	var signals []string
+	for _, x := range got.Reasons {
+		signals = append(signals, x.Signal)
+		if x.Signal == "indirect_dependency" && !strings.Contains(x.Text, "through 1 other service") {
+			t.Errorf("%q", x.Text)
+		}
+	}
+	if strings.Join(signals, ",") != "indirect_dependency,host" && strings.Join(signals, ",") != "host,indirect_dependency" {
+		t.Fatalf("%v", signals)
+	}
+}
+
+func TestTheReportCountsWhatPeopleDecidedAboutSuggestions(t *testing.T) {
+	e := newEnv(t)
+	host := uniq("h")
+	mk := func() string { return e.alertOn(e.svcTok, "x "+uniq("x"), map[string]any{"host": host}) }
+	a, b, c, d := mk(), mk(), mk(), mk()
+	free := e.alertOn(e.svcTok, "unrelated "+uniq("u"), nil)
+	e.call("PUT", "/api/v1/incidents/"+a+"/related/"+b, e.token, map[string]any{"state": "linked"}, 200, nil)       // suggested, accepted
+	e.call("PUT", "/api/v1/incidents/"+c+"/related/"+d, e.token, map[string]any{"state": "dismissed"}, 200, nil)    // suggested, rejected
+	e.call("PUT", "/api/v1/incidents/"+a+"/related/"+free, e.token, map[string]any{"state": "linked"}, 200, nil)    // not suggested: a miss
+	e.call("PUT", "/api/v1/incidents/"+c+"/related/"+free, e.token, map[string]any{"state": "dismissed"}, 200, nil) // by hand
+	e.merge(e.token, d, a, 200)                                                                                     // merging links too, which is a decision
+	var rep struct {
+		Accepted, Dismissed, Merges, Unmerged int
+		LinkedByHand                          int     `json:"linked_by_hand"`
+		AcceptanceRate                        float64 `json:"acceptance_rate"`
+		Signals                               []struct {
+			Signal            string
+			Linked, Dismissed int
+		}
+	}
+	e.call("GET", "/api/v1/related/report", e.token, nil, 200, &rep)
+	if rep.Accepted != 2 || rep.Dismissed != 1 || rep.LinkedByHand != 1 || rep.Merges != 1 {
+		t.Fatalf("%+v", rep)
+	}
+	if rep.AcceptanceRate <= 0 || rep.AcceptanceRate >= 1 {
+		t.Fatalf("rate %v", rep.AcceptanceRate)
+	}
+	var hostRow *struct {
+		Signal            string
+		Linked, Dismissed int
+	}
+	for i := range rep.Signals {
+		if rep.Signals[i].Signal == "host" {
+			hostRow = &rep.Signals[i]
+		}
+	}
+	if hostRow == nil || hostRow.Linked < 2 || hostRow.Dismissed != 1 {
+		t.Fatalf("%+v", rep.Signals)
+	}
+	// A merge that was undone still counts as a merge made, and as one undone.
+	e.call("DELETE", "/api/v1/incidents/"+d+"/merge", e.token, nil, 200, nil)
+	e.merge(e.token, c, free, 200) // a second merge, left in place
+	e.call("GET", "/api/v1/related/report", e.token, nil, 200, &rep)
+	if rep.Merges != 2 || rep.Unmerged != 1 {
+		t.Fatalf("%+v", rep)
+	}
+	// Only recent decisions count.
+	e.ownerExec(func(c *pgx.Conn) {
+		for _, q := range []string{`UPDATE incident_link SET decided_at = now() - interval '30 days' WHERE org_id = $1::uuid`,
+			`UPDATE incident_event SET ts = now() - interval '30 days' WHERE org_id = $1::uuid AND kind IN ('merged_into','unmerged')`} {
+			if _, err := c.Exec(context.Background(), q, e.org); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	e.call("GET", "/api/v1/related/report?days=7", e.token, nil, 200, &rep)
+	if rep.Accepted != 0 || rep.Dismissed != 0 || rep.LinkedByHand != 0 || rep.Merges != 0 || rep.Unmerged != 0 || len(rep.Signals) != 0 {
+		t.Fatalf("old decisions were counted: %+v", rep)
+	}
+	e.call("GET", "/api/v1/related/report?days=60", e.token, nil, 200, &rep)
+	if rep.Accepted != 2 || rep.Merges != 2 || rep.Unmerged != 1 {
+		t.Fatalf("%+v", rep)
+	}
+	// Changing a decision keeps what the rules said: dismissing the accepted pair afterwards is still a rejected suggestion.
+	e.call("PUT", "/api/v1/incidents/"+a+"/related/"+b, e.token, map[string]any{"state": "dismissed"}, 200, nil)
+	e.call("GET", "/api/v1/related/report", e.token, nil, 200, &rep)
+	if rep.Dismissed != 2 {
+		t.Fatalf("a changed decision lost its reasons: %+v", rep)
+	}
+	// Another organization's decisions are not counted; an agent may read it; bad windows are refused.
+	other := newEnv(t)
+	var o struct{ Accepted, Dismissed, Merges int }
+	other.call("GET", "/api/v1/related/report", other.token, nil, 200, &o)
+	if o.Accepted != 0 || o.Dismissed != 0 || o.Merges != 0 {
+		t.Fatalf("%+v", o)
+	}
+	e.call("GET", "/api/v1/related/report?days=0", e.token, nil, 400, nil)
+	e.call("GET", "/api/v1/related/report?days=400", e.token, nil, 400, nil)
+	e.call("GET", "/api/v1/related/report?days=7", e.token, nil, 200, nil)
+	ag := e.newAgent("report-reader", "responder", "read")
+	e.call("GET", "/api/v1/related/report", ag.Token, nil, 403, nil) // not an automation route
+}
+
+func TestAShorterPathWinsOverALongerOne(t *testing.T) {
+	e := newEnv(t)
+	mid, _ := e.newService(uniq("mid"))
+	far, farTok := e.newService(uniq("far"))
+	e.dependsOn(e.svc, mid, far) // through mid, and also directly
+	e.dependsOn(mid, far)
+	near := e.alertOn(e.svcTok, "web "+uniq("w"), nil)
+	root := e.alertOn(farTok, "store "+uniq("s"), nil)
+	r := e.related(e.token, root)
+	got := r.has(r.Suggestions, near)
+	if got == nil || len(got.Reasons) != 1 || got.Reasons[0].Signal != "dependency" {
+		t.Fatalf("%+v", r)
+	}
+}

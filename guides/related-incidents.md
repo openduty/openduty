@@ -4,8 +4,9 @@ Cascading failures raise many incidents. OpenDuty can suggest that some of them 
 sees them side by side. It only **suggests**. A wrong automatic merge can hide a real, separate problem, which is the
 worst thing a pager can do, so:
 
-- **Nothing is merged, silenced, delayed or re-routed.** Every incident pages by its own policy whether or not it is
-  suggested, linked or dismissed. Acknowledging or resolving one never touches another.
+- **Nothing is merged, silenced, delayed or re-routed by a suggestion.** Every incident pages by its own policy
+  whether or not it is suggested, linked or dismissed, until a *person* merges it under another (see Merging).
+  Acknowledging or resolving one never touches another.
 - A person decides. **Link** shows the two incidents together (on both, with a timeline entry); **Not related**
   stops suggesting that pair; **Unlink** undoes either. All three are recorded under the person's name.
 - Comparison never crosses organizations.
@@ -17,7 +18,8 @@ share. Then the signals add up, medium (2) or weak (1), and a pair is suggested 
 
 | Signal | Strength | When |
 |---|---|---|
-| dependency | medium | one service depends on the other (the dependency map; direct only) |
+| dependency | medium | one service depends on the other (the dependency map) |
+| indirect dependency | weak | one depends on the other through one or two other services |
 | host | medium | both alerts name the same host, node or instance (port ignored) |
 | namespace | medium | both alerts name the same namespace |
 | change | medium | a change to something both depend on (or one is and the other depends on) was recorded up to 2 hours before the first of them |
@@ -40,12 +42,45 @@ The **Possibly related** and **Linked incidents** cards on the incident page; `G
 `PUT` and `DELETE /api/v1/incidents/{id}/related/{other}` (responders; automation tokens can read but not decide);
 the `related` section of the context pack; and the `related_incidents` MCP tool.
 
+## Merging
+
+Linking shows incidents together. **Merging** goes one step further, and only a person can do it (a responder, from
+the incident page, or `PUT /api/v1/incidents/{id}/merge` with `{"into": "<incident id>"}`; automation tokens cannot).
+One incident, the *child*, is covered by another, the *primary*, so one page serves both.
+
+What a merge does, and only this: **while the primary is open, the child's further escalation steps wait.** Both
+incidents keep their own history, state, resolution and timeline, and each shows the other. A merge never resolves,
+acknowledges or edits either incident, and it does not recall a notification already sent or queued.
+
+What keeps it safe:
+
+- **It ends by itself.** The moment the primary resolves, the child's waiting steps run, with a "merge ended"
+  entry on its timeline. Undoing a merge (`DELETE /api/v1/incidents/{id}/merge`, the "Undo merge" button) does the
+  same. Saying "Not related" about the pair, or unlinking it, also ends the merge. A step that was already being
+  processed when the primary resolved is looked at again within a minute at the latest.
+- **It never lowers urgency.** A high-urgency incident cannot be merged under a low-urgency one.
+- **Only open incidents.** Both must be triggered or acknowledged. Merging into an incident that is not paging would
+  silence the child, so it is refused.
+- **No chains.** The primary cannot itself be merged, and a child cannot have others merged into it.
+- **Each page still reaches the right people only if the primary's policy does.** The child's policy no longer pages
+  anyone while the merge holds, so check that the primary's policy reaches the people the child's would have.
+- Never across organizations.
+
+## How well are the suggestions doing?
+
+`GET /api/v1/related/report?days=90` summarizes what people decided about suggestions in your organization: how many
+suggested pairs were linked (**accepted**) or marked not related (**dismissed**), the acceptance rate, how many pairs
+people linked **by hand** that the rules had not suggested (what they miss), a breakdown by signal, and how many
+merges were made and how many of those a person undid. Every decision stores the reasons the rules gave at the time, so this is measured on your own
+incidents, not a benchmark. A signal that is mostly dismissed is noise and a high by-hand count is a miss: that is
+the evidence to tune on.
+
 ## Not included
 
-- **Merging** (one page for several incidents) is not built. Linking is the safe half; merging needs its own care
-  about history and urgency and should wait until linking shows it is wanted.
 - **Semantic similarity of alert text** (phase 2) is not built. The full-text search used for
   [similar incidents](similar-incidents.md) could feed it, but it has not been evaluated on real data, and the issue
   asks for that before it ships.
-- No evaluation on real incident data has been done: the thresholds are chosen to err toward few suggestions, and are
-  untested against anyone's real history. Tell us how it behaves.
+- No evaluation on real incident data has been done by the project: the thresholds are chosen to err toward few
+  suggestions. The report above is how you measure them on yours; tell us how it behaves.
+- Merging holds the child's escalation only. It does not merge timelines, notes or alerts into one incident, and it
+  does not move the child's responders onto the primary.

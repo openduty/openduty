@@ -74,7 +74,7 @@ The [wiki](https://github.com/openduty/openduty/wiki) is the map; these are the 
 - [Status page subscribers: email and SMS updates for your customers](guides/status-subscribers.md)
 - [Private status pages: readable only by signed-in members of your organization](guides/private-status-pages.md)
 - [Weekly reliability report: where pages came from, what repeats, which budgets burn; emailed weekly, no AI](guides/weekly-reliability-report.md)
-- [Possibly related incidents: suggestions a person confirms, never an automatic merge](guides/related-incidents.md)
+- [Possibly related incidents: suggestions a person confirms, linking and merging by a person, never automatic](guides/related-incidents.md)
 - [Seen before: similar past incidents and search, with what fixed them](guides/similar-incidents.md)
 - [OpenDuty as an MCP server: read and act on incidents from an editor or coding agent](guides/mcp.md)
 - [Manage services, escalation policies and HTTP checks with Terraform](guides/terraform.md)

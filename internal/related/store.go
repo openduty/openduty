@@ -37,6 +37,8 @@ type Item struct {
 type Result struct {
 	Linked      []Item `json:"linked"`      // a person said these belong together
 	Suggestions []Item `json:"suggestions"` // nobody has decided
+	MergedInto  *Item  `json:"merged_into"` // a person merged this incident under another: its escalation waits while that one is open
+	Merged      []Item `json:"merged"`      // incidents a person merged under this one
 }
 
 func facts(ctx context.Context, tx tenancy.TenantTx, id string) (Facts, error) {
@@ -75,10 +77,47 @@ func items(ctx context.Context, tx tenancy.TenantTx, ids []string) (map[string]I
 // Find returns the incidents a person has linked to this one, and suggestions for ones that look related. Pairs a
 // person dismissed are not suggested again.
 func Find(ctx context.Context, tx tenancy.TenantTx, id string) (Result, error) {
-	res := Result{Linked: []Item{}, Suggestions: []Item{}}
+	res := Result{Linked: []Item{}, Suggestions: []Item{}, Merged: []Item{}}
 	x, err := facts(ctx, tx, id)
 	if err != nil {
 		return res, err
+	}
+	mrows, err := tx.Query(ctx, `SELECT CASE WHEN child_id = $1::uuid THEN primary_id ELSE child_id END::text, child_id = $1::uuid
+	    FROM incident_merge WHERE child_id = $1::uuid OR primary_id = $1::uuid`, id)
+	if err != nil {
+		return res, err
+	}
+	var mergeIDs []string
+	asChild := map[string]bool{}
+	for mrows.Next() {
+		var other string
+		var child bool
+		if err := mrows.Scan(&other, &child); err != nil {
+			mrows.Close()
+			return res, err
+		}
+		mergeIDs = append(mergeIDs, other)
+		asChild[other] = child
+	}
+	mrows.Close()
+	if err := mrows.Err(); err != nil {
+		return res, err
+	}
+	merged, err := items(ctx, tx, mergeIDs)
+	if err != nil {
+		return res, err
+	}
+	for _, mid := range mergeIDs {
+		it, ok := merged[mid]
+		if !ok {
+			continue
+		}
+		if asChild[mid] {
+			c := it
+			res.MergedInto = &c
+		} else {
+			res.Merged = append(res.Merged, it)
+		}
 	}
 	// Decisions already made.
 	rows, err := tx.Query(ctx, `SELECT CASE WHEN a_id = $1::uuid THEN b_id ELSE a_id END::text, state, reasons FROM incident_link
@@ -179,7 +218,13 @@ func Find(ctx context.Context, tx tenancy.TenantTx, id string) (Result, error) {
 	for s := range svcs {
 		svcIDs = append(svcIDs, s)
 	}
-	drows, err := tx.Query(ctx, `SELECT service_id::text, upstream_id::text FROM service_dependency WHERE service_id = ANY($1::uuid[])`, svcIDs)
+	// Dependencies of every service involved, followed up to MaxHops through other services (bounded, cycle-safe).
+	drows, err := tx.Query(ctx, `WITH RECURSIVE up(origin, upstream, hops) AS (
+	      SELECT service_id, upstream_id, 1 FROM service_dependency WHERE service_id = ANY($1::uuid[])
+	      UNION
+	      SELECT up.origin, d.upstream_id, up.hops + 1 FROM service_dependency d JOIN up ON d.service_id = up.upstream WHERE up.hops < $2
+	    )
+	    SELECT origin::text, upstream::text, min(hops) FROM up WHERE origin <> upstream GROUP BY origin, upstream LIMIT 5000`, svcIDs, MaxHops)
 	if err != nil {
 		return res, err
 	}
@@ -187,12 +232,14 @@ func Find(ctx context.Context, tx tenancy.TenantTx, id string) (Result, error) {
 	upstream := map[string]bool{}
 	for drows.Next() {
 		var d Dep
-		if err := drows.Scan(&d.Service, &d.Upstream); err != nil {
+		if err := drows.Scan(&d.Service, &d.Upstream, &d.Hops); err != nil {
 			drows.Close()
 			return res, err
 		}
 		deps = append(deps, d)
-		upstream[d.Upstream] = true
+		if d.Hops <= 1 {
+			upstream[d.Upstream] = true
+		}
 	}
 	drows.Close()
 	if err := drows.Err(); err != nil {
@@ -268,6 +315,12 @@ func Decide(ctx context.Context, tx tenancy.TenantTx, id, other, state, userID s
 			if s.ID == other {
 				reasons = s.Reasons
 			}
+		}
+	}
+	if len(reasons) == 0 { // changing a decision keeps what the rules said when it was first made
+		var raw []byte
+		if tx.QueryRow(ctx, `SELECT reasons FROM incident_link WHERE a_id = LEAST($1::uuid, $2::uuid) AND b_id = GREATEST($1::uuid, $2::uuid)`, id, other).Scan(&raw) == nil {
+			_ = json.Unmarshal(raw, &reasons)
 		}
 	}
 	b, _ := json.Marshal(reasons)

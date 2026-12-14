@@ -47,6 +47,9 @@ func (e *Engine) handleEscalate(ctx context.Context, h timerq.Handle) (timerq.Ou
 	if r.State != "triggered" { // acknowledged, resolved or suppressed since: nothing to do
 		return timerq.Done, nil
 	}
+	if out, held, err := holdStep(ctx, h.Tx, r); err != nil || held { // merged under an open incident: wait
+		return out, err
+	}
 	if p.Exhausted {
 		return timerq.Done, e.raiseExhausted(ctx, h.Tx, r)
 	}

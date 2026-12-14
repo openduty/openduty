@@ -29,7 +29,7 @@ const (
 
 // Reason is one fact that makes two incidents look related.
 type Reason struct {
-	Signal   string `json:"signal"`   // dependency, host, namespace, cluster, change, same_service
+	Signal   string `json:"signal"`   // dependency, indirect_dependency, host, namespace, cluster, change, same_service
 	Strength int    `json:"strength"` // Weak or Medium
 	Text     string `json:"text"`
 }
@@ -44,8 +44,14 @@ type Facts struct {
 	Labels    Labels
 }
 
-// Dep is "Service depends on Upstream".
-type Dep struct{ Service, Upstream string }
+// Dep is "Service depends on Upstream", directly (Hops 1) or through other services (Hops 2 or 3).
+type Dep struct {
+	Service, Upstream string
+	Hops              int
+}
+
+// MaxHops is how far through other services a dependency is followed.
+const MaxHops = 3
 
 // Change is a recorded change to a service.
 type Change struct {
@@ -145,13 +151,28 @@ func Compare(x, y Facts, deps []Dep, changes []Change) []Reason {
 		out = append(out, Reason{signal, strength, fmt.Sprintf(format, a...)})
 	}
 	if x.ServiceID != y.ServiceID {
+		direct, indirect := false, 0
+		var down, up string
 		for _, d := range deps {
+			var from, to string
 			switch {
 			case d.Service == x.ServiceID && d.Upstream == y.ServiceID:
-				add("dependency", Medium, "%s depends on %s, and both started within %d minute(s) of each other", x.Service, y.Service, gap)
+				from, to = x.Service, y.Service
 			case d.Service == y.ServiceID && d.Upstream == x.ServiceID:
-				add("dependency", Medium, "%s depends on %s, and both started within %d minute(s) of each other", y.Service, x.Service, gap)
+				from, to = y.Service, x.Service
+			default:
+				continue
 			}
+			if d.Hops <= 1 {
+				direct = true
+				add("dependency", Medium, "%s depends on %s, and both started within %d minute(s) of each other", from, to, gap)
+			} else if d.Hops <= MaxHops && (indirect == 0 || d.Hops < indirect) {
+				indirect, down, up = d.Hops, from, to
+			}
+		}
+		// Through other services is a weaker claim: it counts on its own as a hint only with a second signal.
+		if !direct && indirect > 0 {
+			add("indirect_dependency", Weak, "%s depends on %s through %d other service(s), and both started within %d minute(s) of each other", down, up, indirect-1, gap)
 		}
 	} else {
 		add("same_service", Weak, "the same service, %d minute(s) apart", gap)
@@ -174,7 +195,7 @@ func Compare(x, y Facts, deps []Dep, changes []Change) []Reason {
 	reach := func(id string) map[string]bool {
 		m := map[string]bool{id: true}
 		for _, d := range deps {
-			if d.Service == id {
+			if d.Service == id && d.Hops <= 1 {
 				m[d.Upstream] = true
 			}
 		}
