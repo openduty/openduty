@@ -76,7 +76,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             id="org"
             value={me.org_id}
             onChange={(e) => switchOrg(e.target.value)}
-            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm dark:border-slate-800 dark:bg-slate-950"
+            className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:focus:border-slate-500"
           >
             {me.orgs.map((o) => (
               <option key={o.id} value={o.id}>{o.name}</option>

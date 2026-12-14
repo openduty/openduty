@@ -43,3 +43,28 @@ html { color-scheme: light dark; }
 body { @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100; }
 :focus-visible { @apply outline-2 outline-offset-2 outline-brand-500; }
 ::selection { background: color-mix(in srgb, var(--color-brand-500) 35%, transparent); }
+
+/*
+ * Dropdowns: drop the browser's own arrow and bevel and draw one chevron that
+ * matches the console look. The list that opens is still the system's, so
+ * keyboard use, type-ahead and screen readers work as they do natively.
+ * Unlayered on purpose: it must win over the padding utilities on each field.
+ */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  padding-right: 2rem;
+  text-overflow: ellipsis;
+  background-repeat: no-repeat;
+  background-position: right 0.6rem center;
+  background-size: 1rem 1rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%235b5b63' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 7.5l5 5 5-5'/%3E%3C/svg%3E");
+}
+.dark select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23a1a1aa' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 7.5l5 5 5-5'/%3E%3C/svg%3E");
+}
+select:hover:not(:disabled) { border-color: var(--color-slate-500); }
+select:disabled { cursor: not-allowed; opacity: 0.6; }
+select[multiple] { background-image: none; padding-right: 0.75rem; }
+.dark select option { background-color: var(--color-slate-950); color: var(--color-slate-100); }
