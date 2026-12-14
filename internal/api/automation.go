@@ -41,6 +41,7 @@ var agentRoutes = map[string]string{
 	"GET /api/v1/incidents/{id}/similar":  "read",
 	"GET /api/v1/incidents/search":        "read",
 	"GET /api/v1/incidents/{id}/related":  "read",
+	"GET /api/v1/events":                  "read",
 	"GET /api/v1/services":                "read",
 	"GET /api/v1/oncall":                  "read",
 	"GET /api/v1/schedules":               "read",
@@ -109,43 +110,54 @@ func (l *agentLimiter) allow(id string, perMinute int, now time.Time) (bool, tim
 	return true, 0
 }
 
-// withAgent runs a handler for an automation token. It resolves the agent, applies scope, role, organization and
-// rate limit, runs the handler in the agent's organization, and audits the call.
-func (s *Server) withAgent(w http.ResponseWriter, r *http.Request, need tenancy.Action, fn handler, token string) {
+// agentGate resolves an automation token and applies organization, scope, role and rate limit. On refusal it has
+// already written the answer and ok is false.
+func (s *Server) agentGate(w http.ResponseWriter, r *http.Request, need tenancy.Action, token string) (p *tenancy.AgentPrincipal, ok bool) {
 	ctx := r.Context()
 	p, err := s.Store.ResolveAutomationToken(ctx, token)
 	if err != nil {
 		httpErr(w, http.StatusInternalServerError, "internal error")
-		return
+		return nil, false
 	}
 	if p == nil {
 		httpErr(w, http.StatusUnauthorized, "invalid, expired or revoked token")
-		return
+		return nil, false
 	}
 	if h := r.Header.Get("X-OpenDuty-Org"); h != "" && h != p.OrgID {
 		httpErr(w, http.StatusForbidden, "this token belongs to another organization")
-		return
+		return nil, false
 	}
 	scope := agentRoutes[r.Pattern]
 	switch {
 	case scope == "":
 		httpErr(w, http.StatusForbidden, "this endpoint is not available to automation tokens")
-		return
+		return nil, false
 	case !p.HasScope(scope):
 		httpErr(w, http.StatusForbidden, "this token does not have the "+scope+" scope")
-		return
+		return nil, false
 	case !tenancy.Can(tenancy.Role(p.Role), need):
 		httpErr(w, http.StatusForbidden, "forbidden")
-		return
+		return nil, false
 	}
 	if ok, wait := s.agentRL.allow(p.ID, p.RatePerMinute, time.Now()); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		httpErr(w, http.StatusTooManyRequests, "rate limit reached for this token")
+		return nil, false
+	}
+	return p, true
+}
+
+// withAgent runs a handler for an automation token, in the agent's organization, and audits the call.
+func (s *Server) withAgent(w http.ResponseWriter, r *http.Request, need tenancy.Action, fn handler, token string) {
+	ctx := r.Context()
+	p, ok := s.agentGate(w, r, need, token)
+	if !ok {
 		return
 	}
 	r = r.WithContext(context.WithValue(ctx, agentCtxKey, p))
 	var out any
 	status := http.StatusOK
+	var err error
 	err = s.Store.InTenant(ctx, p.OrgID, "", func(tx tenancy.TenantTx) error {
 		out, status, err = fn(r.Context(), tx, "", r)
 		if err != nil {

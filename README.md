@@ -78,6 +78,7 @@ The [wiki](https://github.com/openduty/openduty/wiki) is the map; these are the 
 - [Seen before: similar past incidents and search, with what fixed them](guides/similar-incidents.md)
 - [OpenDuty as an MCP server: read and act on incidents from an editor or coding agent](guides/mcp.md)
 - [Manage services, escalation policies and HTTP checks with Terraform](guides/terraform.md)
+- [A change stream for agents: server-sent events with a resume cursor](guides/event-stream.md)
 - [Automation agents: scoped, audited tokens for software that reads OpenDuty or acts on incidents](guides/automation-agents.md)
 - [Latency baseline preview: what a learned latency range would have flagged, next to a fixed limit (no alerts)](guides/latency-baseline-preview.md)
 - [Plugin runner: run the Nagios plugins you already have and report them as external checks](guides/plugin-runner.md)

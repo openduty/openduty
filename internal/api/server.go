@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/openduty/openduty/internal/ackurl"
@@ -31,6 +32,11 @@ import (
 type Server struct {
 	spec    []byte // the OpenAPI description, built with the route table
 	agentRL agentLimiter
+	streams streamCounter
+	settle  atomic.Int64 // event release delay in nanoseconds; zero means the default
+
+	// EventPoll is how often an open event stream looks for new events; a second when zero.
+	EventPoll time.Duration
 
 	Store  *tenancy.Store
 	Engine *incident.Engine
@@ -158,6 +164,7 @@ func (s *Server) Handler() http.Handler {
 	s.similarRoutes(mux)
 	s.relatedRoutes(mux)
 	s.policyUpdateRoutes(mux)
+	s.eventRoutes(mux)
 	s.latencyPreviewRoutes(mux)
 	s.openAPIRoutes(mux)
 	if s.Extra != nil {
