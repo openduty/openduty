@@ -50,8 +50,9 @@ func httpErrCode(w http.ResponseWriter, status int, code, msg string) {
 func (s *Server) ssoOn() bool { return s.SSO.Provider != nil }
 
 // authConfig tells a sign-in page what to offer. It is public and holds nothing secret.
-func (s *Server) authConfig(w http.ResponseWriter, _ *http.Request) {
-	out := map[string]any{"password": !s.DisablePasswordLogin, "two_factor": s.Store.TwoFactorAvailable(), "sso": map[string]any{"enabled": false}}
+func (s *Server) authConfig(w http.ResponseWriter, r *http.Request) {
+	open, _ := s.registrationOpen(r.Context())
+	out := map[string]any{"password": !s.DisablePasswordLogin, "registration": open && !s.DisablePasswordLogin, "two_factor": s.Store.TwoFactorAvailable(), "sso": map[string]any{"enabled": false}}
 	if s.ssoOn() {
 		out["sso"] = map[string]any{"enabled": true, "label": s.SSO.Provider.Label(), "start_url": "/api/v1/auth/oidc/start"}
 	}

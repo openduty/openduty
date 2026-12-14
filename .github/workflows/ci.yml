@@ -47,6 +47,7 @@ jobs:
         run: node --test web/test/*.test.mjs
 
   browser:
+    timeout-minutes: 30 # installing the browsers' system packages on a fresh runner alone can take ten minutes
     # Drives the real UI in Chromium, Firefox and WebKit (plus a phone-sized Chromium) against the real binary on a
     # fresh database. Traces, screenshots and video are kept for failures only.
     runs-on: ubuntu-latest

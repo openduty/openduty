@@ -20,6 +20,41 @@ serve them at `/login` and `/`. A binary built without the front-end (a plain `g
 them automatically, since there is no app to send people to. They are the older screens: they do not follow the app in
 every detail, so use them only if you need that.
 
+## Registration (letting people sign themselves up)
+
+By default nobody can create an account on their own: an administrator adds people, or they arrive through single
+sign-on. To run OpenDuty as a hosted service where anyone can sign up, turn registration on:
+
+- **At startup:** set `OPENDUTY_REGISTRATION=open` (anything else, or nothing, means closed). This is only the starting
+  value.
+- **In the app:** the people who run the installation see a **Registration** card under **My settings**. Switching it
+  there is stored in the database and wins over the startup value, in both directions, until it is changed again. Those
+  people are the **owners of the default organization**, which is the one created on first start (the account made from
+  `OPENDUTY_ADMIN_EMAIL`). An ordinary organization owner, a responder, and any agent token cannot see or change it.
+
+When it is on, the sign-in screen shows **Create an account** and `/app/register/` takes a name, an email address, a
+password (8 to 200 characters) and an optional organization name. One transaction creates the person, a new organization
+and their ownership of it, then signs them in. Each person gets an organization of their own: they cannot see or reach
+anyone else's, and nobody else can see theirs. The email address is stored in lower case, and a second sign-up with an
+address that exists (in any letter case) is refused without creating anything. Registration is off whenever password
+sign-in is off (single sign-on only).
+
+API: `POST /api/v1/auth/register` (`name`, `email`, `password`, optional `organization`) returns a session like sign-in
+does; `GET`/`PUT /api/v1/instance/settings` (`registration_open`) is for the installation's administrators. Closed
+registration answers `403` with code `registration_closed`. `GET /api/v1/auth/config` reports `registration`.
+
+What it does not do yet, and what to do about it:
+
+- **No email verification.** Anyone can sign up with any address, including one that is not theirs. If you open
+  registration to the internet, put it behind something that checks (a captcha or an invitation step at your proxy) or
+  accept that risk. Verification needs email delivery to be set up first.
+- **A small limit per address.** Five sign-up attempts a minute from one network address, kept in memory in each server
+  process. It sees the address that connects to OpenDuty: behind a reverse proxy that is the proxy, so everyone shares
+  the limit; apply the real limit at the proxy.
+- **New organizations start with no quotas.** Quotas are per organization and absent means unlimited, and nothing sets
+  them at sign-up. Decide how to limit new organizations before you open registration to people you do not know.
+- The older plain pages (`OPENDUTY_CLASSIC_UI=true`) have no sign-up form.
+
 ## Two-factor
 
 Needs `OPENDUTY_SIGNING_SECRET` on the core server. Authenticator seeds are stored encrypted with a key derived from it. Without the secret, the Settings card says two-factor is not available.

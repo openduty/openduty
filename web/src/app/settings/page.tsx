@@ -7,6 +7,7 @@ import { Badge, Button, Card, CardHeader, CopyField, EmptyState, ErrorNote, Fiel
 import { api, fetcher } from "@/lib/api";
 import type { ContactMethod, NotificationRule, TwoFactorStatus } from "@/lib/api";
 import { dur } from "@/lib/format";
+import { useAuth } from "@/lib/auth";
 import { DeviceNotifications } from "@/components/device-notifications";
 import { SlackLink } from "@/components/slack-link";
 import { TelegramLink } from "@/components/telegram-link";
@@ -22,6 +23,7 @@ const kinds = [
 
 export default function Settings() {
   const toast = useToast();
+  const { me } = useAuth();
   const { data: cm, mutate: mcm } = useSWR<{ contact_methods: ContactMethod[] }>("/me/contact-methods", fetcher);
   const { data: nr, error, mutate: mnr } = useSWR<{ notification_rules: NotificationRule[] }>("/me/notification-rules", fetcher);
   const [kind, setKind] = useState("email");
@@ -95,6 +97,7 @@ export default function Settings() {
         <ReminderCard methods={methods} />
         <CalendarCard />
         <TwoFactorCard />
+        {me.instance_admin && <RegistrationCard />}
       </div>
     </>
   );
@@ -249,6 +252,51 @@ function TwoFactorCard() {
                 <div className="flex gap-2"><Button type="submit" size="sm" variant={mode === "disable" ? "danger" : "primary"}>{mode === "disable" ? "Turn off" : "Generate"}</Button><Button type="button" size="sm" variant="ghost" onClick={reset}>Cancel</Button></div>
               </form>
             )}
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+type InstanceSettings = { registration_open: boolean; registration_default: boolean; registration_changed_in_app: boolean };
+
+/** Installation-wide: shown only to the people who run this installation. */
+function RegistrationCard() {
+  const toast = useToast();
+  const { data, error, mutate } = useSWR<InstanceSettings>("/instance/settings", fetcher);
+  const [busy, setBusy] = useState(false);
+  async function set(open: boolean) {
+    setBusy(true);
+    try {
+      await mutate(await api<InstanceSettings>("PUT", "/instance/settings", { registration_open: open }), { revalidate: false });
+      toast(open ? "Registration is open" : "Registration is closed");
+    } catch (x) {
+      toast(x instanceof Error ? x.message : "Failed", "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Card>
+      <CardHeader title="Registration" subtitle="Whether visitors can create their own account and organization from the sign-in screen. This applies to the whole installation." />
+      <div className="space-y-3 p-4">
+        {error ? <ErrorNote error={error} /> : !data ? <Spinner /> : (
+          <>
+            <label className="flex items-start gap-3 text-sm">
+              <input type="checkbox" className="mt-1" checked={data.registration_open} disabled={busy} onChange={(e) => void set(e.target.checked)} />
+              <span>
+                <span className="font-medium">Anyone can register</span>
+                <span className="block text-slate-600 dark:text-slate-400">
+                  {data.registration_open
+                    ? "A \"Create an account\" link shows on the sign-in screen. Each new account gets an organization of its own and cannot see anyone else's."
+                    : "Registration is closed. People can still be added by an administrator or by single sign-on."}
+                </span>
+              </span>
+            </label>
+            <p className="text-xs text-slate-500">
+              {data.registration_changed_in_app ? "Set here." : `Using the server's startup default (${data.registration_default ? "open" : "closed"}, from OPENDUTY_REGISTRATION).`}
+            </p>
           </>
         )}
       </div>

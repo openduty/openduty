@@ -22,8 +22,9 @@ export default defineConfig({
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    { name: "firefox", use: { ...devices["Desktop Firefox"] } },
-    { name: "webkit", use: { ...devices["Desktop Safari"] } },
+    // register.spec.ts flips an installation-wide switch, so it runs in one browser only.
+    { name: "firefox", use: { ...devices["Desktop Firefox"] }, testIgnore: /register\.spec\.ts/ },
+    { name: "webkit", use: { ...devices["Desktop Safari"] }, testIgnore: /register\.spec\.ts/ },
     { name: "phone", use: { ...devices["Pixel 7"] }, testMatch: /phone\.spec\.ts/ },
   ],
 });

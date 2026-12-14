@@ -106,6 +106,7 @@ var registry = map[string]probe{
 // Tables that intentionally have no tenant policy.
 var exempt = map[string]string{
 	"schema_migration": "migration bookkeeping, owner-only",
+	"instance_setting": "installation-wide settings, not tenant data; the app role has no grant and reaches it only through definer functions",
 }
 
 type accessPath struct {

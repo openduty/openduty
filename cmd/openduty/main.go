@@ -272,6 +272,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		}
 		apiSrv.HostedLimits = lim
 		apiSrv.RCA = rcaLLM
+		apiSrv.RegistrationOpen = os.Getenv("OPENDUTY_REGISTRATION") == "open"
 		apiSrv.HostedVerify = os.Getenv("OPENDUTY_HOSTED_VERIFY_DOMAINS") != "false"
 		sso, err := ssoFromEnv(ctx, log, store, apiSrv.BaseURL, os.Getenv("OPENDUTY_MULTI_TENANT") == "true")
 		if err != nil {

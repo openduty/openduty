@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/argon2"
 )
 
@@ -247,3 +248,52 @@ func (s *Store) ResolveAutomationToken(ctx context.Context, token string) (*Agen
 
 // HashAutomationToken is the digest stored for a token.
 func HashAutomationToken(token string) []byte { return tokenHash(token) }
+
+// ErrEmailTaken means an account with that email (in any letter case) already exists.
+var ErrEmailTaken = errors.New("an account with that email already exists")
+
+// RegisterAccount creates a person, their password and a new organization they own, in one transaction.
+// slug must already be unique-ish and valid; the caller adds a random suffix.
+func (s *Store) RegisterAccount(ctx context.Context, email, name, password, orgName, slug string) (userID, orgID string, err error) {
+	hash, err := HashPassword(password)
+	if err != nil {
+		return "", "", err
+	}
+	err = s.pool.QueryRow(ctx, `SELECT user_id::text, org_id::text FROM register_account($1,$2,$3,$4,$5)`,
+		email, name, hash, orgName, slug).Scan(&userID, &orgID)
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23505" {
+		return "", "", ErrEmailTaken
+	}
+	return userID, orgID, err
+}
+
+// Session starts a session for a person already known to be who they say they are (just registered).
+func (s *Store) Session(ctx context.Context, userID string, ttlSeconds int) (string, error) {
+	return s.newSession(ctx, userID, ttlSeconds)
+}
+
+// InstanceSetting returns a stored installation-wide setting, and whether one is stored.
+func (s *Store) InstanceSetting(ctx context.Context, key string) (string, bool, error) {
+	var v *string
+	if err := s.pool.QueryRow(ctx, `SELECT get_instance_setting($1)`, key).Scan(&v); err != nil {
+		return "", false, err
+	}
+	if v == nil {
+		return "", false, nil
+	}
+	return *v, true, nil
+}
+
+func (s *Store) SetInstanceSetting(ctx context.Context, key, value, userID string) error {
+	_, err := s.pool.Exec(ctx, `SELECT set_instance_setting($1,$2,$3::uuid)`, key, value, userID)
+	return err
+}
+
+// IsInstanceAdmin reports whether the person owns the default organization, which is how an installation's
+// operators are recognised.
+func (s *Store) IsInstanceAdmin(ctx context.Context, userID string) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `SELECT is_instance_admin($1::uuid)`, userID).Scan(&ok)
+	return ok, err
+}

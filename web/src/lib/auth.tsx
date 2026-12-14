@@ -40,6 +40,12 @@ export async function signInSecondStep(challenge: string, code: string) {
   await startSession(r.token);
 }
 
+/** Creates an account and an organization of the person's own, then signs them in. */
+export async function register(v: { name: string; email: string; password: string; organization: string }) {
+  const r = await api<{ token: string }>("POST", "/auth/register", v);
+  await startSession(r.token);
+}
+
 /** Swaps the one-time cookie set by the single sign-on callback for a session. */
 let exchanging: Promise<void> | null = null;
 export function exchangeSso(): Promise<void> {

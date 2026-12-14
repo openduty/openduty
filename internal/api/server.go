@@ -32,6 +32,7 @@ import (
 type Server struct {
 	spec    []byte // the OpenAPI description, built with the route table
 	agentRL agentLimiter
+	regRL   agentLimiter // sign-up attempts per address
 	streams streamCounter
 	settle  atomic.Int64 // event release delay in nanoseconds; zero means the default
 
@@ -68,6 +69,9 @@ type Server struct {
 	// DisablePasswordLogin turns password sign-in off, leaving single sign-on. Only set it
 	// when SSO works, or nobody can sign in.
 	DisablePasswordLogin bool
+	// RegistrationOpen is the startup default for whether visitors may create accounts. An administrator can change
+	// it in the app; the stored choice then wins. Off unless the operator asks for it.
+	RegistrationOpen bool
 
 	BaseURL     string
 	SessionTTL  time.Duration   // default 7 days
@@ -132,6 +136,7 @@ func (s *Server) Handler() http.Handler {
 	// REST
 	s.restRoutes(mux)
 	s.authRoutes(mux)
+	s.registerRoutes(mux)
 	s.pingRoutes(mux)
 	s.githubRoutes(mux)
 	s.statusRoutes(mux)

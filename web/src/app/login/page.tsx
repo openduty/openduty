@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import useSWR from "swr";
@@ -119,6 +120,11 @@ function LoginForm() {
                 <Field label="Password">{(id) => <Input id={id} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
                 <Button type="submit" loading={busy} className="w-full">Sign in</Button>
               </form>
+            )}
+            {cfg?.registration && passwords && !challenge && (
+              <p className="text-center text-sm text-slate-600 dark:text-slate-400">
+                New here? <Link href="/register/" className="font-medium text-brand-700 underline dark:text-brand-400">Create an account</Link>
+              </p>
             )}
             {sso && (
               <a href={startUrl} className="flex w-full items-center justify-center rounded border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-100 dark:border-slate-800 dark:hover:bg-slate-900">

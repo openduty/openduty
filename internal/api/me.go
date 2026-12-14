@@ -31,9 +31,14 @@ func (s *Server) getMe(ctx context.Context, tx tenancy.TenantTx, userID string, 
 	for _, o := range orgs {
 		orgList = append(orgList, map[string]string{"id": o.ID, "name": o.Name, "slug": o.Slug, "role": string(o.Role)})
 	}
+	admin, err := s.Store.IsInstanceAdmin(ctx, userID)
+	if err != nil {
+		return nil, 0, err
+	}
 	return map[string]any{
-		"user":   map[string]string{"id": userID, "name": name, "email": email},
-		"org_id": tx.OrgID(), "role": string(role), "orgs": orgList,
+		"instance_admin": admin,
+		"user":           map[string]string{"id": userID, "name": name, "email": email},
+		"org_id":         tx.OrgID(), "role": string(role), "orgs": orgList,
 		"can": map[string]bool{
 			"respond": tenancy.Can(role, tenancy.ActionRespond),
 			"manage":  tenancy.Can(role, tenancy.ActionManage),

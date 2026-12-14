@@ -82,6 +82,8 @@ export interface Me {
   user: { id: string; name: string; email: string };
   org_id: string;
   role: Role;
+  /** Owns the default organization: runs the installation, so may change installation-wide settings. */
+  instance_admin?: boolean;
   orgs: { id: string; name: string; slug: string; role: Role }[];
   can: { respond: boolean; manage: boolean };
 }
@@ -235,6 +237,8 @@ export interface Member {
 
 export interface AuthConfig {
   password: boolean;
+  /** Visitors may create their own account and organization. */
+  registration?: boolean;
   two_factor: boolean;
   sso: { enabled: boolean; label: string; start_url: string };
 }

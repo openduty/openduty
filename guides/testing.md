@@ -25,6 +25,7 @@ What it covers today:
 | Sign-in, wrong password, sign-out, deep links kept through sign-in, hostile `next`, old addresses, no remote requests | `auth.spec.ts` |
 | Incident list, open, acknowledge, resolve, snooze form, link then merge and undo, filter tabs | `incidents.spec.ts` |
 | Dropdown styling and keyboard use | `dropdowns.spec.ts` |
+| Registration: closed by default, switched on and off in settings, a visitor gets an isolated organization, taken email refused (Chromium only: it flips an installation-wide switch) | `register.spec.ts` |
 | Accessibility (axe, WCAG 2 A/AA and 2.1 AA) on the sign-in screen and eleven pages, light and dark | `a11y.spec.ts` |
 | No sideways scrolling at phone width, acknowledging from a phone | `phone.spec.ts` |
 
