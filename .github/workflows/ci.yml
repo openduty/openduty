@@ -81,6 +81,28 @@ jobs:
           CLAIM_PW: claimpw
         run: terraform-provider-openduty/scripts/acceptance.sh
 
+  packages:
+    # The agent's .deb and .rpm, built the way the release builds them, installed in clean Debian, Ubuntu and Fedora
+    # containers (user, files, version, systemd-analyze verify, upgrade keeps local edits, removal), run under a booted
+    # systemd, and served from signed apt and dnf repositories made with a throwaway key.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: deploy/packaging/ci-test.sh
+      - name: Publishing keeps older releases
+        run: |
+          set -euo pipefail
+          for v in 0.0.9 0.0.10; do
+            for a in amd64 arm64; do
+              CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w -X github.com/openduty/openduty/internal/version.Version=v$v" -o "/tmp/agent_${v}_$a" ./cmd/openduty-agent
+            done
+            deploy/packaging/build-packages.sh "v$v" "/tmp/rel_$v" "/tmp/agent_${v}_amd64" "/tmp/agent_${v}_arm64" >/dev/null
+          done
+          deploy/packaging/test-publish.sh /tmp/rel_0.0.9 /tmp/rel_0.0.10
+
   vulncheck:
     # One scan per release artifact, against the linked binary, so a
     # vulnerability in code an artifact does not contain cannot fail another.

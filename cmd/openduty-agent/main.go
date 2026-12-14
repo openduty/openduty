@@ -49,16 +49,23 @@ func main() {
 			fmt.Fprintln(os.Stderr, "openduty-agent: --hosted-token is required with --hosted-api")
 			os.Exit(2)
 		}
-		if err := runHosted(ctx, log, *server, *hostedAPI, *hostedToken, *hostedName, *state, *plaintext, *bufMax); err != nil && !errors.Is(err, context.Canceled) {
+		if err := runHosted(ctx, log, *server, *hostedAPI, *hostedToken, *hostedName, *state, *plaintext, *bufMax); failed(ctx, err) {
 			log.Error("openduty-agent exited", "err", err)
 			os.Exit(1)
 		}
 		return
 	}
-	if err := run(ctx, log, *server, *enrol, *name, *state, *plaintext, *bufMax); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, log, *server, *enrol, *name, *state, *plaintext, *bufMax); failed(ctx, err) {
 		log.Error("openduty-agent exited", "err", err)
 		os.Exit(1)
 	}
+}
+
+// failed reports whether err is a real failure. Once a stop signal has arrived, whatever the agent was waiting on
+// returns an error (a gRPC "canceled" status does not wrap context.Canceled), and that is a clean shutdown: exiting 1
+// would make systemd mark a normal stop as a failure.
+func failed(ctx context.Context, err error) bool {
+	return err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled)
 }
 
 func run(ctx context.Context, log *slog.Logger, server, enrol, name, stateDir string, plaintext bool, bufMax int) error {

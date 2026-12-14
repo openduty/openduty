@@ -9,7 +9,7 @@
 
 Self-hosted on-call and incident paging. Postgres is the only datastore and the
 only bus. Three binaries: `openduty` (API, UI, timers), `openduty-notify`
-(delivery) and `openduty-agent` (distributed checks; see [guides/agents.md](guides/agents.md)).
+(delivery) and `openduty-agent` (distributed checks; see [guides/agents.md](guides/agents.md); installable as a `.deb`, `.rpm` or Homebrew formula, see [guides/install.md](guides/install.md)).
 
 ## Try it
 

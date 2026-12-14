@@ -1,0 +1,65 @@
+# Homebrew formula for the macOS agent. It installs the release binary that the release workflow already built,
+# signed and checksummed; nothing is compiled here. Rendered by render-formula.sh with the version and checksums.
+class OpendutyAgent < Formula
+  desc "Outbound-only check agent for OpenDuty (HTTP, TCP, TLS, DNS, ping, host)"
+  homepage "https://github.com/openduty/openduty"
+  version "@VERSION@"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/openduty/openduty/releases/download/v@VERSION@/openduty-agent_v@VERSION@_darwin_arm64"
+      sha256 "@SHA_ARM64@"
+    end
+    on_intel do
+      url "https://github.com/openduty/openduty/releases/download/v@VERSION@/openduty-agent_v@VERSION@_darwin_amd64"
+      sha256 "@SHA_AMD64@"
+    end
+  end
+
+  def install
+    binary = Dir["openduty-agent_*"].first
+    bin.install binary => "openduty-agent"
+    (etc/"openduty").mkpath
+    (buildpath/"agent.env").write <<~ENV
+      # Settings for openduty-agent when it runs as a Homebrew service.
+      # Where core's agent port is (default 9090). Required.
+      #OPENDUTY_SERVER=core.example.com:9090
+      # A single-use enrolment token from the agents page, needed on the FIRST start only.
+      #OPENDUTY_ENROL_TOKEN=odenr_...
+    ENV
+    etc.install "agent.env" => "openduty/agent.env" unless (etc/"openduty/agent.env").exist?
+    # A launchd service cannot read an env file, so a small wrapper does.
+    (bin/"openduty-agent-service").write <<~SH
+      #!/bin/sh
+      set -a
+      [ -r "#{etc}/openduty/agent.env" ] && . "#{etc}/openduty/agent.env"
+      set +a
+      export OPENDUTY_STATE_DIR="#{var}/openduty-agent"
+      exec "#{opt_bin}/openduty-agent"
+    SH
+    chmod 0755, bin/"openduty-agent-service"
+    (var/"openduty-agent").mkpath
+  end
+
+  service do
+    run [opt_bin/"openduty-agent-service"]
+    keep_alive true
+    log_path var/"log/openduty-agent.log"
+    error_log_path var/"log/openduty-agent.log"
+  end
+
+  def caveats
+    <<~EOS
+      The agent does not start until you give it a server and a token. Edit
+        #{etc}/openduty/agent.env
+      (set OPENDUTY_SERVER and, for the first start, OPENDUTY_ENROL_TOKEN), then run
+        brew services start openduty-agent
+      The agent never updates itself: upgrade it with `brew upgrade openduty-agent`.
+    EOS
+  end
+
+  test do
+    assert_match "v#{version}", shell_output("#{bin}/openduty-agent --version")
+  end
+end

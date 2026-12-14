@@ -98,6 +98,19 @@ OPENDUTY_ENROL_TOKEN=odenr_... openduty-agent --server core.example.com:9090
 ```
 
 or `docker compose --profile agent up agent` in this repository's compose file.
+
+**On a Linux host, from a package** ([install](install.md#installing-the-agent-from-a-package) has the repository
+setup and how to verify it):
+
+```sh
+sudo apt install openduty-agent        # or: sudo dnf install openduty-agent
+sudoedit /etc/openduty/agent.env       # set OPENDUTY_SERVER=core.example.com:9090 and OPENDUTY_ENROL_TOKEN=odenr_...
+sudo systemctl enable --now openduty-agent
+```
+
+The package does not start the service for you: it cannot work without those two values. After the first start the
+agent keeps its identity in `/var/lib/openduty-agent`, and you can remove the token from the file. Upgrade it with the
+package manager when you choose; it never updates itself. On macOS use the Homebrew formula (see the install guide).
 Core's agent port (default `:9090`, `OPENDUTY_GRPC_LISTEN`) should be reached
 over TLS; `--insecure` exists for local development only. After the first run
 the identity lives in `--state-dir` (default `/var/lib/openduty-agent`) and the

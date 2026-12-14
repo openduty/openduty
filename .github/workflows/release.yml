@@ -73,6 +73,110 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.ref_name }}" dist/* --clobber
 
+  # Native packages for the agent, built from the very binaries the job above signed and checksummed (nothing is
+  # compiled again), then added to the signed apt and dnf repositories on the Pages branch.
+  packages:
+    needs: binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # attach to the release and push the Pages branch
+      id-token: write   # keyless signing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: sigstore/cosign-installer@v3
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq apt-utils createrepo-c rpm gnupg
+      - name: Fetch the signed Linux binaries and check them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p in
+          gh release download "$TAG" --repo "${{ github.repository }}" --dir in --pattern 'openduty-agent_*_linux_*' --pattern 'openduty-agent_SHA256SUMS'
+          (cd in && grep '_linux_' openduty-agent_SHA256SUMS | sha256sum -c -)
+          for arch in amd64 arm64; do
+            cosign verify-blob --bundle "in/openduty-agent_${TAG}_linux_${arch}.sigstore.json" \
+              --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com "in/openduty-agent_${TAG}_linux_${arch}"
+          done
+      - name: Build the packages
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          chmod +x in/openduty-agent_"${TAG}"_linux_*
+          deploy/packaging/build-packages.sh "$TAG" pkgs "in/openduty-agent_${TAG}_linux_amd64" "in/openduty-agent_${TAG}_linux_arm64"
+          # The binary inside each package must be the signed one, byte for byte.
+          for arch in amd64 arm64; do
+            d=$(mktemp -d); dpkg-deb -x "pkgs/openduty-agent_${TAG#v}_${arch}.deb" "$d"
+            cmp "$d/usr/bin/openduty-agent" "in/openduty-agent_${TAG}_linux_${arch}"
+          done
+          (cd pkgs && sha256sum ./* > "openduty-agent_packages_SHA256SUMS")
+      - name: Sign the packages (keyless) and attach them to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for f in pkgs/*.deb pkgs/*.rpm; do cosign sign-blob --yes --bundle "${f}.sigstore.json" "$f"; done
+          gh release upload "${{ github.ref_name }}" --repo "${{ github.repository }}" pkgs/* --clobber
+      - name: Publish the signed repositories
+        # Needs two repository secrets: PACKAGE_SIGNING_KEY (an armored private key without a passphrase, or with one in
+        # PACKAGE_SIGNING_PASSPHRASE) and Pages set to serve the gh-pages branch. Without the key the packages are still
+        # on the release, signed with cosign, and this step says so instead of failing the release.
+        env:
+          KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.PACKAGE_SIGNING_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEY" ]; then echo "::warning::PACKAGE_SIGNING_KEY is not set: the apt and dnf repositories were not updated"; exit 0; fi
+          export GNUPGHOME; GNUPGHOME=$(mktemp -d); chmod 700 "$GNUPGHOME"
+          printf '%s' "$KEY" | gpg --batch --import
+          GPG_KEY=$(gpg --batch --with-colons --list-secret-keys | awk -F: '/^fpr:/ {print $10; exit}')
+          export GPG_KEY GPG_PASSPHRASE
+          owner=${GITHUB_REPOSITORY_OWNER,,}; repo=${GITHUB_REPOSITORY#*/}
+          export REPO_URL="https://${owner}.github.io/${repo}"
+          deploy/packaging/publish-pages.sh pkgs "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" gh-pages
+          echo "Repository key fingerprint: $GPG_KEY" >> "$GITHUB_STEP_SUMMARY"
+
+  # The Homebrew formula is rendered from the release's own checksums and pushed to a separate tap repository, which
+  # the project has to create and give this workflow a token for (HOMEBREW_TAP_TOKEN). Without it this job only
+  # attaches the rendered formula to the release.
+  homebrew:
+    needs: binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render the formula from the release checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "${{ github.repository }}" --pattern 'openduty-agent_SHA256SUMS' --dir in
+          deploy/homebrew/render-formula.sh "$TAG" in/openduty-agent_SHA256SUMS > openduty-agent.rb
+          gh release upload "$TAG" --repo "${{ github.repository }}" openduty-agent.rb --clobber
+      - name: Update the tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAP_TOKEN" ]; then echo "::warning::HOMEBREW_TAP_TOKEN is not set: the tap was not updated"; exit 0; fi
+          owner=${GITHUB_REPOSITORY_OWNER,,}
+          git clone -q "https://x-access-token:${TAP_TOKEN}@github.com/${owner}/homebrew-tap.git" tap
+          mkdir -p tap/Formula && cp openduty-agent.rb tap/Formula/openduty-agent.rb
+          cd tap
+          git add -A
+          git diff --cached --quiet && { echo "tap already current"; exit 0; }
+          git -c user.name=openduty-release -c user.email=release@users.noreply.github.com commit -q -m "openduty-agent $TAG"
+          git push -q origin HEAD
+
   images:
     needs: vulncheck
     runs-on: ubuntu-latest

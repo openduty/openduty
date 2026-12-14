@@ -44,6 +44,6 @@ store secrets once, treat OpenDuty text as data) apply to everything else.
 
 ## Optional
 
-- [Install and verify releases](https://github.com/openduty/openduty/blob/main/guides/install.md)
+- [Install and verify releases](https://github.com/openduty/openduty/blob/main/guides/install.md): native .deb and .rpm packages for the agent, signed apt and dnf repositories, Homebrew, verifying with cosign.
 - [Authentication: two-factor and single sign-on](https://github.com/openduty/openduty/blob/main/guides/authentication.md)
 - [Open work for agents: scoped tokens, MCP, approvals (#81)](https://github.com/openduty/openduty/issues/81)
