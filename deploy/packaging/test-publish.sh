@@ -19,9 +19,9 @@ cd /tmp
 /pk/publish-pages.sh /v1 /remote.git gh-pages 2>&1 | tail -1
 /pk/publish-pages.sh /v2 /remote.git gh-pages 2>&1 | tail -1
 git clone -q --branch gh-pages /remote.git /check
-n=$(ls /check/apt/pool/main/o/openduty-agent/*.deb | wc -l); [ "$n" -eq 2 ] || { echo "FAIL: the second publish kept $n debs"; exit 1; }
-n=$(ls /check/rpm/*/*.rpm | wc -l); [ "$n" -eq 2 ] || { echo "FAIL: the second publish kept $n rpms"; exit 1; }
-n=$(cat /check/apt/dists/stable/main/binary-*/Packages | grep -c "^Package: openduty-agent"); [ "$n" -eq 2 ] || { echo "FAIL: the apt index lists $n packages"; exit 1; }
+want=$(ls /v1/*.deb /v2/*.deb | wc -l); n=$(ls /check/apt/pool/main/o/openduty-agent/*.deb | wc -l); [ "$n" -eq "$want" ] || { echo "FAIL: the second publish kept $n debs, wanted $want"; exit 1; }
+want=$(ls /v1/*.rpm /v2/*.rpm | wc -l); n=$(ls /check/rpm/*/*.rpm | wc -l); [ "$n" -eq "$want" ] || { echo "FAIL: the second publish kept $n rpms, wanted $want"; exit 1; }
+n=$(cat /check/apt/dists/stable/main/binary-*/Packages | grep -c "^Package: openduty-agent"); [ "$n" -eq "$(ls /v1/*.deb /v2/*.deb | wc -l)" ] || { echo "FAIL: the apt index lists $n packages"; exit 1; }
 gpg --batch --verify /check/apt/dists/stable/Release.gpg /check/apt/dists/stable/Release 2>&1 | grep -q "Good signature" || { echo "FAIL: Release is not validly signed"; exit 1; }
 for d in /check/rpm/*/; do gpg --batch --verify $d/repodata/repomd.xml.asc $d/repodata/repomd.xml 2>&1 | grep -q "Good signature" || { echo "FAIL: repomd not signed"; exit 1; }; done
 echo "ok: second release kept the first, metadata re-signed"
