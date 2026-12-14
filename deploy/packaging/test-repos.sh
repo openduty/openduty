@@ -8,7 +8,7 @@ pkgs=$(realpath "${1:?packages dir}")
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d); trap 'docker rm -f odagt-repo-$$ >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 # 1. Build the repositories inside a Debian container that has the tools; the key lives only in that container.
-docker run --rm -v "$pkgs:/pkgs:ro" -v "$work:/out" -v "$here/build-repos.sh:/build-repos.sh:ro" debian:12 bash -c '
+docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -v "$pkgs:/pkgs:ro" -v "$work:/out" -v "$here/build-repos.sh:/build-repos.sh:ro" debian:12 bash -c '
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null && apt-get install -y -qq gnupg apt-utils createrepo-c rpm >/dev/null 2>&1
@@ -20,6 +20,8 @@ GNUPGHOME2=$(mktemp -d); chmod 700 $GNUPGHOME2
 GNUPGHOME=$GNUPGHOME2 gpg --batch --pinentry-mode loopback --passphrase "" --quick-generate-key "Someone else <else@example.invalid>" rsa3072 sign never >/dev/null 2>&1
 GNUPGHOME=$GNUPGHOME2 gpg --batch --armor --export >/out/other.gpg.asc
 REPO_URL=http://repo.test /build-repos.sh /pkgs /out/site
+# The container ran as root; hand the files back so the host user can change and remove them (matters on Linux).
+chown -R "$HOST_UID:$HOST_GID" /out
 ' 2>&1 | tail -3
 # 2. Serve them.
 docker network create odagt-net-$$ >/dev/null
