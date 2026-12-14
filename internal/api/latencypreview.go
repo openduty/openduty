@@ -12,7 +12,7 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
-func (s *Server) latencyPreviewRoutes(mux *http.ServeMux) {
+func (s *Server) latencyPreviewRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/checks/{id}/latency-preview", s.with(tenancy.ActionRead, s.latencyPreview))
 }
 

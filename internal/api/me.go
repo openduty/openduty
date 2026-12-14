@@ -7,7 +7,7 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
-func (s *Server) meRoutes(mux *http.ServeMux) {
+func (s *Server) meRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/me", s.with(tenancy.ActionRead, s.getMe))
 	mux.HandleFunc("GET /api/v1/members", s.with(tenancy.ActionRead, s.listMembers))
 }

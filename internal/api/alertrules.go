@@ -12,7 +12,7 @@ import (
 
 const maxRulesPerService = 50
 
-func (s *Server) alertRuleRoutes(mux *http.ServeMux) {
+func (s *Server) alertRuleRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/alert-rules", s.with(tenancy.ActionRead, s.listAlertRules))
 	mux.HandleFunc("POST /api/v1/alert-rules", s.with(tenancy.ActionManage, s.createAlertRule))
 	mux.HandleFunc("PATCH /api/v1/alert-rules/{id}", s.with(tenancy.ActionManage, s.updateAlertRule))

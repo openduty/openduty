@@ -9,7 +9,7 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
-func (s *Server) deviceRoutes(mux *http.ServeMux) {
+func (s *Server) deviceRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /api/v1/me/devices", s.with(tenancy.ActionRead, s.registerDevice))
 	mux.HandleFunc("DELETE /api/v1/me/devices/{id}", s.with(tenancy.ActionRead, s.unregisterDevice))
 }

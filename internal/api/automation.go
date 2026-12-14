@@ -36,6 +36,7 @@ var agentScopes = []string{"read", "ack", "snooze", "note", "resolve"}
 var agentRoutes = map[string]string{
 	"GET /api/v1/incidents":               "read",
 	"GET /api/v1/incidents/{id}":          "read",
+	"GET /api/v1/incidents/{id}/context":  "read",
 	"GET /api/v1/services":                "read",
 	"GET /api/v1/oncall":                  "read",
 	"GET /api/v1/schedules":               "read",
@@ -158,7 +159,7 @@ func (s *Server) withAgent(w http.ResponseWriter, r *http.Request, need tenancy.
 
 // ---- administration (members who can manage the organization) ----
 
-func (s *Server) automationRoutes(mux *http.ServeMux) {
+func (s *Server) automationRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/automation-agents", s.with(tenancy.ActionManage, s.listAutomation))
 	mux.HandleFunc("POST /api/v1/automation-agents", s.with(tenancy.ActionManage, s.createAgent))
 	mux.HandleFunc("POST /api/v1/automation-agents/{id}/rotate", s.with(tenancy.ActionManage, s.rotateAgent))

@@ -129,7 +129,7 @@ func newToken(prefix string) string {
 	return prefix + hex.EncodeToString(b)
 }
 
-func (s *Server) restRoutes(mux *http.ServeMux) {
+func (s *Server) restRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 

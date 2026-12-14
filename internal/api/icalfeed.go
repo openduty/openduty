@@ -11,7 +11,7 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
-func (s *Server) icalRoutes(mux *http.ServeMux) {
+func (s *Server) icalRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/me/ical", s.with(tenancy.ActionRead, s.getICal))
 	mux.HandleFunc("POST /api/v1/me/ical", s.with(tenancy.ActionRead, s.createICal))
 	mux.HandleFunc("DELETE /api/v1/me/ical", s.with(tenancy.ActionRead, s.deleteICal))

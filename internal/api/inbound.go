@@ -16,7 +16,7 @@ import (
 // Inbound mappings let any JSON-posting system become an alert source without
 // code: the mapping says which fields are the title, dedup key and severity.
 
-func (s *Server) inboundRoutes(mux *http.ServeMux) {
+func (s *Server) inboundRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /api/v1/inbound/{name}", s.handleInbound)
 	mux.HandleFunc("GET /api/v1/inbound-mappings", s.with(tenancy.ActionRead, s.listMappings))
 	mux.HandleFunc("POST /api/v1/inbound-mappings", s.with(tenancy.ActionManage, s.createMapping))

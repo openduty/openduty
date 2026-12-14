@@ -41,6 +41,7 @@ Only the tools a token's scopes allow are listed, and a call outside them is ref
 | Tool | Scope | What it does |
 |---|---|---|
 | `list_incidents` | read | newest first; optional `state` and `limit` |
+| `get_incident_context` | read | start here: timeline, nearby changes, merged alerts, failing checks, objectives, timings, earlier similar incidents |
 | `get_incident` | read | one incident with timeline, notes, evidence |
 | `list_services`, `list_schedules`, `who_is_on_call`, `recent_changes`, `list_checks`, `list_slos` | read | context |
 | `acknowledge_incident` | ack | stops the paging |

@@ -18,7 +18,7 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
-func (s *Server) agentRoutes(mux *http.ServeMux) {
+func (s *Server) agentRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/agents", s.with(tenancy.ActionRead, s.listAgents))
 	mux.HandleFunc("POST /api/v1/agents/enrolments", s.with(tenancy.ActionManage, s.createEnrolment))
 	mux.HandleFunc("POST /api/v1/agents/{id}/revoke", s.with(tenancy.ActionManage, s.revokeAgent))

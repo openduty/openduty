@@ -17,7 +17,7 @@ const (
 	maxOpenSwaps  = 10
 )
 
-func (s *Server) onCallRoutes(mux *http.ServeMux) {
+func (s *Server) onCallRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/schedules/{id}/shifts", s.with(tenancy.ActionRead, s.listShifts))
 	mux.HandleFunc("GET /api/v1/schedules/{id}/overrides", s.with(tenancy.ActionRead, s.listOverrides))
 	mux.HandleFunc("DELETE /api/v1/overrides/{id}", s.with(tenancy.ActionManage, s.deleteOverride))

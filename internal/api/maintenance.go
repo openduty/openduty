@@ -9,7 +9,7 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
-func (s *Server) maintenanceRoutes(mux *http.ServeMux) {
+func (s *Server) maintenanceRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/maintenance-windows", s.with(tenancy.ActionRead, s.listWindows))
 	mux.HandleFunc("POST /api/v1/maintenance-windows", s.with(tenancy.ActionManage, s.createWindow))
 	mux.HandleFunc("PATCH /api/v1/maintenance-windows/{id}", s.with(tenancy.ActionManage, s.updateWindow))

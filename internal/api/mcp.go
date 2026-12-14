@@ -102,6 +102,12 @@ func mcpTools() []mcpTool {
 				id, e := argID(a, "id")
 				return "GET", "/api/v1/incidents/" + id, nil, e
 			}},
+		{Name: "get_incident_context", Description: "Everything known about an incident in one call: timeline, nearby changes, merged alerts, failing checks, objectives, timings and earlier similar incidents. Start here when asked to look into an incident.", scope: "read",
+			InputSchema: obj(idProp, "id"),
+			build: func(a map[string]any) (string, string, any, string) {
+				id, e := argID(a, "id")
+				return "GET", "/api/v1/incidents/" + id + "/context", nil, e
+			}},
 		{Name: "list_services", Description: "List services.", scope: "read", InputSchema: obj(map[string]any{}), build: get("read", "/api/v1/services")},
 		{Name: "list_schedules", Description: "List on-call schedules.", scope: "read", InputSchema: obj(map[string]any{}), build: get("read", "/api/v1/schedules")},
 		{Name: "who_is_on_call", Description: "Who is on call now for a schedule.", scope: "read",
@@ -171,8 +177,8 @@ func rpcError(id json.RawMessage, code int, msg string) map[string]any {
 	return map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": msg}}
 }
 
-func (s *Server) mcpRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /mcp", func(w http.ResponseWriter, r *http.Request) { s.handleMCP(w, r, mux) })
+func (s *Server) mcpRoutes(mux *routeMux) {
+	mux.HandleFunc("POST /mcp", func(w http.ResponseWriter, r *http.Request) { s.handleMCP(w, r, mux.ServeMux) })
 	mux.HandleFunc("GET /mcp", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Allow", "POST")
 		httpErr(w, http.StatusMethodNotAllowed, "this server answers POST requests only")

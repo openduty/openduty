@@ -14,7 +14,7 @@ Create one under **Automation** in the sidebar (administrators and owners), or w
 
 | Scope | Allows |
 |---|---|
-| `read` | list and read incidents (with timeline), services, schedules, who is on call, changes, checks and their history, objectives |
+| `read` | list and read incidents (with timeline and the context pack), services, schedules, who is on call, changes, checks and their history, objectives |
 | `ack` | acknowledge an incident |
 | `snooze` | snooze an incident; a `reason` is required |
 | `note` | add a note to an incident's timeline |
@@ -70,7 +70,24 @@ incident said to. The scopes above limit the damage, but the safest agent is one
 `read`, and add `ack` or `note` only when needed. Resolving and snoozing silence a pager, which is why they need their
 own scope and a stated reason.
 
+## The API description
+
+`GET /api/v1/openapi.json` (no login) describes every route the server registers, OpenAPI 3.1. It is built from the
+real route table, so a route cannot be missing and a documented route cannot be invented; a test fails if they drift.
+Routes with parameters and schemas written out are marked `x-documented: true`, the rest `false`. `x-automation-scope`
+names the scope an automation token needs (a route without it is not available to tokens), and `x-untrusted-fields`
+lists response fields written by outside systems. Routes added by the embedding binary (heartbeat pings and similar)
+are not in it.
+
+## The incident context pack
+
+`GET /api/v1/incidents/{id}/context` (scope `read`) returns, in one call: the incident with its timeline and evidence,
+changes to the service around then, merged alerts (newest 30 and a total), checks of the service that are down or
+partial, objectives on the service's checks, seconds to acknowledge and resolve, and up to five earlier resolved
+incidents from the last 90 days with the same alert fingerprint or the same service and title. It is assembled with
+fixed queries; nothing is generated. Matching is exact, not fuzzy: incidents that differ in wording are not found
+until full-text search lands.
+
 ## Not included yet
 
-Approval of risky agent actions by a responder, an OpenAPI description, a context-pack endpoint, an event stream and an
-MCP server are separate pieces of the same plan and are not part of this.
+Approval of risky agent actions and an event stream are separate pieces of the same plan and are not part of this.

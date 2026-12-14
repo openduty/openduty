@@ -11,7 +11,7 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
-func (s *Server) analyticsRoutes(mux *http.ServeMux) {
+func (s *Server) analyticsRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/analytics", s.with(tenancy.ActionRead, s.getAnalytics))
 }
 

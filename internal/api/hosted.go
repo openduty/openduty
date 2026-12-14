@@ -36,7 +36,7 @@ func (s *Server) catalog() hosted.Catalog {
 
 func (s *Server) limits() hosted.Limits { return s.HostedLimits.With() }
 
-func (s *Server) hostedRoutes(mux *http.ServeMux) {
+func (s *Server) hostedRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/hosted/locations", s.with(tenancy.ActionRead, s.listHostedLocations))
 	mux.HandleFunc("PUT /api/v1/hosted/locations/{slug}", s.with(tenancy.ActionManage, s.setHostedLocation))
 	mux.HandleFunc("GET /api/v1/hosted/domains", s.with(tenancy.ActionRead, s.listHostedDomains))

@@ -19,7 +19,7 @@ import (
 // External (passive) checks. A script, cron job or function posts a result to the check; OpenDuty never runs
 // anything. The token is per check and can only post results to that check.
 
-func (s *Server) externalRoutes(mux *http.ServeMux) {
+func (s *Server) externalRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /api/v1/checks/{id}/result", s.handleExternalResult)
 	mux.HandleFunc("GET /api/v1/checks/{id}/artifacts/{aid}", s.getCheckArtifact)
 	mux.HandleFunc("POST /api/v1/checks/{id}/rotate-token", s.with(tenancy.ActionManage, s.rotateResultToken))

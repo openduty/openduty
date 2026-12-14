@@ -13,7 +13,7 @@ import (
 
 const maxSLOs = 200
 
-func (s *Server) sloRoutes(mux *http.ServeMux) {
+func (s *Server) sloRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/slos", s.with(tenancy.ActionRead, s.listSLOs))
 	mux.HandleFunc("POST /api/v1/slos", s.with(tenancy.ActionManage, s.createSLO))
 	mux.HandleFunc("PATCH /api/v1/slos/{id}", s.with(tenancy.ActionManage, s.updateSLO))

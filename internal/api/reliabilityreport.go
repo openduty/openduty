@@ -12,7 +12,7 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
-func (s *Server) reliabilityRoutes(mux *http.ServeMux) {
+func (s *Server) reliabilityRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/reports/reliability", s.with(tenancy.ActionRead, s.getReliability))
 	mux.HandleFunc("GET /api/v1/reports/reliability/settings", s.with(tenancy.ActionRead, s.getReliabilitySettings))
 	mux.HandleFunc("PUT /api/v1/reports/reliability/settings", s.with(tenancy.ActionManage, s.putReliabilitySettings))

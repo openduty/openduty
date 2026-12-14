@@ -33,7 +33,7 @@ func (s *Server) handleGitHub(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"result": res.Action})
 }
 
-func (s *Server) githubRoutes(mux *http.ServeMux) {
+func (s *Server) githubRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/github/routes", s.with(tenancy.ActionRead, s.listGitHubRoutes))
 	mux.HandleFunc("POST /api/v1/github/routes", s.with(tenancy.ActionManage, s.createGitHubRoute))
 }

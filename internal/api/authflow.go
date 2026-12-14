@@ -23,7 +23,7 @@ type SSO struct {
 	Role       string
 }
 
-func (s *Server) authRoutes(mux *http.ServeMux) {
+func (s *Server) authRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/auth/config", s.authConfig)
 	mux.HandleFunc("POST /api/v1/auth/login/2fa", s.handleLogin2FA)
 	mux.HandleFunc("GET /api/v1/auth/oidc/start", s.oidcStart)

@@ -19,7 +19,7 @@ import (
 // answered with a short NCCO. Anyone who sends a reply therefore gets no text
 // back; the action shows on the incident timeline and stops further pages.
 
-func (s *Server) vonageRoutes(mux *http.ServeMux) {
+func (s *Server) vonageRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /webhooks/vonage/sms", s.handleVonageSMS)
 	mux.HandleFunc("POST /webhooks/vonage/sms", s.handleVonageSMS)
 	mux.HandleFunc("POST /webhooks/vonage/voice", s.handleVonageVoice)

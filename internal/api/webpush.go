@@ -16,7 +16,7 @@ import (
 
 const maxWebPushPerUser = 10
 
-func (s *Server) webPushRoutes(mux *http.ServeMux) {
+func (s *Server) webPushRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/webpush/key", s.with(tenancy.ActionRead, s.webPushKey))
 	mux.HandleFunc("POST /api/v1/me/webpush", s.with(tenancy.ActionRead, s.subscribeWebPush))
 	mux.HandleFunc("POST /api/v1/me/webpush/{id}/test", s.with(tenancy.ActionRead, s.testWebPush))

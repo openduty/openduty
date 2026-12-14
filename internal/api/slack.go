@@ -23,7 +23,7 @@ import (
 // never from the request: the Slack user id is only a key into that link, and the actions then run with
 // that account's role in the incident's organization.
 
-func (s *Server) slackRoutes(mux *http.ServeMux) {
+func (s *Server) slackRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/me/slack", s.with(tenancy.ActionRead, s.slackStatus))
 	mux.HandleFunc("POST /api/v1/me/slack/link", s.with(tenancy.ActionRead, s.slackLinkComplete))
 	mux.HandleFunc("DELETE /api/v1/me/slack/{team}/{user}", s.with(tenancy.ActionRead, s.slackUnlink))

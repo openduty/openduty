@@ -15,7 +15,7 @@ import (
 // These endpoints act on the calling user's own rows only (row-level security
 // enforces it); addresses are never returned in full.
 
-func (s *Server) contactRoutes(mux *http.ServeMux) {
+func (s *Server) contactRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/me/contact-methods", s.with(tenancy.ActionRead, s.listContacts))
 	mux.HandleFunc("POST /api/v1/me/contact-methods", s.with(tenancy.ActionRead, s.createContact))
 	mux.HandleFunc("DELETE /api/v1/me/contact-methods/{id}", s.with(tenancy.ActionRead, s.deleteContact))

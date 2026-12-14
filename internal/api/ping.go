@@ -11,7 +11,7 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
-func (s *Server) pingRoutes(mux *http.ServeMux) {
+func (s *Server) pingRoutes(mux *routeMux) {
 	for _, m := range []string{"GET", "POST", "HEAD", "PUT"} {
 		mux.HandleFunc(m+" /ping/{token}", s.handlePing("success"))
 		mux.HandleFunc(m+" /ping/{token}/start", s.handlePing("start"))

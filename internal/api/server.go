@@ -29,6 +29,7 @@ import (
 )
 
 type Server struct {
+	spec    []byte // the OpenAPI description, built with the route table
 	agentRL agentLimiter
 
 	Store  *tenancy.Store
@@ -110,7 +111,8 @@ func (s *Server) log() *slog.Logger {
 
 // Handler returns the full route table.
 func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
+	std := http.NewServeMux()
+	mux := &routeMux{ServeMux: std}
 	// Ingest
 	mux.HandleFunc("POST /v2/enqueue", s.handleEnqueue)
 	mux.HandleFunc("POST /api/v1/alerts", s.handleNativeAlert)
@@ -151,11 +153,14 @@ func (s *Server) Handler() http.Handler {
 	s.reliabilityRoutes(mux)
 	s.automationRoutes(mux)
 	s.mcpRoutes(mux)
+	s.contextRoutes(mux)
 	s.latencyPreviewRoutes(mux)
+	s.openAPIRoutes(mux)
 	if s.Extra != nil {
-		s.Extra(mux)
+		s.Extra(std) // routes added by the caller are not in the API description
 	}
-	return securityHeaders(mux)
+	s.spec = buildSpec(mux.patterns)
+	return securityHeaders(std)
 }
 
 func securityHeaders(h http.Handler) http.Handler {

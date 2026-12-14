@@ -19,7 +19,7 @@ import (
 // They are posted by CI or a deploy tool with the same service token alerts use, and read by people.
 // They never page anyone.
 
-func (s *Server) changeRoutes(mux *http.ServeMux) {
+func (s *Server) changeRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /api/v1/changes", s.handleChange)
 	mux.HandleFunc("GET /api/v1/changes", s.with(tenancy.ActionRead, s.listChanges))
 	// By hand, from the web app: a signed-in member with the manage role records or removes a change.

@@ -25,7 +25,7 @@ const (
 
 var rcaSlots = make(chan struct{}, rcaConcurrent)
 
-func (s *Server) rcaRoutes(mux *http.ServeMux) {
+func (s *Server) rcaRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/incidents/{id}/rca-draft", s.with(tenancy.ActionRead, s.getRCADraft))
 	mux.HandleFunc("POST /api/v1/incidents/{id}/rca-draft", s.createRCADraft)
 }

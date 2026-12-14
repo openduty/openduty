@@ -18,7 +18,7 @@ import (
 // in the incident's own organization. Anyone else who can see the message can press the button and is told how to
 // link. Replies use Telegram's webhook-response form, so core makes no outbound call to Telegram at all.
 
-func (s *Server) telegramRoutes(mux *http.ServeMux) {
+func (s *Server) telegramRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/me/telegram", s.with(tenancy.ActionRead, s.telegramStatus))
 	mux.HandleFunc("POST /api/v1/me/telegram/link", s.with(tenancy.ActionRead, s.telegramLinkComplete))
 	mux.HandleFunc("DELETE /api/v1/me/telegram/{user}", s.with(tenancy.ActionRead, s.telegramUnlink))

@@ -12,7 +12,7 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
-func (s *Server) statusRoutes(mux *http.ServeMux) {
+func (s *Server) statusRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/status-pages", s.with(tenancy.ActionRead, s.listStatusPages))
 	mux.HandleFunc("PATCH /api/v1/status-pages/{id}", s.with(tenancy.ActionManage, s.updateStatusPage))
 	mux.HandleFunc("GET /api/v1/status-pages/{id}/view", s.with(tenancy.ActionRead, s.viewStatusPage))

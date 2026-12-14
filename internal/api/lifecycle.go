@@ -14,7 +14,7 @@ import (
 // nothing is removed from under something else, and every delete is audited (the request wrapper records the
 // call; the entries here keep the name, which is gone afterwards).
 
-func (s *Server) lifecycleRoutes(mux *http.ServeMux) {
+func (s *Server) lifecycleRoutes(mux *routeMux) {
 	mux.HandleFunc("DELETE /api/v1/checks/{id}", s.with(tenancy.ActionManage, s.deleteCheck))
 	mux.HandleFunc("DELETE /api/v1/services/{id}", s.with(tenancy.ActionManage, s.deleteService))
 	mux.HandleFunc("DELETE /api/v1/escalation-policies/{id}", s.with(tenancy.ActionManage, s.deletePolicy))

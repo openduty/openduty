@@ -18,7 +18,7 @@ const (
 	maxReminderMinutes = 2880 // two days
 )
 
-func (s *Server) reminderRoutes(mux *http.ServeMux) {
+func (s *Server) reminderRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/me/shift-reminder", s.with(tenancy.ActionRead, s.getReminder))
 	mux.HandleFunc("PUT /api/v1/me/shift-reminder", s.with(tenancy.ActionRead, s.putReminder))
 	mux.HandleFunc("DELETE /api/v1/me/shift-reminder", s.with(tenancy.ActionRead, s.deleteReminder))
