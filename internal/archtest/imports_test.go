@@ -96,6 +96,12 @@ var rules = []rule{
 			"internal/schedule", "internal/api", "internal/agentsrv", "internal/checks"},
 	},
 	{
+		// The stdio shim only forwards lines to the server's HTTP endpoint.
+		why:    "the MCP stdio shim must stay a plain HTTP forwarder: no database, tenancy, incident, notify or API server code",
+		from:   "cmd/openduty-mcp",
+		forbid: []string{"github.com/jackc/pgx", "database/sql", "internal/incident", "internal/notify", "internal/tenancy", "internal/schedule", "internal/api", "os/exec"},
+	},
+	{
 		// The plugin runner starts programs written by other people. It is an API client with no database, tenant,
 		// incident or notification code, and neither core nor the standard agent can link it: the agent must never
 		// run external code.

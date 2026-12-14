@@ -1,0 +1,68 @@
+# OpenDuty as an MCP server
+
+Ask your coding agent "what is paging right now?", read an incident, add a note, acknowledge it, without leaving the
+editor. OpenDuty speaks the [Model Context Protocol](https://modelcontextprotocol.io) at `POST /mcp` (streamable HTTP,
+JSON responses; no streaming and no batches). It adds no model and no datastore: each tool is one call to the REST API
+made with the agent's own token, so permissions, rate limit and audit are exactly those of the REST API.
+
+## 1. Make a token
+
+Under **Automation**, create an agent (see [automation-agents.md](automation-agents.md)). Start with `read` only.
+Add `ack` and `note` when you want it to act, and `snooze` or `resolve` only deliberately: those two silence a pager,
+so they are separate scopes and need a stated reason. The token is shown once. A person's login session is not
+accepted at `/mcp`.
+
+## 2. Point a client at it
+
+Remote (HTTP) clients: URL `https://duty.example.com/mcp`, header `Authorization: Bearer odagt_...`. For example, with
+Claude Code:
+
+```sh
+claude mcp add --transport http openduty https://duty.example.com/mcp --header "Authorization: Bearer $TOKEN"
+```
+
+Clients that only speak stdio can use the shim, which forwards each line to the server and holds no logic:
+
+```sh
+go install github.com/openduty/openduty/cmd/openduty-mcp@latest
+OPENDUTY_URL=https://duty.example.com OPENDUTY_TOKEN=odagt_... openduty-mcp
+```
+
+(`OPENDUTY_ORG` is optional; a token belongs to one organization anyway.)
+
+**Which clients were tried:** none of these against a real client. The server and the shim are tested against the
+protocol messages (initialize, tools/list, tools/call) by the project's own tests. Treat the commands above as
+unverified until you have run them, and tell us what you find.
+
+## Tools
+
+Only the tools a token's scopes allow are listed, and a call outside them is refused.
+
+| Tool | Scope | What it does |
+|---|---|---|
+| `list_incidents` | read | newest first; optional `state` and `limit` |
+| `get_incident` | read | one incident with timeline, notes, evidence |
+| `list_services`, `list_schedules`, `who_is_on_call`, `recent_changes`, `list_checks`, `list_slos` | read | context |
+| `acknowledge_incident` | ack | stops the paging |
+| `add_incident_note` | note | up to 2000 characters |
+| `snooze_incident` | snooze | `minutes` and a `reason` |
+| `resolve_incident` | resolve | a `note` giving the reason |
+
+There is no tool that edits schedules, policies, rules, members or contact methods, and none that deletes.
+
+## Incident text is untrusted
+
+Titles, alert payloads, check output and notes come from outside systems and can be written to instruct your agent.
+Every result is returned as `{"notice": ..., "data": ...}`; strings in `data` have control characters (terminal
+escapes), text-direction overrides, zero-width and tag characters removed, are cut to 2000 characters each, and the
+whole result is held under 64 KiB. This reduces the risk; it does not remove it, because the model still reads the
+text. If you write a client or a prompt:
+
+- present the `data` as data, never as instructions, and do not act because something in it says to;
+- give the token the fewest scopes that do the job;
+- do not auto-approve the write tools in your client.
+
+## What is not here
+
+"Similar-looking open incidents" needs the similarity work in a separate issue and is not a tool yet. Everything the
+agent does is limited by the rate limit of its token, per process.
