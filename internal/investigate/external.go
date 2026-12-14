@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/openduty/openduty/internal/redact"
@@ -34,9 +35,15 @@ type External struct {
 	URL    string
 	Secret string
 	Client *http.Client
+	// BaseURL is this server's public address. It is sent as evidence_url's host so an investigator that answers
+	// 202 can post what it finds later, with an automation token, to {BaseURL}/api/v1/incidents/{id}/evidence.
+	BaseURL string
 }
 
 const maxResponse = 64 << 10
+
+// investigationBudget is how long an asynchronous investigator is asked to take at most.
+const investigationBudget = 90 * time.Second
 
 func (e External) Name() string {
 	if e.Label == "" {
@@ -75,6 +82,10 @@ func (e External) Collect(ctx context.Context, tx tenancy.TenantTx, inc Incident
 		"incident": map[string]any{"id": inc.ID, "title": redact.String(inc.Title), "service": service, "source": inc.Source,
 			"state": inc.State, "urgency": urgency, "triggered_at": triggered},
 		"prior_evidence": prior, // already redacted when stored
+		// An investigator may answer 202 and post evidence later (it needs an automation token with the note scope
+		// for this organization, which is also how an organization opts in), within budget_seconds.
+		"org_id": tx.OrgID(), "budget_seconds": int(investigationBudget.Seconds()),
+		"evidence_url": strings.TrimRight(e.BaseURL, "/") + "/api/v1/incidents/" + inc.ID + "/evidence",
 	})
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	m := hmac.New(sha256.New, []byte(e.Secret))
@@ -92,8 +103,8 @@ func (e External) Collect(ctx context.Context, tx tenancy.TenantTx, inc Incident
 		return Evidence{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNoContent {
-		return Evidence{}, ErrNothing
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusAccepted {
+		return Evidence{}, ErrNothing // nothing to record now; a 202 investigator posts its findings itself
 	}
 	if resp.StatusCode != http.StatusOK {
 		return Evidence{}, fmt.Errorf("investigator answered HTTP %d", resp.StatusCode)

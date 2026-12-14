@@ -43,3 +43,4 @@ the whole response is capped at 64 KB). HTTP 204 means "nothing to add".
   approvals; OpenDuty's side of the contract is read-only by design.
 - This integration is specified and tested against a mock investigator. It has
   not been run against a live OpenSRE deployment.
+- A reference investigator that fits this contract and posts its findings later is described in [the first-responder investigator](investigator.md).

@@ -111,6 +111,25 @@ var rules = []rule{
 			"internal/schedule", "internal/api", "internal/agentsrv", "internal/checks", "internal/browserrun"},
 	},
 	{
+		// The investigator reads from metrics, cluster and log systems with read-only credentials, and may call a
+		// model. It is an API client of OpenDuty with no database, tenant, incident or notification code, starts no
+		// programs, and nothing else links it.
+		why:  "the investigator must stay an API client: no database, tenancy, incident, notify or API server code, and it starts no programs",
+		from: "cmd/openduty-investigator",
+		forbid: []string{"github.com/jackc/pgx", "database/sql", "internal/incident", "internal/notify", "internal/tenancy", "internal/schedule",
+			"internal/api", "internal/agentsrv", "internal/checks", "internal/browserrun", "internal/pluginrun", "os/exec", "plugin"},
+	},
+	{
+		why:    "core and the agent must never link the investigator's connectors or model client",
+		from:   "cmd/openduty",
+		forbid: []string{"internal/investigator"},
+	},
+	{
+		why:    "the agent must never link the investigator",
+		from:   "cmd/openduty-agent",
+		forbid: []string{"internal/investigator"},
+	},
+	{
 		why:    "core, the agent and the notify worker must not link the plugin runner or the program-starting code in it",
 		from:   "cmd/openduty",
 		forbid: []string{"internal/pluginrun"},

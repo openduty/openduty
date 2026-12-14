@@ -15,7 +15,7 @@ import { fullTime, timeAgo } from "@/lib/format";
 
 const eventLabel: Record<string, string> = {
   note: "Note",
-  incident_linked: "Linked to another incident", incident_unlinked: "Link removed",
+  evidence_added: "Evidence added", incident_linked: "Linked to another incident", incident_unlinked: "Link removed",
   agent_proposal: "Automation agent proposes", agent_proposal_approved: "Proposal approved", agent_proposal_rejected: "Proposal rejected",
   triggered: "Triggered", acknowledged: "Acknowledged", resolved: "Resolved", snoozed: "Snoozed",
   escalated: "Escalated", notified: "Notification sent", ack_expired: "Acknowledgement expired",
@@ -300,7 +300,9 @@ function Detail() {
                       {ev.investigator}
                       {ev.investigator.startsWith("llm") && <Badge tone="violet"><Sparkles className="h-3 w-3" />AI-generated</Badge>}
                     </p>
-                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-slate-100 p-2 font-mono text-xs dark:bg-slate-800">{JSON.stringify(ev.body, null, 2)}</pre>
+                    {ev.body.machine_gathered === true ? <GatheredEvidence body={ev.body} /> : (
+                      <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-slate-100 p-2 font-mono text-xs dark:bg-slate-800">{JSON.stringify(ev.body, null, 2)}</pre>
+                    )}
                   </div>
                 ))}
               </div>
@@ -403,6 +405,37 @@ function RcaCard({ id, canWrite }: { id: string; canWrite: boolean }) {
           )}
         </div>
       </Card>
+    </div>
+  );
+}
+
+interface GatheredItem { title?: string; source?: string; text?: string; query?: string; link?: string }
+
+// Findings an investigator gathered on its own. Every item says where it came from and the query that produced it,
+// so a person can run the same query and check it.
+function GatheredEvidence({ body }: { body: Record<string, unknown> }) {
+  const items = (Array.isArray(body.items) ? body.items : []) as GatheredItem[];
+  return (
+    <div className="space-y-2">
+      <p className="flex flex-wrap items-center gap-2 text-sm">
+        <Badge tone="violet"><Sparkles className="h-3 w-3" />Machine-gathered</Badge>
+        {typeof body.model === "string" && body.model !== "" && <span className="text-xs text-slate-500">model: {body.model}</span>}
+        <span>{typeof body.summary === "string" ? body.summary : ""}</span>
+      </p>
+      <ul className="space-y-2">
+        {items.map((it, i) => (
+          <li key={i} className="rounded border border-slate-200 p-2 dark:border-slate-700">
+            <p className="text-sm font-medium">
+              {it.title} {it.source && <span className="ml-1 text-xs font-normal text-slate-500">{it.source}</span>}
+              {it.link && /^https?:\/\//.test(it.link) && (
+                <a href={it.link} target="_blank" rel="noopener noreferrer" className="ml-2 inline-flex items-center gap-1 text-xs text-brand-500 hover:underline">Open<ExternalLink className="h-3 w-3" aria-hidden /></a>
+              )}
+            </p>
+            {it.text && <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-slate-100 p-2 font-mono text-xs dark:bg-slate-800">{it.text}</pre>}
+            {it.query && <p className="mt-1 break-all font-mono text-[11px] text-slate-500">Query: {it.query}</p>}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

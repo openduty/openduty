@@ -127,7 +127,8 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 	store.SetSigningSecret([]byte(os.Getenv("OPENDUTY_SIGNING_SECRET")))
 	invs := []investigate.Investigator{investigate.History{}, investigate.Related{}, investigate.AgentSpread{}}
 	if u := os.Getenv("OPENDUTY_INVESTIGATOR_URL"); u != "" {
-		invs = append(invs, investigate.External{URL: u, Secret: os.Getenv("OPENDUTY_INVESTIGATOR_SECRET"), Label: os.Getenv("OPENDUTY_INVESTIGATOR_LABEL")})
+		invs = append(invs, investigate.External{URL: u, Secret: os.Getenv("OPENDUTY_INVESTIGATOR_SECRET"), Label: os.Getenv("OPENDUTY_INVESTIGATOR_LABEL"),
+			BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080")})
 	}
 	// Last on purpose: it explains what the investigators above collected.
 	// Off unless explicitly enabled AND configured.
