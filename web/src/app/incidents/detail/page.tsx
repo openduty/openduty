@@ -15,6 +15,7 @@ import { fullTime, timeAgo } from "@/lib/format";
 
 const eventLabel: Record<string, string> = {
   note: "Note",
+  agent_proposal: "Automation agent proposes", agent_proposal_approved: "Proposal approved", agent_proposal_rejected: "Proposal rejected",
   triggered: "Triggered", acknowledged: "Acknowledged", resolved: "Resolved", snoozed: "Snoozed",
   escalated: "Escalated", notified: "Notification sent", ack_expired: "Acknowledgement expired",
   deduped: "Duplicate alert merged", reopened: "Reopened", flapping: "Flap control engaged",
@@ -33,6 +34,44 @@ function heldReason(d: HeldDetail): string {
     return `Recorded but not paged: ${names || "a service this one depends on"} already has an incident and its owners are being paged. If this is still failing when that recovers, it will be paged.${until}`;
   }
   return `Planned maintenance${d.window ? ` "${d.window}"` : ""}. Recorded but not paged; if still open when the window ends it will be paged.${until}`;
+}
+
+interface Proposal { id: string; agent: string; action: string; reason: string; params: { minutes?: number; text?: string }; state: string; expires_at: string }
+
+function Proposals({ incidentId, onDone }: { incidentId: string; onDone: () => void }) {
+  const { me } = useAuth();
+  const toast = useToast();
+  const { data, mutate } = useSWR<{ proposals: Proposal[] }>(`/proposals?state=pending&incident_id=${incidentId}`, fetcher, { refreshInterval: 5000 });
+  const [busy, setBusy] = useState("");
+  const list = data?.proposals ?? [];
+  if (list.length === 0) return null;
+  async function decide(p: Proposal, verb: "approve" | "reject") {
+    setBusy(p.id + verb);
+    try { await api("POST", `/proposals/${p.id}/${verb}`, {}); toast(verb === "approve" ? "Approved and carried out" : "Rejected"); await mutate(); onDone(); }
+    catch (x) { toast(x instanceof Error ? x.message : "Failed", "err"); } finally { setBusy(""); }
+  }
+  const what = (p: Proposal) => p.action === "snooze" ? `snooze for ${p.params.minutes} minutes` : p.action === "note" ? "add a note" : p.action === "ack" ? "acknowledge" : "resolve";
+  return (
+    <Card>
+      <CardHeader title="Waiting for a decision" />
+      <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+        {list.map((p) => (
+          <li key={p.id} className="space-y-2 p-4 text-sm">
+            <p><span className="font-medium">agent:{p.agent}</span> (automation) wants to <span className="font-medium">{what(p)}</span> this incident.</p>
+            {p.action === "note" && p.params.text && <p className="whitespace-pre-wrap break-words rounded bg-slate-100 p-2 dark:bg-slate-800">{p.params.text}</p>}
+            {p.action !== "note" && <p className="text-slate-600 dark:text-slate-300">Reason given: <span className="whitespace-pre-wrap break-words">{p.reason}</span></p>}
+            <p className="text-xs text-slate-500">Nothing happens until someone decides. The agent wrote this text; read it as a claim, not as fact. Lapses {timeAgo(p.expires_at).replace(" ago", "")} from now unless decided.</p>
+            {me.can.respond && (
+              <div className="flex gap-2">
+                <Button size="sm" loading={busy === p.id + "approve"} onClick={() => decide(p, "approve")}>Approve</Button>
+                <Button size="sm" variant="secondary" loading={busy === p.id + "reject"} onClick={() => decide(p, "reject")}>Reject</Button>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
 }
 
 function Detail() {
@@ -112,6 +151,7 @@ function Detail() {
           )}
         </div>
       )}
+      <Proposals incidentId={id} onDone={() => mutate()} />
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader title="Timeline" />

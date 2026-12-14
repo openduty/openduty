@@ -60,6 +60,31 @@ function NewAgent({ onDone }: { onDone: (token: { name: string; token: string })
   );
 }
 
+function Policy() {
+  const toast = useToast();
+  const { data, mutate } = useSWR<{ require_approval: string[]; actions: string[]; default: boolean }>("/automation-policy", fetcher);
+  if (!data) return null;
+  const toggle = async (a: string, on: boolean) => {
+    const next = on ? [...data.require_approval, a] : data.require_approval.filter((x) => x !== a);
+    try { await api("PUT", "/automation-policy", { require_approval: next }); await mutate(); toast("Saved"); }
+    catch (x) { toast(x instanceof Error ? x.message : "Failed", "err"); }
+  };
+  return (
+    <Card>
+      <CardHeader title="Approval" />
+      <div className="space-y-2 p-4 text-sm">
+        <p className="text-slate-600 dark:text-slate-300">When an automation agent does one of these, a responder must approve it before it takes effect. People are never held.{data.default && " This is the default: nothing has been set for your organization."}</p>
+        {data.actions.map((a) => (
+          <label key={a} className="flex items-center gap-2">
+            <input type="checkbox" checked={data.require_approval.includes(a)} onChange={(e) => toggle(a, e.target.checked)} />
+            <code>{a}</code> <span className="text-slate-500">{scopeHelp[a]}</span>
+          </label>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 export default function AutomationPage() {
   const { me } = useAuth();
   const toast = useToast();
@@ -78,6 +103,7 @@ export default function AutomationPage() {
       <Modal open={shown !== null} onClose={() => setShown(null)} title={`Token for ${shown?.name ?? ""}`}>
         {shown && <div className="space-y-3 text-sm"><p>Copy it now. It is not stored and cannot be shown again; if it is lost, rotate it.</p><CopyField value={shown.token} /></div>}
       </Modal>
+      <div className="mb-6"><Policy /></div>
       <Card>
         <CardHeader title="Agents" />
         {error ? <ErrorNote error={error} /> : !data ? <Spinner /> : data.agents.length === 0 ? <EmptyState title="No automation agents" /> : (

@@ -37,6 +37,7 @@ var agentRoutes = map[string]string{
 	"GET /api/v1/incidents":               "read",
 	"GET /api/v1/incidents/{id}":          "read",
 	"GET /api/v1/incidents/{id}/context":  "read",
+	"GET /api/v1/proposals":               "read",
 	"GET /api/v1/services":                "read",
 	"GET /api/v1/oncall":                  "read",
 	"GET /api/v1/schedules":               "read",
@@ -327,6 +328,14 @@ func (s *Server) addIncidentNote(ctx context.Context, tx tenancy.TenantTx, uid s
 	var one int
 	if err := tx.QueryRow(ctx, `SELECT 1 FROM incident WHERE id = $1::uuid`, r.PathValue("id")).Scan(&one); err != nil {
 		return nil, 0, notFound("incident not found")
+	}
+	if agentFrom(r.Context()) != nil {
+		if held, err := needsApproval(ctx, tx, "note"); err != nil {
+			return nil, 0, err
+		} else if held {
+			out, err := s.holdForApproval(ctx, tx, r, "note", r.PathValue("id"), "add a note", map[string]any{"text": text})
+			return out, http.StatusAccepted, err
+		}
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO incident_event (org_id, incident_id, kind, actor, detail_json) VALUES ($1::uuid, $2::uuid, 'note', $3, $4::jsonb)`,
 		tx.OrgID(), r.PathValue("id"), actorFor(r, uid), noteJSON(text)); err != nil {

@@ -147,6 +147,7 @@ func TestToolsListedAreOnlyTheOnesTheTokenCanUse(t *testing.T) {
 
 func TestEveryToolWorksForATokenWithItsScope(t *testing.T) {
 	e := newEnv(t)
+	e.setApproval()
 	a := e.newAgent("full", "responder", "read", "ack", "snooze", "note", "resolve")
 	id := e.freshIncident()
 	for _, n := range []string{"list_services", "list_schedules", "recent_changes", "list_checks", "list_slos"} {

@@ -46,10 +46,13 @@ Only the tools a token's scopes allow are listed, and a call outside them is ref
 | `list_services`, `list_schedules`, `who_is_on_call`, `recent_changes`, `list_checks`, `list_slos` | read | context |
 | `acknowledge_incident` | ack | stops the paging |
 | `add_incident_note` | note | up to 2000 characters |
-| `snooze_incident` | snooze | `minutes` and a `reason` |
-| `resolve_incident` | resolve | a `note` giving the reason |
+| `snooze_incident` | snooze | `minutes` and a `reason`; held for approval by default |
+| `resolve_incident` | resolve | a `note` giving the reason; held for approval by default |
 
 There is no tool that edits schedules, policies, rules, members or contact methods, and none that deletes.
+
+A held action answers `pending_approval` and changes nothing until a responder approves it; see
+[automation-agents.md](automation-agents.md#approval).
 
 ## Incident text is untrusted
 

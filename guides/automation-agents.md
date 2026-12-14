@@ -16,9 +16,9 @@ Create one under **Automation** in the sidebar (administrators and owners), or w
 |---|---|
 | `read` | list and read incidents (with timeline and the context pack), services, schedules, who is on call, changes, checks and their history, objectives |
 | `ack` | acknowledge an incident |
-| `snooze` | snooze an incident; a `reason` is required |
+| `snooze` | snooze an incident; a `reason` is required (held for approval by default) |
 | `note` | add a note to an incident's timeline |
-| `resolve` | resolve an incident; a `note` giving the reason is required |
+| `resolve` | resolve an incident; a `note` giving the reason is required (held for approval by default) |
 
 - **Expiry:** 90 days by default, 1 to 365, or `0` for none.
 - **Rate limit:** 60 calls a minute by default, up to 600. Over the limit the answer is `429` with `Retry-After`. The
@@ -88,6 +88,26 @@ incidents from the last 90 days with the same alert fingerprint or the same serv
 fixed queries; nothing is generated. Matching is exact, not fuzzy: incidents that differ in wording are not found
 until full-text search lands.
 
+## Approval
+
+An action that silences a pager can be held for a responder. By default an agent's **snooze** and **resolve** are
+held; **ack** and **note** go straight through. Administrators change this under **Automation > Approval**
+(`PUT /api/v1/automation-policy` with `{"require_approval": ["snooze", "resolve"]}`; the list may be empty, or include
+`ack` and `note`). People are never held, whatever the policy.
+
+A held call answers `202` with `{"status": "pending_approval", "proposal_id": ...}` and changes nothing. A proposal
+appears on the incident's timeline and in a "Waiting for a decision" card on the incident page, showing the agent, the
+reason it gave and the exact action. A responder approves (the action is carried out then, as `agent:<name>`, with the
+approval recorded under the responder's name on the timeline and in the audit log) or rejects it, with an optional
+note. The agent reads the outcome from `GET /api/v1/proposals?incident_id=...` (it sees only its own). An agent can
+never decide a proposal, including its own: those routes are outside its allow-list.
+
+A proposal lapses after 24 hours, and if the incident is resolved by someone else meanwhile, approving it does nothing
+and says so. An agent may have 20 proposals waiting, and one per action per incident.
+
+Not included: approving from Slack or Telegram (portal and API only), and notifying responders that a proposal is
+waiting (it is never a page; they see it on the incident).
+
 ## Not included yet
 
-Approval of risky agent actions and an event stream are separate pieces of the same plan and are not part of this.
+An event stream for agents is a separate piece of the same plan and is not part of this.

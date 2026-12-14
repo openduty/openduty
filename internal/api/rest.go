@@ -302,6 +302,14 @@ func (s *Server) getIncident(ctx context.Context, tx tenancy.TenantTx, _ string,
 }
 
 func (s *Server) ackIncident(ctx context.Context, tx tenancy.TenantTx, uid string, r *http.Request) (any, int, error) {
+	if agentFrom(r.Context()) != nil {
+		if held, err := needsApproval(ctx, tx, "ack"); err != nil {
+			return nil, 0, err
+		} else if held {
+			out, err := s.holdForApproval(ctx, tx, r, "ack", r.PathValue("id"), "acknowledge", map[string]any{})
+			return out, http.StatusAccepted, err
+		}
+	}
 	return map[string]string{"status": "acknowledged"}, http.StatusOK, s.Engine.Ack(ctx, tx, r.PathValue("id"), uid, actorFor(r, uid))
 }
 
@@ -333,6 +341,14 @@ func (s *Server) snoozeIncident(ctx context.Context, tx tenancy.TenantTx, uid st
 	if err != nil {
 		return nil, 0, err
 	}
+	if agentFrom(r.Context()) != nil {
+		if held, err := needsApproval(ctx, tx, "snooze"); err != nil {
+			return nil, 0, err
+		} else if held {
+			out, err := s.holdForApproval(ctx, tx, r, "snooze", r.PathValue("id"), reason, map[string]any{"minutes": in.Minutes})
+			return out, http.StatusAccepted, err
+		}
+	}
 	if err := s.Engine.Snooze(ctx, tx, r.PathValue("id"), uid, actorFor(r, uid), time.Duration(in.Minutes)*time.Minute); err != nil {
 		return nil, 0, err
 	}
@@ -351,6 +367,14 @@ func (s *Server) resolveIncident(ctx context.Context, tx tenancy.TenantTx, uid s
 	note, err := agentReason(r, in.Note)
 	if err != nil {
 		return nil, 0, err
+	}
+	if agentFrom(r.Context()) != nil {
+		if held, err := needsApproval(ctx, tx, "resolve"); err != nil {
+			return nil, 0, err
+		} else if held {
+			out, err := s.holdForApproval(ctx, tx, r, "resolve", r.PathValue("id"), note, map[string]any{})
+			return out, http.StatusAccepted, err
+		}
 	}
 	return map[string]string{"status": "resolved"}, http.StatusOK, s.Engine.Resolve(ctx, tx, r.PathValue("id"), uid, actorFor(r, uid), note)
 }

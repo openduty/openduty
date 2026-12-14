@@ -226,6 +226,7 @@ func TestATokenIsTiedToItsOrganizationAndRevokedExpiredAndRotatedTokensStopWorki
 
 func TestEveryAgentCallIsAuditedAndIncidentActionsCarryTheAgentOnTheTimeline(t *testing.T) {
 	e := newEnv(t)
+	e.setApproval()
 	id := e.freshIncident()
 	a := e.newAgent("triage-bot", "responder", "read", "ack", "note", "resolve")
 	e.call("GET", "/api/v1/incidents/"+id, a.Token, nil, 200, nil)
@@ -271,6 +272,7 @@ func TestEveryAgentCallIsAuditedAndIncidentActionsCarryTheAgentOnTheTimeline(t *
 
 func TestAnAgentMustSayWhyItSnoozesOrResolves(t *testing.T) {
 	e := newEnv(t)
+	e.setApproval()
 	a := e.newAgent("quiet-bot", "responder", "snooze", "resolve", "ack")
 	id := e.freshIncident()
 	e.call("POST", "/api/v1/incidents/"+id+"/snooze", a.Token, map[string]any{"minutes": 30}, 400, nil)
@@ -386,4 +388,13 @@ func TestAnOrganizationCannotHaveMoreThanFiftyActiveAgents(t *testing.T) {
 	e.call("GET", "/api/v1/automation-agents", e.token, nil, 200, &l)
 	e.call("DELETE", "/api/v1/automation-agents/"+l.Agents[0].ID, e.token, nil, 200, nil)
 	e.call("POST", "/api/v1/automation-agents", e.token, map[string]any{"name": "fits-now", "role": "viewer", "scopes": []string{"read"}}, 201, nil)
+}
+
+// setApproval sets which agent actions wait for a responder; with no arguments, none do.
+func (e *env) setApproval(actions ...string) {
+	e.t.Helper()
+	if actions == nil {
+		actions = []string{}
+	}
+	e.call("PUT", "/api/v1/automation-policy", e.token, map[string]any{"require_approval": actions}, 200, nil)
 }
