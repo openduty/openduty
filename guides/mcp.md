@@ -42,6 +42,8 @@ Only the tools a token's scopes allow are listed, and a call outside them is ref
 |---|---|---|
 | `list_incidents` | read | newest first; optional `state` and `limit` |
 | `get_incident_context` | read | start here: timeline, nearby changes, merged alerts, failing checks, objectives, timings, earlier similar incidents |
+| `similar_incidents` | read | past resolved incidents that share an incident's words, with what fixed them |
+| `search_incidents` | read | words in titles, notes, resolutions and reviews |
 | `get_incident` | read | one incident with timeline, notes, evidence |
 | `list_services`, `list_schedules`, `who_is_on_call`, `recent_changes`, `list_checks`, `list_slos` | read | context |
 | `acknowledge_incident` | ack | stops the paging |
@@ -68,5 +70,4 @@ text. If you write a client or a prompt:
 
 ## What is not here
 
-"Similar-looking open incidents" needs the similarity work in a separate issue and is not a tool yet. Everything the
-agent does is limited by the rate limit of its token, per process.
+Everything the agent does is limited by the rate limit of its token, per process.

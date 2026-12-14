@@ -74,6 +74,7 @@ The [wiki](https://github.com/openduty/openduty/wiki) is the map; these are the 
 - [Status page subscribers: email and SMS updates for your customers](guides/status-subscribers.md)
 - [Private status pages: readable only by signed-in members of your organization](guides/private-status-pages.md)
 - [Weekly reliability report: where pages came from, what repeats, which budgets burn; emailed weekly, no AI](guides/weekly-reliability-report.md)
+- [Seen before: similar past incidents and search, with what fixed them](guides/similar-incidents.md)
 - [OpenDuty as an MCP server: read and act on incidents from an editor or coding agent](guides/mcp.md)
 - [Automation agents: scoped, audited tokens for software that reads OpenDuty or acts on incidents](guides/automation-agents.md)
 - [Latency baseline preview: what a learned latency range would have flagged, next to a fixed limit (no alerts)](guides/latency-baseline-preview.md)

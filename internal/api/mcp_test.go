@@ -129,7 +129,7 @@ func TestToolsListedAreOnlyTheOnesTheTokenCanUse(t *testing.T) {
 		return toolNames(out)
 	}
 	read := list(e.newAgent("r-only", "viewer", "read").Token)
-	if len(read) != 9 {
+	if len(read) != 11 {
 		t.Fatalf("read tools: %v", read)
 	}
 	for _, n := range read {
@@ -140,7 +140,7 @@ func TestToolsListedAreOnlyTheOnesTheTokenCanUse(t *testing.T) {
 	if got := list(e.newAgent("ack-only", "responder", "ack").Token); len(got) != 1 || got[0] != "acknowledge_incident" {
 		t.Fatalf("%v", got)
 	}
-	if got := list(e.newAgent("everything", "responder", "read", "ack", "snooze", "note", "resolve").Token); len(got) != 13 {
+	if got := list(e.newAgent("everything", "responder", "read", "ack", "snooze", "note", "resolve").Token); len(got) != 15 {
 		t.Fatalf("%v", got)
 	}
 }

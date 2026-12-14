@@ -74,6 +74,38 @@ function Proposals({ incidentId, onDone }: { incidentId: string; onDone: () => v
   );
 }
 
+interface SimilarMatch {
+  id: string; title: string; service: string; triggered_at: string; seconds_to_resolve?: number; same_service: boolean;
+  matched_terms?: string[]; resolution_note?: string; review_excerpt?: string; runbook_url?: string;
+}
+
+function Similar({ incidentId }: { incidentId: string }) {
+  const { data } = useSWR<{ similar: SimilarMatch[] }>(`/incidents/${incidentId}/similar`, fetcher);
+  const list = data?.similar ?? [];
+  if (list.length === 0) return null;
+  return (
+    <Card>
+      <CardHeader title="Seen before" />
+      <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+        {list.map((m) => (
+          <li key={m.id} className="space-y-1 p-4 text-sm">
+            <p>
+              <Link href={`/incidents/detail/?id=${m.id}`} className="font-medium text-brand-500 hover:underline">{m.title}</Link>
+              <span className="text-slate-500"> · {m.service}{m.same_service ? " (same service)" : ""} · {timeAgo(m.triggered_at)}{m.seconds_to_resolve !== undefined && ` · fixed in ${Math.max(1, Math.round(m.seconds_to_resolve / 60))} min`}</span>
+            </p>
+            {m.resolution_note && <p className="whitespace-pre-wrap break-words text-slate-700 dark:text-slate-300">What fixed it: {m.resolution_note}</p>}
+            {m.review_excerpt && <p className="break-words text-xs text-slate-500">Review: {m.review_excerpt}</p>}
+            <p className="flex flex-wrap gap-x-3 text-xs text-slate-500">
+              {m.matched_terms && m.matched_terms.length > 0 && <span>Shared words: {m.matched_terms.join(", ")}</span>}
+              {m.runbook_url && <a href={m.runbook_url} target="_blank" rel="noopener noreferrer" className="text-brand-500 hover:underline">Runbook</a>}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
 function Detail() {
   const id = useSearchParams().get("id") ?? "";
   const { me } = useAuth();
@@ -152,6 +184,7 @@ function Detail() {
         </div>
       )}
       <Proposals incidentId={id} onDone={() => mutate()} />
+      <Similar incidentId={id} />
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader title="Timeline" />

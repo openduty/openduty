@@ -108,6 +108,21 @@ func mcpTools() []mcpTool {
 				id, e := argID(a, "id")
 				return "GET", "/api/v1/incidents/" + id + "/context", nil, e
 			}},
+		{Name: "similar_incidents", Description: "Past resolved incidents that share an incident's words, with what resolved them (resolution note, review excerpt, runbook). Use to answer: have we seen this before?", scope: "read",
+			InputSchema: obj(idProp, "id"),
+			build: func(a map[string]any) (string, string, any, string) {
+				id, e := argID(a, "id")
+				return "GET", "/api/v1/incidents/" + id + "/similar", nil, e
+			}},
+		{Name: "search_incidents", Description: "Search incidents by words in titles, notes, resolutions and reviews. Web-search syntax: words are all required, 'or' between them, quoted phrases, leading minus excludes.", scope: "read",
+			InputSchema: obj(map[string]any{"q": pStr("Up to 200 characters")}, "q"),
+			build: func(a map[string]any) (string, string, any, string) {
+				q, ok := argStr(a, "q")
+				if !ok || q == "" || len([]rune(q)) > 200 {
+					return "", "", nil, "q is required, up to 200 characters"
+				}
+				return "GET", "/api/v1/incidents/search?q=" + url.QueryEscape(q), nil, ""
+			}},
 		{Name: "list_services", Description: "List services.", scope: "read", InputSchema: obj(map[string]any{}), build: get("read", "/api/v1/services")},
 		{Name: "list_schedules", Description: "List on-call schedules.", scope: "read", InputSchema: obj(map[string]any{}), build: get("read", "/api/v1/schedules")},
 		{Name: "who_is_on_call", Description: "Who is on call now for a schedule.", scope: "read",
