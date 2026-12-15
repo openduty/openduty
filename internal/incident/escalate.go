@@ -16,6 +16,7 @@ import (
 type step struct {
 	Index, Delay int
 	Kind, Target string
+	Additional   []schedule.Target
 }
 
 // stepAtOrAfter returns the first step with step_index >= from. Using an
@@ -23,9 +24,9 @@ type step struct {
 // never strand an in-flight incident.
 func stepAtOrAfter(ctx context.Context, tx tenancy.TenantTx, policyID string, from int) (*step, error) {
 	var s step
-	err := tx.QueryRow(ctx, `SELECT step_index, delay_seconds, target_kind, target_id::text FROM escalation_step
+	err := tx.QueryRow(ctx, `SELECT step_index, delay_seconds, target_kind, target_id::text, additional_targets FROM escalation_step
 	                          WHERE policy_id = $1::uuid AND step_index >= $2 ORDER BY step_index LIMIT 1`,
-		policyID, from).Scan(&s.Index, &s.Delay, &s.Kind, &s.Target)
+		policyID, from).Scan(&s.Index, &s.Delay, &s.Kind, &s.Target, &s.Additional)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -104,26 +105,18 @@ func (e *Engine) runStep(ctx context.Context, tx tenancy.TenantTx, r incidentRow
 	if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil { // database clock
 		return err
 	}
-	var users []string
-	switch st.Kind {
-	case "agent":
+	if st.Kind == "agent" {
 		return e.runAgentStep(ctx, tx, r, st, round)
-	case "user":
-		users = []string{st.Target}
-	case "schedule":
-		u, ok, err := schedule.OnCall(ctx, tx, st.Target, now)
-		if err != nil {
+	}
+	targets := append([]schedule.Target{{Kind: st.Kind, ID: st.Target}}, st.Additional...)
+	users, gaps, err := schedule.ResolveTargets(ctx, tx, targets, now)
+	if err != nil {
+		return err
+	}
+	for _, gap := range gaps {
+		if err := addEvent(ctx, tx, r.ID, "no_oncall", "system", map[string]any{"step": st.Index, "schedule": gap}); err != nil {
 			return err
 		}
-		if !ok {
-			if err := addEvent(ctx, tx, r.ID, "no_oncall", "system", map[string]any{"step": st.Index, "schedule": st.Target}); err != nil {
-				return err
-			}
-		} else {
-			users = []string{u}
-		}
-	default:
-		return fmt.Errorf("unsupported escalation target %q", st.Kind)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE incident SET current_step = $2 WHERE id = $1::uuid`, r.ID, st.Index); err != nil {
 		return err

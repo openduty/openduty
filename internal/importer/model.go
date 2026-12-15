@@ -41,9 +41,10 @@ type Schedule struct {
 }
 
 type Step struct {
-	Delay      time.Duration
-	TargetKind string // user | schedule
-	TargetExt  string
+	AdditionalUsers []string // simultaneous external user IDs
+	Delay           time.Duration
+	TargetKind      string // user | schedule
+	TargetExt       string
 }
 
 type Policy struct {
@@ -195,19 +196,35 @@ func Apply(ctx context.Context, st *tenancy.Store, orgID string, m *Model, mintT
 			}
 			idx := 0
 			for _, s := range p.Steps {
-				var target string
-				switch s.TargetKind {
-				case "user":
-					target = userIDs[s.TargetExt]
-				case "schedule":
-					target = schedIDs[s.TargetExt]
+				var targets []schedule.Target
+				seen := map[schedule.Target]bool{}
+				add := func(kind, ext string) {
+					id := userIDs[ext]
+					if kind == "schedule" {
+						id = schedIDs[ext]
+					}
+					if id == "" {
+						sum.Skipped = append(sum.Skipped, fmt.Sprintf("policy %s: a %s target (%s) could not be mapped", p.Name, kind, ext))
+						return
+					}
+					t := schedule.Target{Kind: kind, ID: id}
+					if !seen[t] {
+						seen[t] = true
+						targets = append(targets, t)
+					}
 				}
-				if target == "" {
-					sum.Skipped = append(sum.Skipped, fmt.Sprintf("policy %s: a %s target (%s) could not be mapped", p.Name, s.TargetKind, s.TargetExt))
+				add(s.TargetKind, s.TargetExt)
+				for _, ext := range s.AdditionalUsers {
+					add("user", ext)
+				}
+				if len(targets) == 0 {
 					continue
 				}
-				if _, err := tx.Exec(ctx, `INSERT INTO escalation_step (org_id, policy_id, step_index, delay_seconds, target_kind, target_id) VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6::uuid)`,
-					orgID, id, idx, int(s.Delay.Seconds()), s.TargetKind, target); err != nil {
+				if len(targets) > 32 {
+					return fmt.Errorf("policy %q exceeds 32 targets in one step", p.Name)
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO escalation_step (org_id,policy_id,step_index,delay_seconds,target_kind,target_id,additional_targets) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+					orgID, id, idx, int(s.Delay.Seconds()), targets[0].Kind, targets[0].ID, targets[1:]); err != nil {
 					return fmt.Errorf("policy %q step: %w", p.Name, err)
 				}
 				idx++

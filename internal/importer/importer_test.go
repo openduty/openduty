@@ -358,3 +358,37 @@ func TestApplyPersistsRestrictedCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGrafanaSimultaneousUsers(t *testing.T) {
+	raw := strings.Replace(string(grafanaBundle(t, "weekly", 7*86400, nil)), `"persons_to_notify":["U2"]`, `"persons_to_notify":["U2","U1"]`, 1)
+	m, err := ParseGrafanaOnCall([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := m.Policies[0].Steps
+	if len(steps) != 2 || len(steps[1].AdditionalUsers) != 1 || steps[1].AdditionalUsers[0] != "U1" || steps[1].Delay != 5*time.Minute {
+		t.Fatal(steps)
+	}
+	t.Run("persist as one step with a shared delay", func(t *testing.T) {
+		st, org := setup(t)
+		model := uniqueModel(t)
+		model.Policies[0].Steps = steps
+		if _, err := Apply(t.Context(), st, org, model, api.MintServiceToken); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.InTenant(t.Context(), org, "", func(tx tenancy.TenantTx) error {
+			var count int
+			err := tx.QueryRow(t.Context(), `SELECT count(*) FROM escalation_step
+	  WHERE step_index=1 AND delay_seconds=300 AND jsonb_array_length(additional_targets)=1`).Scan(&count)
+			if err != nil {
+				return err
+			}
+			if count != 1 {
+				return fmt.Errorf("expected a grouped step, got %d", count)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

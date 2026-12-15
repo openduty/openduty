@@ -77,3 +77,26 @@ checks you don't need before applying this example.
 * Use a single YAML document. Only built-in self-hosted probes without
   credentials are supported. Manage hosted, custom, external and
   credential-bearing checks separately. Keep secrets out of the file.
+
+## Page several responders together
+
+In **Services → New policy**, open **Also page at this step**. Select extra people or schedules. The equivalent YAML for a step that alerts the primary schedule and a second responder together is shown below. Substitute the IDs of your schedule and member.
+
+```yaml
+escalation_policies:
+  - name: Primary
+    repeat_count: 1
+    steps:
+      - delay_seconds: 0
+        target_kind: schedule
+        target_id: 00000000-0000-0000-0000-000000000001
+        additional_targets:
+          - target_kind: user
+            target_id: 00000000-0000-0000-0000-000000000002
+```
+
+The same `additional_targets` array works on the policy POST and PUT endpoints. A step takes up to 32 distinct targets in total. Automation agents must run alone and a human or schedule step must follow. Omit the array for a single target. Replacing a policy also replaces the entire set of targets.
+
+All schedules resolve at the same instant. An uncovered schedule records a gap and the other targets still receive their pages. Each distinct responder follows their own notification rules once per step per round, even if several targets resolved to them. Acknowledging or resolving cancels pending pages. A send already in progress may still arrive.
+
+Apply migration 0067 and upgrade every timer, watchdog, API and configuration client before enabling multiple targets. Older workers only understand the first destination. The watchdog uses the immediate contact methods of all reachable responders on the first usable human step.

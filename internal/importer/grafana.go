@@ -106,7 +106,13 @@ func ParseGrafanaOnCall(data []byte) (*Model, error) {
 		switch p.Type {
 		case "wait":
 			pending[p.Chain] += time.Duration(p.Duration) * time.Second
-		case "notify_persons", "notify_person_next_each_time":
+		case "notify_persons":
+			if len(p.Persons) > 0 {
+				steps[p.Chain] = append(steps[p.Chain], Step{Delay: pending[p.Chain], TargetKind: "user", TargetExt: p.Persons[0], AdditionalUsers: p.Persons[1:]})
+				pending[p.Chain] = 0
+			}
+		case "notify_person_next_each_time":
+			m.warnf("escalation chain %s: round-robin assignment unavailable, using sequential user steps", p.Chain)
 			for i, u := range p.Persons {
 				d := pending[p.Chain]
 				if i > 0 {

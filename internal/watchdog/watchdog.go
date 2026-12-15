@@ -82,51 +82,48 @@ func (w *Watchdog) RefreshSnapshot(ctx context.Context) error {
 		if fb == nil {
 			return nil
 		}
-		rows, err := tx.Query(ctx, `SELECT s.target_kind,s.target_id::text FROM service sv
+		rows, err := tx.Query(ctx, `SELECT s.target_kind,s.target_id::text,s.additional_targets FROM service sv
  JOIN escalation_step s ON s.policy_id=sv.escalation_policy_id
  WHERE sv.id=$1::uuid AND sv.archived_at IS NULL AND s.target_kind IN ('user','schedule')
  ORDER BY s.step_index`, *fb)
 		if err != nil {
 			return err
 		}
-		var steps [][2]string
+		var steps [][]schedule.Target
 		for rows.Next() {
-			var step [2]string
-			if err := rows.Scan(&step[0], &step[1]); err != nil {
+			var primary schedule.Target
+			var extra []schedule.Target
+			if err := rows.Scan(&primary.Kind, &primary.ID, &extra); err != nil {
 				rows.Close()
 				return err
 			}
-			steps = append(steps, step)
+			steps = append(steps, append([]schedule.Target{primary}, extra...))
 		}
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		at := w.now()
 		for _, step := range steps {
-			u := step[1]
-			if step[0] == "schedule" {
-				var ok bool
-				u, ok, err = schedule.OnCall(ctx, tx, u, w.now())
-				if err != nil {
-					return err
-				}
-				if !ok {
-					continue
-				}
-			}
-			plan, err := tx.EffectivePlan(ctx, u)
+			users, _, err := schedule.ResolveTargets(ctx, tx, step, at)
 			if err != nil {
 				return err
 			}
-			for _, st := range plan {
-				if st.DelaySeconds != 0 {
-					continue // only the immediate contact methods
-				}
-				k, addr, ok, err := tx.ResolveAddress(ctx, u, st.ContactMethodID)
+			for _, u := range users {
+				plan, err := tx.EffectivePlan(ctx, u)
 				if err != nil {
 					return err
 				}
-				if ok && w.Notifiers[k] != nil {
-					targets = append(targets, Target{UserID: u, Kind: k, Address: addr})
+				for _, st := range plan {
+					if st.DelaySeconds != 0 {
+						continue // only the immediate contact methods
+					}
+					k, addr, ok, err := tx.ResolveAddress(ctx, u, st.ContactMethodID)
+					if err != nil {
+						return err
+					}
+					if ok && w.Notifiers[k] != nil {
+						targets = append(targets, Target{UserID: u, Kind: k, Address: addr})
+					}
 				}
 			}
 			if len(targets) > 0 {

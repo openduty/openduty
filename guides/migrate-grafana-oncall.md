@@ -46,6 +46,8 @@ schedule generator in memory; nothing is written.
   excluded days. Compare multi-person schedules to the source timeline.
   Unsupported restricted custom intervals and longer partial periods are skipped
   with a warning. Review these before cutover.
+- A `notify_persons` group becomes one [simultaneous escalation step](apply.md#page-several-responders-together).
+  Round-robin steps still become sequential steps with a warning.
 - Escalation step types with no equivalent are skipped and named.
 - A rotation slot with several simultaneous people is not supported.
 

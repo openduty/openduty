@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -516,7 +515,7 @@ func (s *Server) rotateServiceToken(ctx context.Context, tx tenancy.TenantTx, _ 
 func (s *Server) listPolicies(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
 	rows, err := tx.Query(ctx, `SELECT p.id::text, p.name, p.repeat_count,
 	    coalesce((SELECT json_agg(json_build_object('step_index', step_index, 'delay_seconds', delay_seconds,
-	        'target_kind', target_kind, 'target_id', target_id) ORDER BY step_index)
+	        'target_kind', target_kind, 'target_id', target_id,'additional_targets',additional_targets) ORDER BY step_index)
 	      FROM escalation_step s WHERE s.policy_id = p.id), '[]'::json) FROM escalation_policy p ORDER BY p.name`)
 	if err != nil {
 		return nil, 0, err
@@ -536,15 +535,7 @@ func (s *Server) listPolicies(ctx context.Context, tx tenancy.TenantTx, _ string
 }
 
 func (s *Server) createPolicy(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
-	var in struct {
-		Name        string
-		RepeatCount int `json:"repeat_count"`
-		Steps       []struct {
-			DelaySeconds int    `json:"delay_seconds"`
-			TargetKind   string `json:"target_kind"`
-			TargetID     string `json:"target_id"`
-		}
-	}
+	var in policyInput
 	if err := decodeBody(r, &in); err != nil || in.Name == "" || len(in.Steps) == 0 {
 		return nil, 0, bad("name and at least one step are required")
 	}
@@ -556,17 +547,8 @@ func (s *Server) createPolicy(ctx context.Context, tx tenancy.TenantTx, _ string
 		tx.OrgID(), in.Name, in.RepeatCount).Scan(&id); err != nil {
 		return nil, 0, bad("could not create policy (duplicate name?)")
 	}
-	for i, st := range in.Steps {
-		if st.TargetKind != "user" && st.TargetKind != "schedule" && st.TargetKind != "agent" {
-			return nil, 0, bad(fmt.Sprintf("step %d: target_kind must be user, schedule or agent", i))
-		}
-		if err := checkStepTarget(ctx, tx, i, st.TargetKind, st.TargetID); err != nil {
-			return nil, 0, err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO escalation_step (org_id, policy_id, step_index, delay_seconds, target_kind, target_id)
-		                            VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6::uuid)`, tx.OrgID(), id, i, st.DelaySeconds, st.TargetKind, st.TargetID); err != nil {
-			return nil, 0, bad(fmt.Sprintf("step %d is invalid", i))
-		}
+	if err := insertSteps(ctx, tx, id, in); err != nil {
+		return nil, 0, err
 	}
 	return map[string]any{"id": id}, http.StatusCreated, nil
 }

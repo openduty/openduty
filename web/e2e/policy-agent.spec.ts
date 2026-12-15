@@ -51,3 +51,18 @@ test.describe("an organization with no schedules yet", () => {
     await expect(page.getByRole("button", { name: "Create" })).toBeEnabled();
   });
 });
+
+test("one escalation step can page a person and a schedule together", async ({ page }) => {
+  const name = uniq("simultaneous");
+  const schedule = uniq("parallel rotation");
+  await call("POST", "/schedules", { name: schedule, timezone: "UTC" });
+  await signedIn(page, "/app/services/");
+  await page.getByRole("button", { name: "New policy" }).click();
+  await page.getByLabel("Name", { exact: true }).fill(name);
+  await page.getByLabel("Notify").first().selectOption("user");
+  await page.getByText(/Also page at this step/).click();
+  await page.getByRole("checkbox", { name: schedule + " · Schedule" }).check();
+  await page.getByRole("button", { name: "Create" }).click();
+  await expect(page.getByText(name)).toBeVisible();
+  await expect(page.getByText(new RegExp("Step 1.*" + schedule))).toBeVisible();
+});

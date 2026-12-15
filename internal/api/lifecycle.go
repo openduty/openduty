@@ -207,7 +207,7 @@ func (s *Server) deleteSchedule(ctx context.Context, tx tenancy.TenantTx, userID
 		return nil, 0, notFound("schedule not found")
 	}
 	why, err := blockers(ctx, tx, id, []struct{ noun, sql string }{
-		{"escalation policy step", `SELECT count(*) FROM escalation_step WHERE target_kind = 'schedule' AND target_id = $1::uuid`},
+		{"escalation policy step", `SELECT count(*) FROM escalation_step WHERE (target_kind = 'schedule' AND target_id = $1::uuid) OR additional_targets @> jsonb_build_array(jsonb_build_object('target_kind','schedule','target_id',$1::uuid))`},
 	})
 	if err != nil {
 		return nil, 0, err

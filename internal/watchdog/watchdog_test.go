@@ -290,3 +290,17 @@ func TestSealedSnapshotSurvivesRestart(t *testing.T) {
 		t.Fatal("accepted corrupt snapshot")
 	}
 }
+
+func TestFallbackUsesAdditionalTargetWhenScheduleIsUncovered(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	if _, err := f.owner.Exec(ctx, `UPDATE escalation_step SET additional_targets=jsonb_build_array(jsonb_build_object('target_kind',target_kind,'target_id',target_id)),target_kind='schedule',target_id=gen_random_uuid() WHERE org_id=$1`, f.org); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.wd.RefreshSnapshot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.wd.Snapshot().Targets) != 1 {
+		t.Fatal("missed second target")
+	}
+}

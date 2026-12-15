@@ -5,7 +5,7 @@ import { useState } from "react";
 import useSWR from "swr";
 import { Badge, Button, Card, CardHeader, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, useToast, DataTable } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
-import type { AutomationAgent, Policy, Schedule, Service, Member } from "@/lib/api";
+import type { HumanTarget, AutomationAgent, Policy, Schedule, Service, Member } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
 export default function Services() {
@@ -19,6 +19,14 @@ export default function Services() {
   const [token, setToken] = useState<{ service: string; value: string } | null>(null);
   const toast = useToast();
   const policies = pol?.escalation_policies ?? [];
+  const multi = policies.some(p => p.steps.some(s => s.additional_targets?.length));
+  const { data: members } = useSWR<{ members: Member[] }>(multi ? "/members" : null, fetcher);
+  const { data: schedules } = useSWR<{ schedules: Schedule[] }>(multi ? "/schedules" : null, fetcher);
+  const destination = (t: { target_kind: string; target_id: string }) => {
+    if (t.target_kind === "schedule") return schedules?.schedules.find(s => s.id === t.target_id)?.name ?? "schedule";
+    const m = members?.members.find(m => m.id === t.target_id);
+    return m?.name || m?.email || "person";
+  };
   const polName = new Map(policies.map((p) => [p.id, p.name]));
 
   async function mint(s: Service) {
@@ -84,7 +92,7 @@ export default function Services() {
                   <p className="font-medium">{p.name} <span className="font-normal text-slate-500">· repeats {p.repeat_count}×</span></p>
                   <ol className="mt-1 space-y-0.5 text-sm text-slate-600 dark:text-slate-300">
                     {p.steps.map((st) => (
-                      <li key={st.step_index}>Step {st.step_index + 1}: {st.delay_seconds === 0 ? "immediately" : `after ${st.delay_seconds / 60} min`} → {st.target_kind}</li>
+                      <li key={st.step_index}>Step {st.step_index + 1}: {st.delay_seconds === 0 ? "immediately" : `after ${st.delay_seconds / 60} min`} → {st.additional_targets?.length ? [st, ...st.additional_targets].map(destination).join(" + ") : st.target_kind}</li>
                     ))}
                   </ol>
                 </li>
@@ -190,7 +198,7 @@ function NewPolicy({ open, onClose, onDone }: { open: boolean; onClose: () => vo
   const { data: ag } = useSWR<{ agents: AutomationAgent[] }>(open ? "/automation-agents" : null, fetcher);
   const [name, setName] = useState("");
   const [repeat, setRepeat] = useState("1");
-  const [steps, setSteps] = useState([{ delay: "0", kind: "", target: "" }]);
+  const [steps, setSteps] = useState<{ delay: string; kind: string; target: string; extra: HumanTarget[] }[]>([{ delay: "0", kind: "", target: "", extra: [] }]);
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   // A step with no explicit kind notifies a schedule, or a person when the organization has no schedules yet (a new
@@ -208,9 +216,9 @@ function NewPolicy({ open, onClose, onDone }: { open: boolean; onClose: () => vo
         try {
           await api("POST", "/escalation-policies", {
             name, repeat_count: Number(repeat),
-            steps: steps.map((s) => ({ delay_seconds: Number(s.delay) * 60, target_kind: kindOf(s), target_id: s.target || targets(kindOf(s))[0]?.id })),
+            steps: steps.map((s) => ({ additional_targets: s.extra, delay_seconds: Number(s.delay) * 60, target_kind: kindOf(s), target_id: s.target || targets(kindOf(s))[0]?.id })),
           });
-          setName(""); setSteps([{ delay: "0", kind: "", target: "" }]); onDone();
+          setName(""); setSteps([{ delay: "0", kind: "", target: "", extra: [] }]); onDone();
         } catch (x) { setErr(x); } finally { setBusy(false); }
       }}>
         {err !== null && <ErrorNote error={err} />}
@@ -221,15 +229,35 @@ function NewPolicy({ open, onClose, onDone }: { open: boolean; onClose: () => vo
             <legend className="px-1 text-xs font-medium text-slate-500">Step {i + 1}</legend>
             <div className="grid grid-cols-3 gap-2">
               <Field label="Wait (min)">{(id) => <Input id={id} type="number" min={0} value={s.delay} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, delay: e.target.value } : x)))} />}</Field>
-              <Field label="Notify">{(id) => <Select id={id} value={kindOf(s)} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, kind: e.target.value, target: "" } : x)))}><option value="schedule">Schedule</option><option value="user">Person</option>{(ag?.agents ?? []).some((a) => !a.revoked_at) && <option value="agent">Automation agent (tries first, pages no one)</option>}</Select>}</Field>
-              <Field label="Who">{(id) => <Select id={id} value={s.target || targets(kindOf(s))[0]?.id || ""} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, target: e.target.value } : x)))}>{targets(kindOf(s)).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</Select>}</Field>
+              <Field label="Notify">{(id) => <Select id={id} value={kindOf(s)} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, kind: e.target.value, target: "", extra: e.target.value === "agent" ? [] : x.extra.filter(t => t.target_kind !== e.target.value || t.target_id !== targets(e.target.value)[0]?.id) } : x)))}><option value="schedule">Schedule</option><option value="user">Person</option>{(ag?.agents ?? []).some((a) => !a.revoked_at) && <option value="agent">Automation agent (tries first, pages no one)</option>}</Select>}</Field>
+              <Field label="Who">{(id) => <Select id={id} value={s.target || targets(kindOf(s))[0]?.id || ""} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, target: e.target.value, extra: x.extra.filter(t => t.target_kind !== kindOf(x) || t.target_id !== e.target.value) } : x)))}>{targets(kindOf(s)).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</Select>}</Field>
             </div>
+            {kindOf(s) !== "agent" && (
+              <details className="text-sm">
+                <summary className="cursor-pointer">Also page at this step ({s.extra.length})</summary>
+                <div className="mt-2 max-h-48 space-y-1 overflow-y-auto">
+                  {(["user", "schedule"] as const).flatMap(kind => targets(kind).map(t => {
+                    if (kind === kindOf(s) && t.id === (s.target || targets(kind)[0]?.id)) return null;
+                    const selected = s.extra.find(x => x.target_kind === kind && x.target_id === t.id);
+                    return (
+                      <label key={kind + t.id} className="flex items-center gap-2">
+                        <input type="checkbox" checked={!!selected} disabled={!selected && s.extra.length >= 31}
+                          onChange={() => setSteps(steps.map((x, j) => i !== j ? x : {
+                            ...x, extra: selected ? x.extra.filter(item => item !== selected) : [...x.extra, { target_kind: kind, target_id: t.id }]
+                          }))} />
+                        {t.name} · {kind === "user" ? "Person" : "Schedule"}
+                      </label>
+                    );
+                  }))}
+                </div>
+              </details>
+            )}
           </fieldset>
         ))}
         {steps.some((x) => kindOf(x) === "agent") && <p className="text-xs text-slate-500">An automation agent step hands the incident to your investigator and pages no one. The next step still runs after its wait, so a person is reached even if the agent does nothing. The last step must be a person or a schedule.</p>}
         {agentLast && <p role="alert" className="text-xs text-red-600">The last step must be a person or a schedule.</p>}
         {emptyStep >= 0 && <p role="alert" className="text-xs text-red-600">Step {emptyStep + 1} has no one to notify yet. {kindOf(steps[emptyStep]) === "schedule" ? "There are no schedules: create one under Schedules, or choose Person." : "Choose who to notify."}</p>}
-        <Button type="button" variant="ghost" size="sm" onClick={() => setSteps([...steps, { delay: "15", kind: "user", target: "" }])}><Plus className="h-4 w-4" />Add step</Button>
+        <Button type="button" variant="ghost" size="sm" onClick={() => setSteps([...steps, { delay: "15", kind: "user", target: "", extra: [] }])}><Plus className="h-4 w-4" />Add step</Button>
         <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy} disabled={agentLast || emptyStep >= 0}>Create</Button></div>
       </form>
     </Modal>

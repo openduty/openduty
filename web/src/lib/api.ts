@@ -222,7 +222,9 @@ export interface Service {
   incident_room_urgency: "high" | "any";
 }
 
+export type HumanTarget = { target_kind: "user" | "schedule"; target_id: string };
 export interface PolicyStep {
+  additional_targets?: HumanTarget[];
   step_index: number;
   delay_seconds: number;
   target_kind: "user" | "schedule" | "agent";
