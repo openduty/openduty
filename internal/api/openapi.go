@@ -139,6 +139,13 @@ var opDocs = map[string]opDoc{
 	"GET /api/v1/export": {Summary: "Download everything in the organization (administrators)", Desc: "See guides/export.md. JSON (default) or a zip of CSV files. Credentials are never included. Not available to automation tokens.",
 		Query: []param{{Name: "format", Desc: "json (default) or csv", Schema: map[string]any{"type": "string", "enum": []string{"json", "csv"}}}}},
 	"POST /mcp": {Summary: "Model Context Protocol endpoint (JSON-RPC over streamable HTTP)", Desc: "See guides/mcp.md. Automation tokens only."},
+
+	"GET /api/v1/services/{id}/tokens": {Summary: "List active service ingest tokens", Desc: "Managers only. Last use is recorded at most once every five minutes.", Resp: objSchema(map[string]any{"tokens": map[string]any{"type": "array", "items": objSchema(map[string]any{
+		"id": strS("Token UUID"), "label": typS("string"), "created_at": map[string]any{"type": "string", "format": "date-time"},
+		"last_used_at": map[string]any{"type": []string{"string", "null"}, "format": "date-time"}, "revoked_at": typS("null"),
+	}, "id", "label", "created_at", "last_used_at", "revoked_at")}}, "tokens")},
+	"POST /api/v1/services/{id}/tokens":              {Summary: "Mint a service ingest token", Desc: "Managers only. Revoke existing tokens to immediately invalidate all prior tokens for this service.", Body: objSchema(map[string]any{"label": map[string]any{"type": "string", "maxLength": 120}, "revoke_existing": typS("boolean")}), Resp: objSchema(map[string]any{"ingest_token": strS("Secret returned once")}, "ingest_token")},
+	"DELETE /api/v1/services/{id}/tokens/{token_id}": {Summary: "Revoke one service ingest token", Desc: "Managers only. Revocation is immediate and audited.", Resp: statusOnly},
 }
 
 var pathParamRe = regexp.MustCompile(`\{([a-zA-Z_]+)(\.\.\.)?\}`)
