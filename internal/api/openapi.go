@@ -74,14 +74,19 @@ var incidentSchema = objSchema(map[string]any{
 
 var statusOnly = objSchema(map[string]any{"status": typS("string")})
 
+var incidentParams = []param{
+	{Name: "state", Schema: map[string]any{"type": "string", "enum": []string{"triggered", "acknowledged", "maintenance", "resolved", "suppressed"}}},
+	{Name: "service_id", Desc: "Service UUID", Schema: typS("string")},
+	{Name: "urgency", Schema: map[string]any{"type": "string", "enum": []string{"high", "low"}}},
+	{Name: "offset", Desc: "Rows to skip, default 0", Schema: map[string]any{"type": "integer", "minimum": 0}},
+}
+
 var opDocs = map[string]opDoc{
 	"POST /api/v1/incidents": {Summary: "Declare an incident", Desc: "Requires respond permission. Runs live alert rules and paging. Returns 202 on ingestion or 409 for an archived service.",
 		Body: objSchema(map[string]any{"service_id": map[string]any{"type": "string", "format": "uuid"}, "title": strS("Nonblank incident title"),
 			"urgency": map[string]any{"type": "string", "enum": []string{"high", "low"}}, "summary": strS("Alert summary, defaults to title"), "dedup_key": strS("Generated if omitted")}, "service_id", "title", "urgency"),
 		Resp: objSchema(map[string]any{"incident_id": strS("Empty if filtered"), "status": strS("Ingestion outcome"), "dedup_key": typS("string")}), Untrusted: []string{"dedup_key"}},
-	"GET /api/v1/incidents": {Summary: "List incidents, newest first", Query: []param{
-		{Name: "state", Desc: "triggered, acknowledged or resolved", Schema: map[string]any{"type": "string", "enum": []string{"triggered", "acknowledged", "resolved"}}},
-		{Name: "limit", Desc: "1 to 200, default 50", Schema: map[string]any{"type": "integer", "minimum": 1, "maximum": 200}}},
+	"GET /api/v1/incidents": {Summary: "List incidents, newest first", Query: append(incidentParams, param{Name: "limit", Desc: "1 to 200, default 50", Schema: map[string]any{"type": "integer", "minimum": 1, "maximum": 200}}),
 		Resp: objSchema(map[string]any{"incidents": map[string]any{"type": "array", "items": incidentSchema}}), Untrusted: []string{"incidents[].title", "incidents[].resolution_note"}},
 	"GET /api/v1/incidents/{id}": {Summary: "One incident with its timeline and evidence",
 		Resp: objSchema(map[string]any{"incident": incidentSchema, "timeline": map[string]any{"type": "array", "items": objSchema(map[string]any{
@@ -97,7 +102,7 @@ var opDocs = map[string]opDoc{
 		Query:     []param{{Name: "limit", Desc: "1 to 20, default 5", Schema: typS("integer")}, {Name: "days", Desc: "How far back, 1 to 730, default 180", Schema: typS("integer")}},
 		Untrusted: []string{"similar[].title", "similar[].resolution_note", "similar[].review_excerpt"}},
 	"GET /api/v1/incidents/search": {Summary: "Search incidents by words", Desc: "Web-search syntax: all words required, or between them, quoted phrases, a leading minus excludes.",
-		Query:     []param{{Name: "q", Desc: "Up to 200 characters", Schema: typS("string"), Required: true}, {Name: "limit", Desc: "1 to 20, default 5", Schema: typS("integer")}, {Name: "days", Desc: "1 to 730, default 180", Schema: typS("integer")}},
+		Query:     append(incidentParams, param{Name: "q", Desc: "Up to 200 characters", Schema: typS("string"), Required: true}, param{Name: "limit", Desc: "1 to 20, default 5", Schema: typS("integer")}, param{Name: "days", Desc: "1 to 730, default 180", Schema: typS("integer")}),
 		Untrusted: []string{"results[].title", "results[].resolution_note", "results[].review_excerpt"}},
 	"GET /api/v1/incidents/{id}/related": {Summary: "Incidents a person linked to this one, and suggestions that may be related",
 		Desc:      "Suggestions come from timing (started within 30 minutes), service dependencies, host, namespace or cluster named in the alerts, and shared changes. Nothing is merged or silenced by a suggestion.",

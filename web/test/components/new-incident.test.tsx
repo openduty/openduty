@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import Incidents from "@/app/incidents/page";
 import { api } from "@/lib/api";
@@ -38,14 +38,14 @@ it("opens from the header and submits a live incident to an active service", asy
   await user.click(screen.getByRole("button", { name: "New incident" }));
   expect(location.search).toBe("?new=1");
   view.rerender(<Incidents />);
-  screen.getByRole("dialog", { name: "New incident" });
+  const dialog = within(screen.getByRole("dialog", { name: "New incident" }));
   screen.getByText(/live paging/i);
-  expect(screen.queryByRole("option", { name: "Archived" })).toBeNull();
-  await user.selectOptions(screen.getByLabelText("Service"), "svc");
-  await user.type(screen.getByLabelText("Title"), "Outage");
-  await user.selectOptions(screen.getByLabelText("Urgency"), "low");
-  await user.type(screen.getByLabelText("Summary (optional)"), "Report");
-  await user.type(screen.getByLabelText("Dedup key (optional)"), "web");
+  expect(dialog.queryByRole("option", { name: "Archived" })).toBeNull();
+  await user.selectOptions(dialog.getByLabelText("Service"), "svc");
+  await user.type(dialog.getByLabelText("Title"), "Outage");
+  await user.selectOptions(dialog.getByLabelText("Urgency"), "low");
+  await user.type(dialog.getByLabelText("Summary (optional)"), "Report");
+  await user.type(dialog.getByLabelText("Dedup key (optional)"), "web");
   vi.mocked(api).mockResolvedValueOnce({ incident_id: "" }).mockResolvedValueOnce({ incident_id: "abc" });
   const create = screen.getByRole("button", { name: "Create incident" });
   await user.click(create);
