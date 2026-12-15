@@ -52,6 +52,8 @@ jobs:
           node-version: 24 # runs TypeScript sources directly, as the UI image's Node does
       - name: UI unit tests
         run: node --test web/test/*.test.mjs
+      - name: UI component tests
+        run: cd web && npm ci && npx vitest run
 
   browser:
     timeout-minutes: 30 # installing the browsers' system packages on a fresh runner alone can take ten minutes

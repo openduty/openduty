@@ -1,0 +1,39 @@
+# Maintainer: OpenDuty contributors <noreply@openduty.invalid>
+# Builds openduty-agent from the source of a release tag. openduty-agent-bin installs the signed release binary instead.
+pkgname=openduty-agent
+pkgver=0.0.1
+pkgrel=1
+pkgdesc='OpenDuty check agent: an outbound-only vantage point for HTTP, TCP, TLS, DNS, ping and host checks'
+arch=('x86_64' 'aarch64')
+url='https://github.com/openduty/openduty'
+license=('MIT')
+makedepends=('go')
+depends=('glibc')   # the binary is static; this keeps the dependency list honest for tools that expect one
+backup=('etc/openduty/agent.env')
+install=openduty-agent.install
+source=("$pkgname-$pkgver.tar.gz::https://github.com/openduty/openduty/archive/refs/tags/v$pkgver.tar.gz"
+        'openduty-agent.sysusers'
+        'agent.env')
+sha256sums=('SKIP'   # run deploy/arch/update-pkgbuild.sh <tag> to fill these in for a release
+            'SKIP'
+            'SKIP')
+conflicts=('openduty-agent-bin')
+options=('!lto')
+
+build() {
+	cd "openduty-$pkgver"
+	export CGO_ENABLED=0 GOFLAGS='-trimpath -mod=readonly -modcacherw'
+	# The version is stamped the way the release does it (the tag, with its v), so the agents page shows the same.
+	go build -ldflags "-s -w -X github.com/openduty/openduty/internal/version.Version=v$pkgver" -o openduty-agent ./cmd/openduty-agent
+}
+
+package() {
+	cd "openduty-$pkgver"
+	install -Dm755 openduty-agent "$pkgdir/usr/bin/openduty-agent"
+	# The packaged unit is the one in the repository with the binary at its /usr/bin path.
+	sed 's|^ExecStart=.*|ExecStart=/usr/bin/openduty-agent|' deploy/systemd/openduty-agent.service >"$srcdir/openduty-agent.service"
+	install -Dm644 "$srcdir/openduty-agent.service" "$pkgdir/usr/lib/systemd/system/openduty-agent.service"
+	install -Dm644 "$srcdir/openduty-agent.sysusers" "$pkgdir/usr/lib/sysusers.d/openduty-agent.conf"
+	install -Dm600 "$srcdir/agent.env" "$pkgdir/etc/openduty/agent.env"
+	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

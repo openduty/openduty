@@ -49,6 +49,11 @@ What it does not cover yet: agents' own screens beyond the enrol dialog, the aud
 `go test -race -count=1 -p 1 ./...` against a real Postgres (see `.github/workflows/ci.yml` for the environment
 variables). The web helpers and the REST client have unit tests: `npm --prefix web test`.
 
+**Component tests** (`web/test/components`, Vitest and Testing Library in a simulated DOM): the shared pieces in
+`src/components/ui` driven the way a person would: buttons that cannot be pressed twice, fields tied to their labels,
+table sorting and paging, dialogs that name themselves and start on their first field, toasts in a live region.
+`npm --prefix web run test:components`.
+
 **Authorization matrix** (`internal/api/authz_matrix_test.go`). It walks the route table the server really registers.
 Every operation is called with no credentials and must be refused; the few that are open on purpose (sign-in,
 registration, heartbeat pings, event intake, single sign-on, push renewal, sign-out) are listed in the test with the

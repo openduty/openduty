@@ -1,0 +1,2 @@
+# The unprivileged user the agent runs as. systemd-sysusers creates it when the package is installed.
+u openduty-agent - "OpenDuty check agent" /var/lib/openduty-agent /usr/bin/nologin

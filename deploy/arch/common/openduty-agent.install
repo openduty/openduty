@@ -1,0 +1,16 @@
+post_install() {
+	echo "==> openduty-agent is installed but not started. Set OPENDUTY_SERVER and a single-use enrolment token in"
+	echo "    /etc/openduty/agent.env, then: systemctl enable --now openduty-agent"
+}
+
+post_upgrade() {
+	# A running agent moves onto the new binary; one that was stopped stays stopped.
+	if [ -d /run/systemd/system ]; then
+		systemctl try-restart openduty-agent.service >/dev/null 2>&1 || true
+	fi
+}
+
+post_remove() {
+	echo "==> The openduty-agent user and /var/lib/openduty-agent (the agent's identity) were left in place, so a"
+	echo "    reinstall comes back as the same agent. Delete them by hand to forget it."
+}
