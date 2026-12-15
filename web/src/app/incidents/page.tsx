@@ -1,5 +1,6 @@
 "use client";
 
+import { GettingStarted } from "@/components/getting-started";
 import clsx from "clsx";
 import { CheckCircle2 } from "lucide-react";
 import Link from "next/link";
@@ -47,6 +48,7 @@ export default function Incidents() {
   return (
     <>
       <PageHeader title="Incidents" description="What is wrong right now, and who is on it." />
+      <GettingStarted key={`${me.org_id}:${me.user.id}`} hasService={svc?.services.some(s => !s.archived)} />
       <div role="tablist" aria-label="Filter by state" className="mb-4 flex gap-1 overflow-x-auto">
         {filters.map((f) => (
           <button

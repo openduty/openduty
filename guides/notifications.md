@@ -6,6 +6,19 @@ Contact methods and notification rules are per person: `POST /api/v1/me/contact-
 Addresses are validated per kind and are never returned in full. A push rule
 cannot exist without a non-push rule in the same plan.
 
+## Getting started
+
+On **Incidents**, follow **Getting started** to add a contact method and a
+notification rule, create an escalation policy and add an active service.
+Dismissal applies to your account and organization in this browser.
+
+**My settings** shows the adapters loaded by `openduty-notify`. Configure
+provider credentials on every worker. URL-only contacts need no provider
+credentials on the server. Workers report every 30 seconds. Reports expire
+after 90 seconds, and without a recent report provider availability is unknown.
+During upgrades, only workers running the reporting version are counted.
+A configured adapter can still have invalid credentials. Send a test to check.
+
 ## Test a contact
 
 Select **Send test** beside your own contact method in **My settings**.

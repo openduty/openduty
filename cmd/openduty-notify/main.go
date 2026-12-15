@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/openduty/openduty/internal/ackurl"
@@ -76,7 +77,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return err // a half-configured channel must not quietly turn itself off
 	}
 	n := notify.FromEnv(cfg)
-	log.Info("adapters enabled", "kinds", strings.Join(notify.Kinds(n), ","))
+	kinds := notify.Kinds(n)
+	log.Info("adapters enabled", "kinds", strings.Join(kinds, ","))
 
 	host, _ := os.Hostname()
 	slots, err := workqueue.Concurrency("OPENDUTY_NOTIFY_CONCURRENCY", 8)
@@ -87,5 +89,26 @@ func run(ctx context.Context, log *slog.Logger) error {
 	store.SetSigningSecret(cfg.Signer.Secret)
 	w := &notify.Worker{Concurrency: slots, ID: fmt.Sprintf("%s-%d", host, os.Getpid()), Store: store, ClaimPool: claimPool,
 		Notifiers: n, Cfg: cfg, ListenURL: os.Getenv("OPENDUTY_LISTEN_DATABASE_URL"), Log: log}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go reportCapabilities(ctx, claimPool, w.ID, kinds, log)
 	return w.Run(ctx)
+}
+
+func reportCapabilities(ctx context.Context, pool *pgxpool.Pool, id string, kinds []string, log *slog.Logger) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_, err := pool.Exec(attempt, "SELECT report_notify_capabilities($1,$2)", id, kinds)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			log.Warn("cannot report notification channels", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
