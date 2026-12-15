@@ -16,7 +16,7 @@ export default function Services() {
   const [svcOpen, setSvcOpen] = useState(false);
   const [editSvc, setEditSvc] = useState<Service | null>(null);
   const [policy, setPolicy] = useState<Policy | "new" | null>(null);
-  const [token, setToken] = useState<{ service: string; value: string } | null>(null);
+  const [tokens, setTokens] = useState<{ id: string; name: string; ingest_token?: string } | null>(null);
   const toast = useToast();
   const policies = pol?.escalation_policies ?? [];
   const multi = policies.some(p => p.steps.some(s => s.additional_targets?.length));
@@ -28,15 +28,6 @@ export default function Services() {
     return m?.name || m?.email || "person";
   };
   const polName = new Map(policies.map((p) => [p.id, p.name]));
-
-  async function mint(s: Service) {
-    try {
-      const r = await api<{ ingest_token: string }>("POST", `/services/${s.id}/tokens`, {});
-      setToken({ service: s.name, value: r.ingest_token });
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Failed", "err");
-    }
-  }
 
   async function archive(s: Service, on: boolean) {
     if (on && !confirm(`Archive ${s.name}? It is hidden from lists, takes no new alerts, and its checks and heartbeats are paused. History is kept, and you can unarchive it later.`)) return;
@@ -73,7 +64,7 @@ export default function Services() {
                   <>
                     <Button variant="ghost" size="sm" onClick={() => setEditSvc(s)}>Edit</Button>
                     <Button variant="ghost" size="sm" onClick={() => archive(s, true)}>Archive</Button>
-                    <Button variant="secondary" size="sm" onClick={() => mint(s)}>New ingest token</Button>
+                    <Button variant="secondary" size="sm" onClick={() => setTokens(s)}>Tokens</Button>
                   </>
                 )}
               </>
@@ -112,19 +103,83 @@ export default function Services() {
         </Card>
       </div>
 
-      <NewService open={svcOpen} onClose={() => setSvcOpen(false)} policies={policies} onDone={() => { setSvcOpen(false); mutate(); }} />
+      <NewService open={svcOpen} onClose={() => setSvcOpen(false)} policies={policies} onDone={(service) => { setTokens(service); setSvcOpen(false); mutate(); }} />
       <EditService roomsAvailable={!!data?.slack_rooms_available} svc={editSvc} policies={policies} services={(data?.services ?? []).filter((x) => !x.archived)} onClose={() => setEditSvc(null)} onDone={() => { setEditSvc(null); mutate(); }} />
       {policy && <PolicyForm policy={policy === "new" ? undefined : policy} onClose={() => setPolicy(null)} onDone={() => { setPolicy(null); mutatePol(); }} />}
-      <Modal open={!!token} onClose={() => setToken(null)} title={`Ingest token for ${token?.service}`}>
-        <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">Copy this now. It is shown once and only its hash is stored.</p>
-        {token && <CopyField value={token.value} />}
-        <div className="mt-4 flex justify-end"><Button onClick={() => setToken(null)}>Done</Button></div>
-      </Modal>
+      {tokens && <ServiceTokens service={tokens} onClose={() => setTokens(null)} />}
     </>
   );
 }
 
-function NewService({ open, onClose, policies, onDone }: { open: boolean; onClose: () => void; policies: Policy[]; onDone: () => void }) {
+type ServiceToken = { id: string; label: string; created_at: string; last_used_at: string | null };
+
+function ServiceTokens({ service, onClose }: { service: { id: string; name: string; ingest_token?: string }; onClose: () => void }) {
+  const path = `/services/${service.id}/tokens`;
+  const { data, error, mutate } = useSWR<{ tokens: ServiceToken[] }>(path, fetcher);
+  const [secret, setSecret] = useState(service.ingest_token);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+
+  async function revoke(token: ServiceToken) {
+    if (!confirm(`Revoke ${token.label || token.id}? Integrations using it will stop sending alerts.`)) return;
+    setBusy(true); setErr(null);
+    try {
+      await api("DELETE", `${path}/${token.id}`);
+      await mutate();
+    } catch (x) { setErr(x); } finally { setBusy(false); }
+  }
+
+  return (
+    <Modal open onClose={onClose} title={`Tokens for ${service.name}`}>
+      {secret ? (
+        <>
+          <p className="mb-3 text-sm">Copy this ingest token now. It is shown once and only its hash is stored.</p>
+          <CopyField value={secret} />
+          <div className="mt-4 flex justify-end"><Button onClick={onClose}>Done</Button></div>
+        </>
+      ) : (
+        <>
+          {error ? <ErrorNote error={error} /> : !data ? <Spinner /> : (
+            <>
+              <h3 className="font-medium">Active tokens ({data.tokens.length})</h3>
+              <ul className="divide-y divide-slate-200 dark:divide-slate-700">
+                {data.tokens.map(t => (
+                  <li key={t.id} className="flex items-center justify-between gap-2 py-3 text-sm">
+                    <div className="min-w-0 break-words">
+                      <p>{t.label || "Unlabeled"} · {t.id.slice(0, 8)}</p>
+                      <p>Created {new Date(t.created_at).toLocaleString()}</p>
+                      <p>Last used {t.last_used_at ? new Date(t.last_used_at).toLocaleString() : "—"}</p>
+                    </div>
+                    <Button variant="secondary" size="sm" disabled={busy} onClick={() => revoke(t)}>Revoke</Button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          <form className="mt-4 space-y-3" onSubmit={async e => {
+            e.preventDefault();
+            const fields = new FormData(e.currentTarget);
+            const revoke_existing = fields.has("revoke_existing");
+            if (revoke_existing && !confirm("Revoke all existing tokens immediately? Integrations will need the new token.")) return;
+            setBusy(true); setErr(null);
+            try {
+              const result = await api<{ ingest_token: string }>("POST", path, { label: fields.get("label"), revoke_existing });
+              setSecret(result.ingest_token);
+              mutate();
+            } catch (x) { setErr(x); } finally { setBusy(false); }
+          }}>
+            {err !== null && <ErrorNote error={err} />}
+            <Field label="Label (optional)">{id => <Input id={id} name="label" maxLength={120} placeholder="Alertmanager prod" />}</Field>
+            <label className="flex gap-2 text-sm"><input type="checkbox" name="revoke_existing" />Revoke existing tokens</label>
+            <Button type="submit" loading={busy}>Create token</Button>
+          </form>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+function NewService({ open, onClose, policies, onDone }: { open: boolean; onClose: () => void; policies: Policy[]; onDone: (service: { id: string; name: string; ingest_token: string }) => void }) {
   const [f, setF] = useState({ name: "", slug: "", policy: "", runbook: "" });
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -132,7 +187,7 @@ function NewService({ open, onClose, policies, onDone }: { open: boolean; onClos
     <Modal open={open} onClose={onClose} title="New service">
       <form className="space-y-4" onSubmit={async (e) => {
         e.preventDefault(); setBusy(true); setErr(null);
-        try { await api("POST", "/services", { name: f.name, slug: f.slug, escalation_policy_id: f.policy || policies[0]?.id, runbook_url: f.runbook }); setF({ name: "", slug: "", policy: "", runbook: "" }); onDone(); }
+        try { const result = await api<{ id: string; ingest_token: string }>("POST", "/services", { name: f.name, slug: f.slug, escalation_policy_id: f.policy || policies[0]?.id, runbook_url: f.runbook }); setF({ name: "", slug: "", policy: "", runbook: "" }); onDone({ ...result, name: f.name }); }
         catch (x) { setErr(x); } finally { setBusy(false); }
       }}>
         {err !== null && <ErrorNote error={err} />}

@@ -115,3 +115,16 @@ size in declaration order. With stable membership each responder gets one turn
 per cycle. Changes in coverage can change the next person. Replacing the policy
 resets the counter. Retrying a delivery does not advance it. During a database
 outage the watchdog still notifies all reachable fallback responders.
+
+## Manage service ingest tokens
+
+Managers can open **Services → Tokens** to create a separate labeled token for
+each integration. Copy the secret when it appears, including when creating a
+service in the UI. The active list shows creation time and the last authentication
+recorded at most once every five minutes. A dash means no use has been recorded.
+
+For uninterrupted rotation, create a replacement, switch the integration, then
+revoke its old token. **Revoke existing tokens** immediately invalidates every
+other token for that service. The API lists active metadata with
+`GET /api/v1/services/{id}/tokens` and revokes one token with
+`DELETE /api/v1/services/{id}/tokens/{token_id}`.

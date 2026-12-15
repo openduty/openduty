@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/schedule"
 	"github.com/openduty/openduty/internal/tenancy"
@@ -60,7 +61,11 @@ func (s *Server) with(need tenancy.Action, fn handler) http.HandlerFunc {
 			}
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
 				// Same transaction: an action and its audit record stand or fall together.
-				return tx.Audit(ctx, "user:"+userID, r.Pattern, r.PathValue("id"), map[string]any{"status": status})
+				detail := map[string]any{"status": status}
+				if tokenID := r.PathValue("token_id"); tokenID != "" {
+					detail["token_id"] = tokenID
+				}
+				return tx.Audit(ctx, "user:"+userID, r.Pattern, r.PathValue("id"), detail)
 			}
 			return nil
 		})
@@ -159,6 +164,8 @@ func (s *Server) restRoutes(mux *routeMux) {
 	mux.HandleFunc("PATCH /api/v1/services/{id}", s.with(tenancy.ActionManage, s.updateService))
 	mux.HandleFunc("GET /api/v1/incidents/{id}/review", s.with(tenancy.ActionRead, s.getReview))
 	mux.HandleFunc("PUT /api/v1/incidents/{id}/review", s.with(tenancy.ActionRespond, s.putReview))
+	mux.HandleFunc("GET /api/v1/services/{id}/tokens", s.with(tenancy.ActionManage, s.listServiceTokens))
+	mux.HandleFunc("DELETE /api/v1/services/{id}/tokens/{token_id}", s.with(tenancy.ActionManage, s.revokeServiceToken))
 	mux.HandleFunc("POST /api/v1/services/{id}/tokens", s.with(tenancy.ActionManage, s.rotateServiceToken))
 
 	mux.HandleFunc("GET /api/v1/escalation-policies", s.with(tenancy.ActionRead, s.listPolicies))
@@ -503,13 +510,13 @@ func (s *Server) listServices(ctx context.Context, tx tenancy.TenantTx, _ string
 // MintServiceToken creates an ingest token for a service and returns it once;
 // only its hash is stored.
 func MintServiceToken(ctx context.Context, tx tenancy.TenantTx, serviceID string) (string, error) {
-	return mintServiceToken(ctx, tx, serviceID)
+	return mintServiceToken(ctx, tx, serviceID, "Initial")
 }
 
-func mintServiceToken(ctx context.Context, tx tenancy.TenantTx, serviceID string) (string, error) {
+func mintServiceToken(ctx context.Context, tx tenancy.TenantTx, serviceID, label string) (string, error) {
 	tok := newToken("odk_")
-	_, err := tx.Exec(ctx, `INSERT INTO service_token (org_id, service_id, token_hash) VALUES ($1::uuid, $2::uuid, $3)`,
-		tx.OrgID(), serviceID, hashToken(tok))
+	_, err := tx.Exec(ctx, `INSERT INTO service_token (org_id, service_id, token_hash, label) VALUES ($1::uuid, $2::uuid, $3, $4)`,
+		tx.OrgID(), serviceID, hashToken(tok), label)
 	return tok, err
 }
 
@@ -538,7 +545,7 @@ func (s *Server) createService(ctx context.Context, tx tenancy.TenantTx, _ strin
 		}
 		return nil, 0, bad("could not create service (duplicate slug or unknown policy)")
 	}
-	tok, err := mintServiceToken(ctx, tx, id)
+	tok, err := MintServiceToken(ctx, tx, id)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -546,17 +553,43 @@ func (s *Server) createService(ctx context.Context, tx tenancy.TenantTx, _ strin
 	return map[string]any{"id": id, "ingest_token": tok}, http.StatusCreated, nil
 }
 
+func checkTokenService(ctx context.Context, tx tenancy.TenantTx, id string) error {
+	var exists bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM service WHERE id = $1::uuid)`, id).Scan(&exists)
+	if err != nil {
+		return tokenQueryError(err)
+	}
+	if !exists {
+		return notFound("service not found")
+	}
+	return nil
+}
+
+func tokenQueryError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "22P02" {
+		return bad("invalid service or token ID")
+	}
+	return err
+}
+
 func (s *Server) rotateServiceToken(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
 	var in struct {
-		RevokeExisting bool `json:"revoke_existing"`
+		Label          string `json:"label"`
+		RevokeExisting bool   `json:"revoke_existing"`
 	}
-	_ = decodeBody(r, &in)
+	if r.ContentLength != 0 && decodeBody(r, &in) != nil {
+		return nil, 0, bad("invalid token options")
+	}
+	in.Label = strings.TrimSpace(in.Label)
+	if len([]rune(in.Label)) > 120 || strings.ContainsRune(in.Label, 0) {
+		return nil, 0, bad("invalid label (maximum 120 characters)")
+	}
 	id := r.PathValue("id")
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM service WHERE id = $1::uuid)`, id).Scan(&exists); err != nil || !exists {
-		return nil, 0, notFound("service not found")
+	if err := checkTokenService(ctx, tx, id); err != nil {
+		return nil, 0, err
 	}
-	tok, err := mintServiceToken(ctx, tx, id)
+	tok, err := mintServiceToken(ctx, tx, id, in.Label)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -566,6 +599,32 @@ func (s *Server) rotateServiceToken(ctx context.Context, tx tenancy.TenantTx, _ 
 		}
 	}
 	return map[string]any{"ingest_token": tok}, http.StatusCreated, nil
+}
+
+func (s *Server) listServiceTokens(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	id := r.PathValue("id")
+	if err := checkTokenService(ctx, tx, id); err != nil {
+		return nil, 0, err
+	}
+	rows, err := tx.Query(ctx, `SELECT id::text, label, created_at, last_used_at, revoked_at FROM service_token
+        WHERE service_id = $1::uuid AND revoked_at IS NULL ORDER BY created_at DESC, id`, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	tokens, err := pgx.CollectRows(rows, pgx.RowToMap)
+	return map[string]any{"tokens": tokens}, http.StatusOK, err
+}
+
+func (s *Server) revokeServiceToken(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	tag, err := tx.Exec(ctx, `UPDATE service_token SET revoked_at = now()
+        WHERE service_id = $1::uuid AND id = $2::uuid AND revoked_at IS NULL`, r.PathValue("id"), r.PathValue("token_id"))
+	if err != nil {
+		return nil, 0, tokenQueryError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, 0, notFound("token not found")
+	}
+	return map[string]string{"status": "revoked"}, http.StatusOK, nil
 }
 
 // ---- escalation policies ----
