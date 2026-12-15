@@ -14,9 +14,11 @@ gh release download "$tag" --repo "$repo" --dir "$w" --pattern 'openduty-agent_S
 sum() { awk -v f="./openduty-agent_${tag}_linux_$1" '$2 == f {print $1}' "$w/openduty-agent_SHA256SUMS"; }
 amd=$(sum amd64); arm=$(sum arm64)
 [ -n "$amd" ] && [ -n "$arm" ] || { echo "the release has no linux checksums for the agent" >&2; exit 1; }
-curl -fsSL "https://github.com/$repo/archive/refs/tags/$tag.tar.gz" -o "$w/src.tar.gz"
+curl -fsSL "https://github.com/$repo/archive/refs/tags/$tag.tar.gz" -o "$w/src.tar.gz" || { echo "could not download the source of $tag" >&2; exit 1; }
 src=$(sha256sum "$w/src.tar.gz" | awk '{print $1}')
-lic=$(curl -fsSL "https://raw.githubusercontent.com/$repo/$tag/LICENSE" | sha256sum | awk '{print $1}')
+# The -bin package installs the license from the tag, so the tag must have one (v0.0.1 predates the LICENSE file).
+curl -fsSL "https://raw.githubusercontent.com/$repo/$tag/LICENSE" -o "$w/LICENSE" || { echo "$tag has no LICENSE file: the packages need a release made after it was added" >&2; exit 1; }
+lic=$(sha256sum "$w/LICENSE" | awk '{print $1}')
 sed -i.bak -E "s/^pkgver=.*/pkgver=$ver/; s/^pkgrel=.*/pkgrel=1/" "$here/openduty-agent/PKGBUILD" "$here/openduty-agent-bin/PKGBUILD"
 # Local files (sysusers, env, unit) are checked by makepkg against SKIP: they ship beside the PKGBUILD in the AUR repository.
 python3 - "$here" "$src" "$amd" "$arm" "$lic" <<'PY'

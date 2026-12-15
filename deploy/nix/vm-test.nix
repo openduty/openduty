@@ -23,11 +23,15 @@
     machine.wait_for_unit("listener.service")
     machine.wait_for_unit("openduty-agent.service")
     machine.succeed("systemctl is-active openduty-agent.service")
-    # Its own unprivileged user, no capabilities, no new privileges.
-    pid = machine.succeed("systemctl show -p MainPID --value openduty-agent.service").strip()
-    machine.succeed(f"test \"$(stat -c %U /proc/{pid})\" = openduty-agent")
-    machine.succeed(f"grep -q '^CapEff:\\s*0000000000000000' /proc/{pid}/status")
-    machine.succeed(f"grep -q '^NoNewPrivs:\\s*1' /proc/{pid}/status")
+    # Its own unprivileged user, no capabilities, no new privileges. The stand-in server never answers, so the agent gives up
+    # after a while and systemd starts it again; read the process id afresh on every attempt so a restart in between cannot fail the check.
+    machine.wait_until_succeeds(
+        "pid=$(systemctl show -p MainPID --value openduty-agent.service); [ \"$pid\" != 0 ] "
+        "&& [ \"$(stat -c %U /proc/$pid)\" = openduty-agent ] "
+        "&& grep -q '^CapEff:[[:space:]]*0000000000000000' /proc/$pid/status "
+        "&& grep -q '^NoNewPrivs:[[:space:]]*1' /proc/$pid/status",
+        timeout=120,
+    )
     for prop in ["NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "PrivateDevices=yes", "MemoryDenyWriteExecute=yes"]:
         machine.succeed(f"systemctl show openduty-agent.service | grep -qx '{prop}'")
     machine.succeed("test -d /var/lib/openduty-agent")
@@ -36,6 +40,7 @@
     machine.succeed("systemctl cat openduty-agent.service | grep -q '^EnvironmentFile=/etc/openduty-agent.env'")
     # No update machinery: the agent never updates itself.
     machine.fail("systemctl list-timers --all | grep -i openduty")
-    machine.succeed("openduty-agent --version 2>/dev/null || ${pkgs.coreutils}/bin/true")
+    # The command is on the machine's PATH and reports its release.
+    machine.succeed("openduty-agent --version | grep -q '^v'")
   '';
 }

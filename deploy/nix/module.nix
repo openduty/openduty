@@ -61,6 +61,8 @@ in
     };
     users.groups.${cfg.group} = { };
 
+    environment.systemPackages = [ cfg.package ];
+
     systemd.services.openduty-agent = {
       description = "OpenDuty check agent (outbound-only vantage point)";
       after = [ "network-online.target" ];

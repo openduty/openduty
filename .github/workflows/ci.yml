@@ -226,3 +226,33 @@ jobs:
           set -euo pipefail
           [ "$(docker inspect -f '{{.Config.User}}' img:ci)" = "nonroot:nonroot" ]
           [ "$(docker run --rm --cap-drop=ALL --read-only --security-opt no-new-privileges img:ci --version)" = "v0.0.0-ci" ]
+
+  arch-package:
+    # Builds both Arch packages with makepkg in an archlinux container and checks install, the user, the version stamp,
+    # systemd-analyze verify, that an upgrade keeps a locally edited agent.env, and that removal keeps the user and identity.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: deploy/arch/test-arch.sh
+
+  nix:
+    # The flake: the agent builds from source (vendorHash must be current), the NixOS module's sandbox equals the packaged
+    # unit's, and a NixOS machine boots the module and checks the service runs sandboxed. The machine test needs KVM.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Let the runner use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            system-features = nixos-test benchmark big-parallel kvm
+      - name: Build the agent (fails if vendorHash is stale)
+        run: nix build .#openduty-agent --print-out-paths && result/bin/openduty-agent --version
+      - name: The module and the packaged unit agree
+        run: deploy/nix/test-module.sh
+      - name: Boot it in a NixOS machine
+        run: nix flake check --print-build-logs

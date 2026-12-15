@@ -11,7 +11,7 @@ touch Postgres.
 |---|---|
 | One machine | `docker compose up` (see the README); or the systemd units in `deploy/systemd` |
 | Kubernetes | the Helm chart in `deploy/helm/openduty` |
-| A remote site to check from | `openduty-agent` alone: the `.deb` or `.rpm` package (below), Homebrew on macOS, `deploy/systemd/openduty-agent.service`, or the `agent` Helm/compose option |
+| A remote site to check from | `openduty-agent` alone: the `.deb` or `.rpm` package (below), an Arch package or the Nix flake (below), Homebrew on macOS, `deploy/systemd/openduty-agent.service`, or the `agent` Helm/compose option |
 
 Postgres is not bundled in the chart. Create the three roles with
 `deploy/bootstrap.sql` once, then run `openduty migrate` (the chart does this as
@@ -105,6 +105,67 @@ It does not start until you set a server and token and run `brew services start 
 brew install openduty/tap/openduty-agent
 ```
 
+### Arch Linux
+
+Two packages for the AUR, with sources in `deploy/arch`:
+
+- `openduty-agent` builds the agent from the source of a release tag with `makepkg` (a static binary, stamped with the
+  release tag like the release build);
+- `openduty-agent-bin` installs the release binary that the release workflow built and signed with cosign, and nothing is
+  compiled. Prefer it if you want the binary you can verify with cosign; prefer the first if you want to build it yourself.
+  The two conflict with each other.
+
+Both create the `openduty-agent` user through `systemd-sysusers`, install the same unit as the deb and rpm (binary at
+`/usr/bin`), keep `/etc/openduty/agent.env` as a `backup` file (an upgrade never overwrites your edits; pacman writes
+`.pacnew` beside it), do not start the service, and add no timer. Upgrading is `pacman -Syu` when you choose; a running
+agent restarts onto the new binary.
+
+```sh
+yay -S openduty-agent-bin          # or: paru -S openduty-agent-bin, or build it yourself:
+git clone https://aur.archlinux.org/openduty-agent-bin.git && cd openduty-agent-bin && makepkg -si
+```
+
+> **Not published until the project creates the AUR packages.** An AUR account and an SSH key for it are needed once.
+> After a release: `deploy/arch/update-pkgbuild.sh vX.Y.Z` points both PKGBUILDs at the release and fills in the checksums
+> from the release's own `SHA256SUMS`; review the diff; `deploy/arch/make-aur.sh <package> <dir>` assembles each AUR
+> repository (the PKGBUILD plus the files it installs, taken from this repository so they cannot drift), and you push them.
+> Until then, to try one: run `update-pkgbuild.sh` for a release that exists, `make-aur.sh` into a directory, and `makepkg -si` there.
+
+### Nix and NixOS
+
+The repository is a flake. It builds the agent from source (Nix does not use the signed release binaries; the source is
+pinned by the flake lock, and every Go dependency by `deploy/nix/vendor-hash`) and ships a NixOS module.
+
+```nix
+# flake.nix of your system
+inputs.openduty.url = "github:openduty/openduty/v1.0.0";   # a tag, so the source is pinned
+# in the NixOS configuration:
+imports = [ inputs.openduty.nixosModules.default ];
+services.openduty-agent = {
+  enable = true;
+  server = "core.example.com:9090";
+  # A file outside the Nix store (a sops-nix or agenix path, or one you make by hand) holding the single-use token for
+  # the first start:   OPENDUTY_ENROL_TOKEN=odenr_...
+  environmentFile = "/run/secrets/openduty-agent.env";
+};
+```
+
+Or only the package: `nix run github:openduty/openduty#openduty-agent -- --version`.
+
+The module runs the agent as its own unprivileged user with the same sandbox as the packaged unit (no capabilities,
+`NoNewPrivileges`, strict filesystem protection, a private `/tmp`), keeps its identity in `/var/lib/openduty-agent`, and
+adds no update timer: `nixos-rebuild` is how it is upgraded. `environmentFile` is read by systemd as root and is never
+copied into the Nix store. Pass it as a string; a path literal would be copied into the store.
+
+**Go version.** `go.mod` needs Go 1.27.5; nixpkgs shipped 1.27.4 on every branch when this was written. When nixpkgs is
+older than `go.mod` asks for, the flake builds the toolchain from the official source tarball, pinned by
+`deploy/nix/go-src-hash` (checked against the checksum go.dev publishes), and uses nixpkgs' own Go as soon as it is new
+enough. That toolchain build takes a while the first time.
+
+**Maintaining it.** At each release set `deploy/nix/version` to the release, and run `deploy/nix/update-hash.sh` whenever
+`go.mod` or `go.sum` changes (CI fails with a stale hash). A package for nixpkgs itself is a separate submission and has not
+been made; the flake does not wait on it.
+
 ## Verifying a release
 
 Release binaries, container images and the Helm chart are signed with
@@ -172,6 +233,21 @@ capabilities, owns its state directory, and stops cleanly. Signed apt and dnf re
 install in those containers; a repository signed by a different key and a package changed after signing are refused;
 publishing a second release keeps the first. Both CPU architectures are built; the install tests ran on the host's own
 architecture (amd64 in CI, arm64 on the machine they were written on). **Not run:** the release-workflow jobs themselves
-(they need a tag), the real signing key and Pages, the Homebrew formula's install (it passes `ruby -c`, `brew style`'s
+(they need a tag), the real signing key and Pages, publishing to the AUR (the packages are tested from this repository, not from a tagged release or the AUR), a nixpkgs submission, the Homebrew formula's install (it passes `ruby -c`, `brew style`'s
 formula checks and rendering from the v0.0.1 checksums, but was not installed), RHEL, Alpine, an `apt` run on a
 non-systemd host.
+
+**Arch and Nix (not yet in a release):** `deploy/arch/test-arch.sh` builds both PKGBUILDs with `makepkg` in an `archlinux`
+container and installs them with `pacman`: the version stamp, the user, `systemd-analyze verify`, every hardening line of the
+repository's unit present in the packaged unit, no timer, the service not enabled, root-only `agent.env`, an upgrade that keeps
+a locally edited `agent.env`, and a removal that keeps the user and identity. Breaking the `backup` entry, or the user, makes
+it fail. `namcap` still reports three warnings we accept: the static binary has no PIE or full RELRO (it is built exactly as
+the release is), and `agent.env` is not world readable on purpose. For Nix, in a `nixos/nix` container: the agent builds from
+source with the pinned hashes and reports its version, `deploy/nix/test-module.sh` finds no difference between the module's
+sandbox and the packaged unit (widening a capability makes it fail), and the NixOS machine test boots a machine with the
+module and checks that the agent runs as its own user with no capabilities and no new privileges, that the sandbox properties
+are set, that the token file is not in the store, and that there is no timer. **Run only under emulation:** Docker on an Apple-
+silicon laptop has no KVM, so the amd64 Arch image and the aarch64 NixOS machine ran emulated; `systemd-analyze` there needs one
+message ignored (its executability check is unsupported under emulation), which the test allows only when Docker is not on a
+native amd64 host. CI runs both natively. **Not run:** x86_64 NixOS, macOS builds of the flake (the package is portable but
+the agent is only meant for hosts you run checks from), the Arch `-bin` package from a real release URL.
