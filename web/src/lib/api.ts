@@ -6,9 +6,12 @@ const ORG = "od.org";
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** A short machine-readable reason when the server gives one, such as "email_unverified". */
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -55,8 +58,8 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
     /* not JSON */
   }
   if (!res.ok) {
-    const msg = (data as { error?: string } | null)?.error ?? `Request failed (${res.status})`;
-    throw new ApiError(res.status, msg);
+    const body = data as { error?: string; code?: string } | null;
+    throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`, body?.code);
   }
   return data as T;
 }
@@ -241,6 +244,8 @@ export interface AuthConfig {
   password: boolean;
   /** Visitors may create their own account and organization. */
   registration?: boolean;
+  /** A new account must confirm its email address (by a link we send) before it can sign in. */
+  registration_requires_verification?: boolean;
   two_factor: boolean;
   sso: { enabled: boolean; label: string; start_url: string };
 }

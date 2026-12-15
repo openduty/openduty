@@ -40,10 +40,25 @@ export async function signInSecondStep(challenge: string, code: string) {
   await startSession(r.token);
 }
 
-/** Creates an account and an organization of the person's own, then signs them in. */
-export async function register(v: { name: string; email: string; password: string; organization: string }) {
-  const r = await api<{ token: string }>("POST", "/auth/register", v);
-  await startSession(r.token);
+/**
+ * Creates an account and an organization of the person's own. Signs them in, unless the server wants the address
+ * confirmed first: then nothing is signed in and the address the link was sent to comes back.
+ */
+export async function register(v: { name: string; email: string; password: string; organization: string }): Promise<{ confirmEmail: string } | null> {
+  const r = await api<{ token?: string; verification_required?: boolean; email?: string }>("POST", "/auth/register", v);
+  if (r.verification_required) return { confirmEmail: r.email ?? v.email };
+  await startSession(r.token ?? "");
+  return null;
+}
+
+/** Sends the "confirm your address" message again. The answer is the same whether or not the address is waiting. */
+export function resendVerification(email: string) {
+  return api<{ sent: boolean; message: string }>("POST", "/auth/verify/resend", { email });
+}
+
+/** Redeems the link from the message. Harmless to do twice. */
+export function confirmEmail(token: string) {
+  return api<{ verified: boolean; already_verified: boolean }>("POST", "/auth/verify", { token });
 }
 
 /** Swaps the one-time cookie set by the single sign-on callback for a session. */

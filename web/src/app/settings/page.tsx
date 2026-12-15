@@ -3,7 +3,7 @@
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
-import { Badge, Button, Card, CardHeader, CopyField, EmptyState, ErrorNote, Field, Input, PageHeader, Select, Spinner, useToast } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, CopyField, EmptyState, ErrorNote, Field, Input, PageHeader, Select, Spinner, Textarea, useToast } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
 import type { ContactMethod, NotificationRule, TwoFactorStatus } from "@/lib/api";
 import { dur } from "@/lib/format";
@@ -98,6 +98,7 @@ export default function Settings() {
         <CalendarCard />
         <TwoFactorCard />
         {me.instance_admin && <RegistrationCard />}
+        {me.instance_admin && <AdministratorsCard />}
       </div>
     </>
   );
@@ -259,44 +260,176 @@ function TwoFactorCard() {
   );
 }
 
-type InstanceSettings = { registration_open: boolean; registration_default: boolean; registration_changed_in_app: boolean };
+type InstanceSettings = {
+  registration_open: boolean; registration_default: boolean; registration_changed_in_app: boolean;
+  registration_verify_email: boolean; registration_verify_default: boolean; registration_verify_changed_in_app: boolean;
+  /** The server has a signing secret, which the confirmation links need. */
+  can_verify_email: boolean;
+  blocked_domains: string[]; blocked_domains_from_server: string[];
+  captcha: boolean;
+  default_quotas: Record<string, number | null>; quota_keys: string[];
+};
+
+const quotaLabels: Record<string, string> = { services: "Services", checks: "Checks", members: "People" };
 
 /** Installation-wide: shown only to the people who run this installation. */
 function RegistrationCard() {
   const toast = useToast();
   const { data, error, mutate } = useSWR<InstanceSettings>("/instance/settings", fetcher);
   const [busy, setBusy] = useState(false);
-  async function set(open: boolean) {
+  const [domains, setDomains] = useState<string | null>(null);
+  const [quotas, setQuotas] = useState<Record<string, string>>({});
+  const [formErr, setFormErr] = useState<unknown>(null);
+
+  // Sends only what changed, and shows what the server stored.
+  async function save(patch: Record<string, unknown>, done: string) {
     setBusy(true);
+    setFormErr(null);
     try {
-      await mutate(await api<InstanceSettings>("PUT", "/instance/settings", { registration_open: open }), { revalidate: false });
-      toast(open ? "Registration is open" : "Registration is closed");
+      await mutate(await api<InstanceSettings>("PUT", "/instance/settings", patch), { revalidate: false });
+      toast(done);
+      return true;
     } catch (x) {
-      toast(x instanceof Error ? x.message : "Failed", "err");
+      setFormErr(x);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader title="Registration" subtitle="Whether visitors can create their own account and organization from the sign-in screen. This applies to the whole installation." />
+      <div className="space-y-5 p-4">
+        {error ? <ErrorNote error={error} /> : !data ? <Spinner /> : (
+          <>
+            {formErr !== null && <ErrorNote error={formErr} />}
+            <div className="space-y-3">
+              <label className="flex items-start gap-3 text-sm">
+                <input type="checkbox" className="mt-1" checked={data.registration_open} disabled={busy}
+                  onChange={(e) => void save({ registration_open: e.target.checked }, e.target.checked ? "Registration is open" : "Registration is closed")} />
+                <span>
+                  <span className="font-medium">Anyone can register</span>
+                  <span className="block text-slate-600 dark:text-slate-400">
+                    {data.registration_open
+                      ? "A \"Create an account\" link shows on the sign-in screen. Each new account gets an organization of its own and cannot see anyone else's."
+                      : "Registration is closed. People can still be added by an administrator or by single sign-on."}
+                  </span>
+                </span>
+              </label>
+              <p className="text-xs text-slate-500">
+                {data.registration_changed_in_app ? "Set here." : `Using the server's startup default (${data.registration_default ? "open" : "closed"}, from OPENDUTY_REGISTRATION).`}
+              </p>
+            </div>
+
+            <div className="space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+              <label className="flex items-start gap-3 text-sm">
+                <input type="checkbox" className="mt-1" checked={data.registration_verify_email} disabled={busy || (!data.can_verify_email && !data.registration_verify_email)}
+                  onChange={(e) => void save({ registration_verify_email: e.target.checked }, e.target.checked ? "New accounts must confirm their email" : "Email confirmation is off")} />
+                <span>
+                  <span className="font-medium">New accounts must confirm their email address</span>
+                  <span className="block text-slate-600 dark:text-slate-400">
+                    They get a link by email and cannot sign in until they open it. Turn this on before opening registration to the internet.
+                    {!data.can_verify_email && " It needs OPENDUTY_SIGNING_SECRET on the server, which is not set."}
+                  </span>
+                </span>
+              </label>
+              {data.registration_verify_email && (
+                <p className="text-xs text-amber-700 dark:text-amber-400">
+                  The link goes out by email, so email delivery must work. Register a test account before relying on it: if mail is not set up, nobody new can finish signing up.
+                </p>
+              )}
+            </div>
+
+            <form className="space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800" onSubmit={async (e) => {
+              e.preventDefault();
+              const list = (domains ?? data.blocked_domains.join("\n")).split(/[\s,]+/).filter(Boolean);
+              if (await save({ blocked_domains: list }, "Blocked domains saved")) setDomains(null);
+            }}>
+              <Field label="Blocked email domains" hint="One per line, such as mailinator.com. A domain also blocks its subdomains. Use it for disposable-mail services.">
+                {(id) => <Textarea id={id} rows={3} spellCheck={false} value={domains ?? data.blocked_domains.join("\n")} onChange={(e) => setDomains(e.target.value)} />}
+              </Field>
+              {data.blocked_domains_from_server.length > 0 && (
+                <p className="text-xs text-slate-500">Also blocked by the server&apos;s settings: {data.blocked_domains_from_server.join(", ")}.</p>
+              )}
+              <Button type="submit" size="sm" loading={busy} disabled={domains === null}>Save domains</Button>
+            </form>
+
+            <form className="space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800" onSubmit={async (e) => {
+              e.preventDefault();
+              const out: Record<string, number | null> = {};
+              for (const k of data.quota_keys) {
+                const raw = (quotas[k] ?? (data.default_quotas[k] == null ? "" : String(data.default_quotas[k]))).trim();
+                out[k] = raw === "" ? null : Number(raw);
+                if (out[k] !== null && !Number.isInteger(out[k])) { setFormErr(new Error(`${quotaLabels[k] ?? k}: enter a whole number, or leave it empty for no limit`)); return; }
+              }
+              if (await save({ default_quotas: out }, "Default limits saved")) setQuotas({});
+            }}>
+              <p className="text-sm font-medium">Limits for new organizations</p>
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                Each new account&apos;s organization starts with these. Empty means no limit. Organizations that already exist are not changed.
+              </p>
+              <div className="grid grid-cols-3 gap-3">
+                {data.quota_keys.map((k) => (
+                  <Field key={k} label={quotaLabels[k] ?? k}>
+                    {(id) => <Input id={id} inputMode="numeric" placeholder="No limit" value={quotas[k] ?? (data.default_quotas[k] == null ? "" : String(data.default_quotas[k]))} onChange={(e) => setQuotas({ ...quotas, [k]: e.target.value })} />}
+                  </Field>
+                ))}
+              </div>
+              <Button type="submit" size="sm" loading={busy}>Save limits</Button>
+            </form>
+
+            {data.captcha && <p className="border-t border-slate-200 pt-4 text-xs text-slate-500 dark:border-slate-800">A captcha check is configured on the server: sign-up needs a token it accepts.</p>}
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+type Admin = { id: string; email: string; name: string };
+
+/** The people who run this installation, named by email. Shown only to them. */
+function AdministratorsCard() {
+  const toast = useToast();
+  const { data, error, mutate } = useSWR<{ admins: Admin[] }>("/instance/admins", fetcher);
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  async function change(address: string, admin: boolean) {
+    setBusy(true);
+    setErr(null);
+    try {
+      await mutate(await api<{ admins: Admin[] }>("PUT", "/instance/admins", { email: address, admin }), { revalidate: false });
+      toast(admin ? "Administrator added" : "Administrator removed");
+      if (admin) setEmail("");
+    } catch (x) {
+      setErr(x);
     } finally {
       setBusy(false);
     }
   }
   return (
     <Card>
-      <CardHeader title="Registration" subtitle="Whether visitors can create their own account and organization from the sign-in screen. This applies to the whole installation." />
+      <CardHeader title="Administrators" subtitle="The people who run this installation. They can change the settings above for everyone. This is separate from owning an organization." />
       <div className="space-y-3 p-4">
         {error ? <ErrorNote error={error} /> : !data ? <Spinner /> : (
           <>
-            <label className="flex items-start gap-3 text-sm">
-              <input type="checkbox" className="mt-1" checked={data.registration_open} disabled={busy} onChange={(e) => void set(e.target.checked)} />
-              <span>
-                <span className="font-medium">Anyone can register</span>
-                <span className="block text-slate-600 dark:text-slate-400">
-                  {data.registration_open
-                    ? "A \"Create an account\" link shows on the sign-in screen. Each new account gets an organization of its own and cannot see anyone else's."
-                    : "Registration is closed. People can still be added by an administrator or by single sign-on."}
-                </span>
-              </span>
-            </label>
-            <p className="text-xs text-slate-500">
-              {data.registration_changed_in_app ? "Set here." : `Using the server's startup default (${data.registration_default ? "open" : "closed"}, from OPENDUTY_REGISTRATION).`}
-            </p>
+            {err !== null && <ErrorNote error={err} />}
+            <ul className="divide-y divide-slate-200 text-sm dark:divide-slate-800">
+              {data.admins.map((a) => (
+                <li key={a.id} className="flex items-center justify-between gap-3 py-2">
+                  <span><span className="font-medium">{a.name}</span> <span className="text-slate-600 dark:text-slate-400">{a.email}</span></span>
+                  <Button type="button" size="sm" variant="ghost" disabled={busy || data.admins.length < 2} title={data.admins.length < 2 ? "An installation needs at least one administrator" : undefined} onClick={() => void change(a.email, false)}>Remove</Button>
+                </li>
+              ))}
+            </ul>
+            <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); if (email.trim()) void change(email.trim(), true); }}>
+              <Field label="Add by email" hint="They must already have an account.">
+                {(id) => <Input id={id} type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} />}
+              </Field>
+              <Button type="submit" size="sm" loading={busy} disabled={!email.trim()}>Add</Button>
+            </form>
           </>
         )}
       </div>

@@ -7,7 +7,7 @@ import useSWR from "swr";
 import { Button, ErrorNote, Field, Input, Spinner } from "@/components/ui";
 import { fetcher } from "@/lib/api";
 import type { AuthConfig } from "@/lib/api";
-import { register } from "@/lib/auth";
+import { register, resendVerification } from "@/lib/auth";
 
 export default function Register() {
   const router = useRouter();
@@ -15,6 +15,9 @@ export default function Register() {
   const [v, setV] = useState({ name: "", email: "", password: "", organization: "" });
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  // Set once the account exists but its address still has to be confirmed: nobody is signed in yet.
+  const [confirmEmail, setConfirmEmail] = useState<string | null>(null);
+  const [resent, setResent] = useState(false);
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
 
   async function submit(e: React.FormEvent) {
@@ -22,8 +25,23 @@ export default function Register() {
     setBusy(true);
     setErr(null);
     try {
-      await register(v);
-      router.replace("/incidents/");
+      const pending = await register(v);
+      if (pending) setConfirmEmail(pending.confirmEmail);
+      else router.replace("/incidents/");
+    } catch (x) {
+      setErr(x);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resend() {
+    if (!confirmEmail) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await resendVerification(confirmEmail);
+      setResent(true);
     } catch (x) {
       setErr(x);
     } finally {
@@ -38,7 +56,20 @@ export default function Register() {
           <p aria-hidden className="font-mono text-3xl font-black tracking-tight text-brand-600 dark:text-brand-500">OPENDUTY</p>
           <h1 className="mt-2 text-sm text-slate-500 dark:text-slate-400">Create your account</h1>
         </div>
-        {!cfg && !cfgError ? (
+        {confirmEmail ? (
+          <div className="space-y-3 text-sm" role="status">
+            <p className="font-medium">Check your email</p>
+            <p className="text-slate-600 dark:text-slate-400">
+              We sent a link to <span className="font-medium text-slate-900 dark:text-slate-100">{confirmEmail}</span>. Open it to confirm your address, then sign in. Until then the account cannot be used.
+            </p>
+            {err !== null && <ErrorNote error={err} />}
+            {resent && <p className="text-slate-600 dark:text-slate-400">If that address is waiting to be confirmed, we sent the link again.</p>}
+            <div className="flex items-center gap-3">
+              <Button type="button" size="sm" variant="ghost" loading={busy} onClick={() => void resend()}>Send the link again</Button>
+              <Link href="/login/" className="font-medium text-brand-700 underline dark:text-brand-400">Go to sign in</Link>
+            </div>
+          </div>
+        ) : !cfg && !cfgError ? (
           <Spinner />
         ) : !cfg?.registration ? (
           <div className="space-y-3 text-sm" role="status">

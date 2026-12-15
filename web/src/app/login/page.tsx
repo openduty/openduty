@@ -7,7 +7,7 @@ import useSWR from "swr";
 import { Button, ErrorNote, Field, Input } from "@/components/ui";
 import { ApiError, fetcher } from "@/lib/api";
 import type { AuthConfig } from "@/lib/api";
-import { exchangeSso, signIn, signInSecondStep } from "@/lib/auth";
+import { exchangeSso, resendVerification, signIn, signInSecondStep } from "@/lib/auth";
 import { safeNext } from "@/lib/signin";
 
 // Only fixed texts are shown for sign-in errors, never anything from the address.
@@ -36,6 +36,10 @@ function LoginForm() {
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [exchangeFailed, setExchangeFailed] = useState(false);
+  // The password was right but the address is not confirmed yet: offer the link again. Kept apart from the error so
+  // sending it does not clear the very thing that offered it.
+  const [needsConfirm, setNeedsConfirm] = useState(false);
+  const [resent, setResent] = useState(false);
   // The address is not known to the static render, so it is read as an external store.
   const search = useSyncExternalStore(() => () => {}, () => window.location.search, () => "");
   const q = new URLSearchParams(search);
@@ -56,14 +60,29 @@ function LoginForm() {
     setBusy(true);
     setErr(null);
     setDismissed(true);
+    setNeedsConfirm(false);
+    setResent(false);
     try {
       await fn();
     } catch (e) {
+      if (e instanceof ApiError && e.code === "email_unverified") setNeedsConfirm(true);
       // An expired challenge or a locked account sends the person back to the right place.
       if (e instanceof ApiError && e.status === 401 && challenge && /expired|start again/i.test(e.message)) {
         setChallenge(null);
         setCode("");
       }
+      setErr(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resend() {
+    setBusy(true);
+    try {
+      await resendVerification(email);
+      setResent(true);
+    } catch (e) {
       setErr(e);
     } finally {
       setBusy(false);
@@ -102,6 +121,15 @@ function LoginForm() {
         </div>
         {notice && <p role="alert" className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">{notice}</p>}
         {err !== null && <ErrorNote error={err} />}
+        {needsConfirm && !challenge && (
+          <div className="space-y-2 text-sm">
+            {resent ? (
+              <p className="text-slate-600 dark:text-slate-400">If that address is waiting to be confirmed, we sent the link again. It can take a minute to arrive.</p>
+            ) : (
+              <Button type="button" size="sm" variant="ghost" loading={busy} onClick={() => void resend()}>Send the confirmation link again</Button>
+            )}
+          </div>
+        )}
         {returning ? (
           <p className="text-sm text-slate-500">Signing you in…</p>
         ) : challenge ? (

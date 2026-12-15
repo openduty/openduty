@@ -27,33 +27,117 @@ sign-on. To run OpenDuty as a hosted service where anyone can sign up, turn regi
 
 - **At startup:** set `OPENDUTY_REGISTRATION=open` (anything else, or nothing, means closed). This is only the starting
   value.
-- **In the app:** the people who run the installation see a **Registration** card under **My settings**. Switching it
-  there is stored in the database and wins over the startup value, in both directions, until it is changed again. Those
-  people are the **owners of the default organization**, which is the one created on first start (the account made from
-  `OPENDUTY_ADMIN_EMAIL`). An ordinary organization owner, a responder, and any agent token cannot see or change it.
+- **In the app:** the installation's administrators see a **Registration** card under **My settings**. Switching it
+  there is stored in the database and wins over the startup value, in both directions, until it is changed again. An
+  ordinary organization owner, a responder, and any agent token cannot see or change it. Who the administrators are is
+  described under [Administrators](#administrators-of-the-installation).
 
 When it is on, the sign-in screen shows **Create an account** and `/app/register/` takes a name, an email address, a
 password (8 to 200 characters) and an optional organization name. One transaction creates the person, a new organization
-and their ownership of it, then signs them in. Each person gets an organization of their own: they cannot see or reach
-anyone else's, and nobody else can see theirs. The email address is stored in lower case, and a second sign-up with an
-address that exists (in any letter case) is refused without creating anything. Registration is off whenever password
-sign-in is off (single sign-on only).
+and their ownership of it, gives that organization the default limits (below), then signs them in. Each person gets an
+organization of their own: they cannot see or reach anyone else's, and nobody else can see theirs. The email address is
+stored in lower case, and a second sign-up with an address that exists (in any letter case) is refused without creating
+anything. Registration is off whenever password sign-in is off (single sign-on only).
 
-API: `POST /api/v1/auth/register` (`name`, `email`, `password`, optional `organization`) returns a session like sign-in
-does; `GET`/`PUT /api/v1/instance/settings` (`registration_open`) is for the installation's administrators. Closed
-registration answers `403` with code `registration_closed`. `GET /api/v1/auth/config` reports `registration`.
+API: `POST /api/v1/auth/register` (`name`, `email`, `password`, optional `organization`, optional `captcha_token`)
+returns a session like sign-in does, or `202` when the address has to be confirmed first (below).
+`GET`/`PUT /api/v1/instance/settings` is for the installation's administrators. Closed registration answers `403` with
+code `registration_closed`. `GET /api/v1/auth/config` reports `registration`, `registration_requires_verification` and,
+when a captcha is configured, `captcha` with its `site_key`.
 
-What it does not do yet, and what to do about it:
+Before you open registration to people you do not know, turn on **email confirmation**, set **limits for new
+organizations**, and set `OPENDUTY_TRUST_PROXY_HEADERS=true` if a reverse proxy is in front. Each is below.
 
-- **No email verification.** Anyone can sign up with any address, including one that is not theirs. If you open
-  registration to the internet, put it behind something that checks (a captcha or an invitation step at your proxy) or
-  accept that risk. Verification needs email delivery to be set up first.
-- **A small limit per address.** Five sign-up attempts a minute from one network address, kept in memory in each server
-  process. It sees the address that connects to OpenDuty: behind a reverse proxy that is the proxy, so everyone shares
-  the limit; apply the real limit at the proxy.
-- **New organizations start with no quotas.** Quotas are per organization and absent means unlimited, and nothing sets
-  them at sign-up. Decide how to limit new organizations before you open registration to people you do not know.
-- The older plain pages (`OPENDUTY_CLASSIC_UI=true`) have no sign-up form.
+### Email confirmation
+
+With **New accounts must confirm their email address** on (a switch in the Registration card, or
+`OPENDUTY_REGISTRATION_VERIFY_EMAIL=true` as the startup value), registering creates the account but signs nobody in.
+The person gets a message with a link; opening it shows a button, and pressing the button confirms the address. Until
+then **no way of signing in works**: not the password, not two-factor, not single sign-on, because the database
+refuses to start a session for an account that is waiting. A wrong password still answers "invalid credentials", and the
+"address not confirmed" answer comes only after the password is right, so it cannot be used to find out which addresses
+have accounts.
+
+- **It needs email to work.** The link is sent by the delivery worker (`openduty-notify`) over the same email
+  channel as pages, so SMTP must be set up (see [notifications](notifications.md)) and `OPENDUTY_SIGNING_SECRET` must
+  be set on **both** core and notify. Without the secret the switch cannot be turned on (`signing_secret_missing`), and a
+  startup default that asks for it answers sign-up with `verification_unavailable` instead of creating an account nobody
+  could finish. With the secret but no working mail, people can register but never confirm: **register a test account
+  before you rely on it.**
+- The link is signed, never expires, and can only confirm that one account. A link from a status page subscription
+  cannot confirm an account, and the reverse. Opening a link twice is harmless.
+- A person who lost the message can ask for it again from the register or sign-in screen
+  (`POST /api/v1/auth/verify/resend`). The answer is the same whether or not the address is waiting, and it is limited
+  to three messages per address a day, so one address cannot be mail-bombed.
+- Accounts that already exist, invited people, and single sign-on accounts are not affected. Only accounts that
+  registered themselves while this was on are held back.
+
+### Limits on sign-up
+
+Sign-up attempts are counted **in the database**, so every server process shares one count and a restart does not
+reset it: five a minute and forty a day from one client address. Sign-up, resending, and confirming each have their own
+limit (`429` with `Retry-After`). Only a keyed hash of the client address (or email address) is stored, never the value,
+and rows older than a day are deleted as new ones arrive.
+
+Which address is "the client" matters behind a reverse proxy, where every connection comes from the proxy. Set
+`OPENDUTY_TRUST_PROXY_HEADERS=true` **only** when a proxy you control sets `X-Forwarded-For`: the **last** entry of that
+header is used, which is the one your proxy added, so a client cannot choose its own address by sending the header
+itself. Without it the header is ignored. IPv6 clients are counted by `/64`. This is the same rule the status page
+subscription form uses.
+
+### Limits for new organizations (quotas)
+
+The operator sets default limits in the Registration card (or `PUT /api/v1/instance/settings` with
+`default_quotas`): the number of **services**, **checks** and **people** a new organization may have. Empty means no
+limit. Each new organization gets a copy when it is created, and organizations that already exist are never changed.
+
+The limits are enforced where the rows are written, in the database, so the API, an import and a provider cannot skip
+them. A request over a limit answers `403` with code `quota_exceeded`. A limit set below what an organization already
+has stops it adding more and removes nothing. Per-organization limits are set by an administrator with
+`PUT /api/v1/instance/orgs/{id}/quota` (`{"services": 20, "checks": null}`: a number sets it, `null` removes it) and read
+with `GET` on the same path. An organization's own people can see that they hit a limit but cannot change it. Only
+services, checks and people are limited. Status pages, agents, hosted checks (which have their own fixed caps) and
+everything else are not.
+
+### Blocking email domains, and a captcha
+
+Optional, for people who do not want throwaway addresses or bots:
+
+- **Blocked domains.** A list in the Registration card (or `blocked_domains` in the settings API), plus
+  `OPENDUTY_REGISTRATION_BLOCKED_DOMAINS` (comma or space separated) from the server. A domain also blocks its
+  subdomains. Sign-up from one answers `400` with code `email_domain_blocked`. There is no built-in list of
+  disposable-mail services: such lists go out of date, so you supply yours.
+- **Captcha.** Set `OPENDUTY_REGISTRATION_CAPTCHA_VERIFY_URL` and `OPENDUTY_REGISTRATION_CAPTCHA_SECRET` (and
+  `OPENDUTY_REGISTRATION_CAPTCHA_SITE_KEY` for clients) and sign-up must carry a `captcha_token` the service accepts. It
+  speaks the verification call that Cloudflare Turnstile, hCaptcha and reCAPTCHA share (the secret and the token posted
+  as a form, `{"success": true}` back). The URL must be `https` (`http` only for localhost). If the service is down,
+  nobody can register (`503`, `captcha_unavailable`): an outage does not switch the check off. **This is the server
+  side only.** The sign-up page in the app does not draw a widget; the site key is in `/api/v1/auth/config` for a front
+  end that does, or put the check at your proxy.
+
+### Administrators of the installation
+
+The people who run the installation are **named**, not inferred. Each is a person with an account, listed under
+**Administrators** in the Registration area, or with `GET`/`PUT /api/v1/instance/admins` (`{"email": "...", "admin":
+true}`). They need not belong to any organization. The first owner made from `OPENDUTY_ADMIN_EMAIL` is one. On an
+installation upgraded from before this existed, everyone who owned the organization called `default` was made an
+administrator once, and nothing depends on that organization afterwards. The last administrator cannot be removed
+(`409`, `last_admin`), so the installation cannot be left with nobody who can change these settings.
+
+### On the older plain pages
+
+The older pages (`OPENDUTY_CLASSIC_UI=true`) have no sign-up form of their own. When registration is open their sign-in
+page links to **Create an account** in the app, and says to confirm the address first when that is why a sign-in was
+refused.
+
+### What has and has not been tested
+
+Tested against a real database: the confirmation flow and the refusal on every path that starts a session, the shared and
+proxy-aware limit (including a second server process), the blocklist, the captcha hook against a local stand-in service,
+administrators and the last-administrator rule, default and per-organization quotas on services, checks and people, the
+delivery message (address and link read at send time, never stored on the queue), and the new screens in a browser.
+**Not tested:** delivery through a real mail server, a real captcha service, or many servers behind a real proxy and
+load balancer. The confirmation email is only as reliable as your SMTP.
 
 ## Two-factor
 
