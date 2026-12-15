@@ -53,6 +53,14 @@ func FromEnv(cfg Config) map[string]Notifier {
 	if a := os.Getenv("OPENDUTY_SMTP_ADDR"); a != "" {
 		add(SMTP{Addr: a, From: os.Getenv("OPENDUTY_SMTP_FROM"), Username: os.Getenv("OPENDUTY_SMTP_USER"), Password: os.Getenv("OPENDUTY_SMTP_PASSWORD")})
 	}
+	// The same kind over HTTPS, for hosts that block SMTP ports. SMTP wins when both are set: one provider owns a kind.
+	if acc, tok := os.Getenv("OPENDUTY_CLOUDFLARE_EMAIL_ACCOUNT_ID"), os.Getenv("OPENDUTY_CLOUDFLARE_EMAIL_API_TOKEN"); acc != "" && tok != "" && n["email"] == nil {
+		from := os.Getenv("OPENDUTY_EMAIL_FROM")
+		if from == "" {
+			from = os.Getenv("OPENDUTY_SMTP_FROM")
+		}
+		add(CloudflareEmail{Cfg: cfg, Account: acc, Token: tok, From: from, APIBase: os.Getenv("OPENDUTY_CLOUDFLARE_API_BASE")})
+	}
 	if rc, err := relay.ClientFromEnv(); err == nil && rc != nil {
 		add(Push{Client: rc})
 	}

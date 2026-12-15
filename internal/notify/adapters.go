@@ -247,6 +247,30 @@ func redact(err error, secret string) error {
 	return fmt.Errorf("%s", msg)
 }
 
+// emailContent is what every email adapter sends: a one-line subject, the plain-text body, and the one-click
+// unsubscribe address (empty when the message has none or it could not be placed safely in a header).
+func emailContent(d Delivery) (subject, text, unsub string) {
+	m := d.Message
+	oneLine := strings.NewReplacer("\r", " ", "\n", " ")
+	subject = oneLine.Replace(fmt.Sprintf("[OpenDuty %s] %s", strings.ToUpper(m.Urgency), m.Title))
+	if m.Subject != "" {
+		subject = oneLine.Replace(m.Subject)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\r\n\r\nView: %s\r\n", m.Body, m.ViewURL)
+	if m.AckURL != "" {
+		fmt.Fprintf(&b, "Acknowledge: %s\r\nSnooze 1h: %s\r\nResolve: %s\r\n", m.AckURL, m.Snooze1hURL, m.ResolveURL)
+	}
+	if u := m.UnsubscribeURL; u != "" && !strings.ContainsAny(u, "\r\n<>") {
+		unsub = u
+	}
+	return subject, b.String(), unsub
+}
+
+func validEmailAddress(a string) bool {
+	return !strings.ContainsAny(a, "\r\n,;<>") && strings.Contains(a, "@")
+}
+
 // ---- SMTP (contact kind "email") ----
 
 type SMTP struct {
@@ -260,25 +284,18 @@ func (s SMTP) Send(ctx context.Context, d Delivery) (string, error) {
 	if s.Addr == "" || s.From == "" {
 		return "", Permanent{fmt.Errorf("SMTP is not configured")}
 	}
-	if strings.ContainsAny(d.Address, "\r\n,;<>") || !strings.Contains(d.Address, "@") {
+	if !validEmailAddress(d.Address) {
 		return "", Permanent{fmt.Errorf("invalid email address")}
 	}
-	m := d.Message
-	subject := strings.NewReplacer("\r", " ", "\n", " ").Replace(fmt.Sprintf("[OpenDuty %s] %s", strings.ToUpper(m.Urgency), m.Title))
-	if m.Subject != "" {
-		subject = strings.NewReplacer("\r", " ", "\n", " ").Replace(m.Subject)
-	}
+	subject, text, unsub := emailContent(d)
 	var b strings.Builder
 	fmt.Fprintf(&b, "From: %s\r\nTo: %s\r\nSubject: %s\r\n", s.From, d.Address, subject)
-	if u := m.UnsubscribeURL; u != "" && !strings.ContainsAny(u, "\r\n<>") {
+	if unsub != "" {
 		// One-click unsubscribe (RFC 8058): the mail client can POST to this address by itself.
-		fmt.Fprintf(&b, "List-Unsubscribe: <%s>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n", u)
+		fmt.Fprintf(&b, "List-Unsubscribe: <%s>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n", unsub)
 	}
 	fmt.Fprintf(&b, "Content-Type: text/plain; charset=utf-8\r\n\r\n")
-	fmt.Fprintf(&b, "%s\r\n\r\nView: %s\r\n", m.Body, m.ViewURL)
-	if m.AckURL != "" {
-		fmt.Fprintf(&b, "Acknowledge: %s\r\nSnooze 1h: %s\r\nResolve: %s\r\n", m.AckURL, m.Snooze1hURL, m.ResolveURL)
-	}
+	b.WriteString(text)
 	var auth smtp.Auth
 	if s.Username != "" {
 		host := s.Addr

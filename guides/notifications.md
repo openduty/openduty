@@ -102,7 +102,14 @@ Set `OPENDUTY_SMTP_ADDR` (`host:port`), `OPENDUTY_SMTP_FROM`, and, if the server
 server offers it. The server certificate is always checked against the host name. The same settings send page emails,
 sign-up confirmation links and status page notices.
 
-Cloudflare Email Service (beta) works this way: `OPENDUTY_SMTP_ADDR=smtp.mx.cloudflare.net:465`, user `api_token`, password
-a Cloudflare API token with the Email Sending: Edit permission, and `OPENDUTY_SMTP_FROM` an address on a domain you have
-onboarded under Email Service in the Cloudflare dashboard. Tested here against a fake TLS server, not yet against
-Cloudflare itself.
+Cloudflare Email Service (beta) can be used two ways.
+
+- **HTTPS API (works where SMTP ports are blocked, which many clouds do by default).** Set
+  `OPENDUTY_CLOUDFLARE_EMAIL_ACCOUNT_ID`, `OPENDUTY_CLOUDFLARE_EMAIL_API_TOKEN` (a token with the Email Sending
+  permission) and `OPENDUTY_EMAIL_FROM` (an address on a domain you have onboarded under Email Service in the dashboard).
+  It uses outbound HTTPS only. If `OPENDUTY_SMTP_ADDR` is also set, SMTP is used instead: one provider owns email.
+- **SMTP.** `OPENDUTY_SMTP_ADDR=smtp.mx.cloudflare.net:465`, user `api_token`, password the same kind of token.
+
+Set the variables on both the core and `openduty-notify`. A `200` from the API means Cloudflare accepted the message,
+not that it arrived: a message can still be rejected as spam afterwards, which shows only in Cloudflare's activity log.
+Tested here against a fake server for each; see the testing guide for what has been run against Cloudflare itself.
