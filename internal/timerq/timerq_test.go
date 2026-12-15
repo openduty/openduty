@@ -380,3 +380,57 @@ func TestListenWakesIdleWorker(t *testing.T) {
 		t.Fatal("LISTEN did not wake the worker (poll interval is 1h)")
 	}
 }
+
+func TestEscalationRunsWhileEnrichmentBlocked(t *testing.T) {
+	e := setup(t)
+	org := newOrg(t, e)
+	ctx, cancel := context.WithCancel(t.Context())
+	entered, ran := make(chan struct{}, 10), make(chan struct{}, 1)
+	w := Worker{ID: "test", Store: e.store, ClaimPool: e.claim, Poll: 10 * time.Millisecond, Handlers: map[string]Handler{
+		"enrich": func(ctx context.Context, h Handle) (Outcome, error) {
+			entered <- struct{}{}
+			<-ctx.Done()
+			return Done, ctx.Err()
+		},
+		"escalate": func(ctx context.Context, h Handle) (Outcome, error) { ran <- struct{}{}; return Done, nil },
+	}}
+	for range 8 {
+		schedule(t, e, org, Spec{Kind: "enrich", DueAt: time.Now()})
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); w.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no enrichment")
+	}
+	schedule(t, e, org, Spec{Kind: "escalate", DueAt: time.Now()})
+	select {
+	case <-ran:
+	case <-time.After(time.Second):
+		t.Fatal("escalation waited for enrichment")
+	}
+}
+
+func TestSlowJobRenewsUntilHandlerReturns(t *testing.T) {
+	e := setup(t)
+	org := newOrg(t, e)
+	schedule(t, e, org, Spec{Kind: "slow", DueAt: time.Now()})
+	w := Worker{ID: "a", Store: e.store, ClaimPool: e.claim, Lease: 300 * time.Millisecond, Handlers: map[string]Handler{
+		"slow": WithRenewal(func(ctx context.Context, h Handle) (Outcome, error) {
+			time.Sleep(650 * time.Millisecond)
+			rows, err := Claim(ctx, e.claim, "b", 1, time.Minute)
+			if err != nil || len(rows) != 0 {
+				t.Errorf("reclaimed live job: %v %v", rows, err)
+			}
+			return Done, nil
+		}, 3*time.Second),
+	}}
+	if n, err := w.RunOnce(t.Context()); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if st, err := GetStats(t.Context(), e.app); err != nil || st.Depth != 0 {
+		t.Fatal(st, err)
+	}
+}

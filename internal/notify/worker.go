@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strings"
 	"time"
 
@@ -14,26 +13,31 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/openduty/openduty/internal/subtoken"
 	"github.com/openduty/openduty/internal/tenancy"
+	"github.com/openduty/openduty/internal/workqueue"
 )
 
 // Worker claims due notifications and delivers them. Any number of workers can
 // run concurrently; each row is leased with FOR UPDATE SKIP LOCKED.
 type Worker struct {
-	ID        string
-	Store     *tenancy.Store
-	ClaimPool *pgxpool.Pool
-	Notifiers map[string]Notifier
-	Cfg       Config
-	Batch     int           // default 50
-	Lease     time.Duration // default 60s
-	Poll      time.Duration // default 1s
-	ListenURL string        // optional direct URL for LISTEN wake-ups
-	Log       *slog.Logger
+	ID          string
+	Store       *tenancy.Store
+	ClaimPool   *pgxpool.Pool
+	Notifiers   map[string]Notifier
+	Cfg         Config
+	Concurrency int           // maximum jobs in flight, default 8
+	Batch       int           // optional lower cap on concurrency
+	Lease       time.Duration // default 60s
+	Poll        time.Duration // default 1s
+	ListenURL   string        // optional direct URL for LISTEN wake-ups
+	Log         *slog.Logger
 }
 
 func (w *Worker) defaults() {
-	if w.Batch == 0 {
-		w.Batch = 50
+	if w.Concurrency <= 0 {
+		w.Concurrency = 8
+	}
+	if w.Batch <= 0 {
+		w.Batch = w.Concurrency
 	}
 	if w.Lease == 0 {
 		w.Lease = 60 * time.Second
@@ -48,6 +52,19 @@ func (w *Worker) defaults() {
 
 // Claim leases up to limit due notifications. It runs as the claim role.
 func Claim(ctx context.Context, pool *pgxpool.Pool, workerID string, limit int, lease time.Duration) ([]Notification, error) {
+	return claim(ctx, pool, workerID, limit, lease, workqueue.Any)
+}
+
+func claim(ctx context.Context, pool *pgxpool.Pool, workerID string, limit int, lease time.Duration, lane workqueue.Lane) ([]Notification, error) {
+	const paging = "purpose = 'incident'"
+	filter, priority := "", "("+paging+") DESC, "
+	switch lane {
+	case workqueue.Paging:
+		filter, priority = " AND "+paging, ""
+	case workqueue.Background:
+		filter, priority = " AND NOT ("+paging+")", ""
+	}
+
 	rows, err := pool.Query(ctx, `
 		UPDATE notification
 		   SET claimed_by = $1, claimed_until = now() + make_interval(secs => $2::float8),
@@ -56,7 +73,7 @@ func Claim(ctx context.Context, pool *pgxpool.Pool, workerID string, limit int, 
 		   SELECT id FROM notification
 		    WHERE state = 'pending' AND send_after <= now()
 		      AND (claimed_until IS NULL OR claimed_until < now()) AND attempts < max_attempts
-		    ORDER BY send_after LIMIT $3
+		    `+filter+` ORDER BY `+priority+`send_after, id LIMIT $3
 		    FOR UPDATE SKIP LOCKED)
 		RETURNING id::text, org_id::text, coalesce(incident_id::text, ''), coalesce(user_id::text, ''), coalesce(contact_method_id::text, ''),
 		          kind, urgency, step_index, attempts, lease_token::text, purpose, coalesce(message, ''), coalesce(subscriber_id::text, ''), coalesce(subject, '')`, workerID, lease.Seconds(), limit)
@@ -82,33 +99,20 @@ func (w *Worker) Run(ctx context.Context) error {
 	if w.ListenURL != "" {
 		go w.listen(ctx, wake)
 	}
-	tick := time.NewTicker(w.Poll)
-	defer tick.Stop()
-	for {
-		if _, err := w.RunOnce(ctx); err != nil && ctx.Err() == nil {
-			w.Log.Error("notification batch failed", "err", err)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
-		case <-wake:
-		}
-	}
+	return w.pool().Run(ctx, wake)
 }
 
-// RunOnce claims and delivers one batch; returns the number claimed.
+func (w *Worker) pool() workqueue.Pool[Notification] {
+	return workqueue.Pool[Notification]{Slots: min(w.Batch, w.Concurrency), Poll: w.Poll, Log: w.Log,
+		Claim: func(ctx context.Context, limit int, lane workqueue.Lane) ([]Notification, error) {
+			return claim(ctx, w.ClaimPool, w.ID, limit, w.Lease, lane)
+		}, Process: w.deliver}
+}
+
+// RunOnce processes at most one wave of immediately runnable work.
 func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 	w.defaults()
-	claimed, err := Claim(ctx, w.ClaimPool, w.ID, w.Batch, w.Lease)
-	if err != nil {
-		return 0, err
-	}
-	sort.SliceStable(claimed, func(i, j int) bool { return claimed[i].OrgID < claimed[j].OrgID })
-	for _, n := range claimed {
-		w.deliver(ctx, n)
-	}
-	return len(claimed), nil
+	return w.pool().Once(ctx)
 }
 
 type prepared struct {
@@ -119,21 +123,28 @@ type prepared struct {
 
 func (w *Worker) deliver(ctx context.Context, n Notification) {
 	var p prepared
-	err := w.Store.InTenant(ctx, n.OrgID, "", func(tx tenancy.TenantTx) error {
-		var state, title, incState string
-		err := tx.QueryRow(ctx, `SELECT state FROM notification WHERE id = $1::uuid AND lease_token = $2::uuid FOR UPDATE`,
-			n.ID, n.LeaseToken).Scan(&state)
+	err := w.Store.InTenant(ctx, n.OrgID, "", func(tx tenancy.TenantTx) (err error) {
+		var title, incState string
+		var owned bool
+		err = tx.QueryRow(ctx, `SELECT true FROM notification
+			WHERE id=$1::uuid AND lease_token=$2::uuid AND state='pending' FOR UPDATE`,
+			n.ID, n.LeaseToken).Scan(&owned)
 		if errors.Is(err, pgx.ErrNoRows) {
-			p.skip = true // lease lost to another worker
+			p.skip = true // cancelled or reclaimed
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if state != "pending" { // cancelled by an ack/resolve after we claimed it
-			p.skip = true
-			return nil
-		}
+		// Hold the row lock through preparation. Start the send lease just
+		// before commit, so slow lookups do not consume the adapter's time.
+		defer func() {
+			if err == nil && !p.skip {
+				_, err = tx.Exec(ctx, `UPDATE notification
+					SET claimed_until=clock_timestamp()+make_interval(secs=>$2::float8)
+					WHERE id=$1::uuid`, n.ID, w.Lease.Seconds())
+			}
+		}()
 		switch n.Purpose {
 		case PurposeShiftReminder:
 			return w.prepareReminder(ctx, tx, n, &p)
@@ -190,8 +201,10 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 		w.finish(ctx, n, "", Permanent{errors.New(p.failed)})
 		return
 	}
+	sctx, cancel := context.WithTimeout(ctx, min(30*time.Second, w.Lease*3/4))
+	defer cancel()
 	if (n.Purpose == PurposeStatusConfirm || n.Purpose == PurposeStatusUpdate) && (n.Kind == "slack" || n.Kind == "webhook") {
-		ref, err := sendStatusHook(ctx, p.d, subscriberClient)
+		ref, err := sendStatusHook(sctx, p.d, subscriberClient)
 		w.finish(ctx, n, ref, err)
 		return
 	}
@@ -200,9 +213,8 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 		w.finish(ctx, n, "", Permanent{fmt.Errorf("no adapter for contact kind %q", n.Kind)})
 		return
 	}
-	sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+
 	ref, sendErr := nf.Send(sctx, p.d)
-	cancel()
 	w.finish(ctx, n, ref, sendErr)
 }
 
@@ -225,7 +237,7 @@ func (w *Worker) finish(ctx context.Context, n Notification, ref string, sendErr
 		var perm Permanent
 		permanent := errors.As(sendErr, &perm)
 		var maxed bool
-		if err := tx.QueryRow(ctx, `SELECT attempts >= max_attempts FROM notification WHERE id = $1::uuid AND lease_token = $2::uuid`,
+		if err := tx.QueryRow(ctx, `SELECT attempts >= max_attempts FROM notification WHERE id = $1::uuid AND lease_token = $2::uuid AND state = 'pending' FOR UPDATE`,
 			n.ID, n.LeaseToken).Scan(&maxed); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
@@ -476,13 +488,13 @@ func (w *Worker) listen(ctx context.Context, wake chan<- struct{}) {
 
 // Stats are the delivery-queue gauges for /metrics and the dashboard.
 type Stats struct {
-	Pending, DueUnclaimed, Failed int64
-	OldestDueAgeSeconds           float64
-	LastDeliveredAt               *time.Time
+	Pending, DueUnclaimed, Failed, Stranded int64
+	OldestDueAgeSeconds                     float64
+	LastDeliveredAt                         *time.Time
 }
 
 func GetStats(ctx context.Context, appPool *pgxpool.Pool) (s Stats, err error) {
-	err = appPool.QueryRow(ctx, `SELECT depth, due_unclaimed, oldest_due_age_seconds, failed, last_delivered_at FROM notification_stats()`).
-		Scan(&s.Pending, &s.DueUnclaimed, &s.OldestDueAgeSeconds, &s.Failed, &s.LastDeliveredAt)
+	err = appPool.QueryRow(ctx, `SELECT depth, due_unclaimed, oldest_due_age_seconds, failed, last_delivered_at, stranded_notifications() FROM notification_stats()`).
+		Scan(&s.Pending, &s.DueUnclaimed, &s.OldestDueAgeSeconds, &s.Failed, &s.LastDeliveredAt, &s.Stranded)
 	return
 }

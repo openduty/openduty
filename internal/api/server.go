@@ -38,10 +38,12 @@ type Server struct {
 	// EventPoll is how often an open event stream looks for new events; a second when zero.
 	EventPoll time.Duration
 
-	Store  *tenancy.Store
-	Engine *incident.Engine
-	Signer ackurl.Signer
-	Log    *slog.Logger
+	Store       *tenancy.Store
+	PingStore   *tenancy.Store
+	PingTimeout time.Duration
+	Engine      *incident.Engine
+	Signer      ackurl.Signer
+	Log         *slog.Logger
 
 	// Push is the relay client (nil = push not configured).
 	Push *relay.Client

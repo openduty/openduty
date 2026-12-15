@@ -28,6 +28,8 @@ cp -R out/. "$ROOT/internal/ui/dist/"
 (cd "$ROOT" && go build -o "$W/openduty" ./cmd/openduty)
 find "$ROOT/internal/ui/dist" -mindepth 1 ! -name placeholder.html -delete
 U() { echo "postgres://openduty_$1:$2@$HP/$DB"; }
+# The browser matrix repeatedly signs in as the same seeded accounts from loopback.
+OPENDUTY_LOGIN_ACCOUNT_PER_MINUTE=1000 OPENDUTY_LOGIN_CLIENT_PER_MINUTE=3000 \
 OPENDUTY_OWNER_DATABASE_URL=$(U owner ownerpw) OPENDUTY_DATABASE_URL=$(U app apppw) OPENDUTY_CLAIM_DATABASE_URL=$(U claim claimpw) \
 OPENDUTY_GRPC_LISTEN=127.0.0.1:$((PORT + 100)) OPENDUTY_LISTEN=127.0.0.1:$PORT OPENDUTY_BASE_URL=http://127.0.0.1:$PORT \
 OPENDUTY_SIGNING_SECRET=e2e-signing OPENDUTY_TELEGRAM_WEBHOOK_SECRET=e2e-tg-secret OPENDUTY_TELEGRAM_BOT_USERNAME=e2e_duty_bot OPENDUTY_ADMIN_EMAIL=admin@e2e.test OPENDUTY_ADMIN_PASSWORD=e2e-password-123 \

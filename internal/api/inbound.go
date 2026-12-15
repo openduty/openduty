@@ -112,6 +112,9 @@ func (s *Server) handleInbound(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, http.StatusUnauthorized, "invalid token")
 		return
 	}
+	if !s.allowIngest(w, r, org, svc, 1, false) {
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
 	if err != nil || len(body) > 1<<20 {
 		httpErr(w, http.StatusRequestEntityTooLarge, "payload too large")

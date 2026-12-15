@@ -91,6 +91,9 @@ func (s *Server) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 		eventsErr(w, http.StatusBadRequest, "invalid event", "Invalid routing key")
 		return
 	}
+	if !s.allowIngest(w, r, org, svc, 1, ev.EventAction != "trigger") {
+		return
+	}
 	in := incident.AlertIn{Action: ev.EventAction, Source: sourceEventsV2, DedupKey: ev.DedupKey,
 		Severity: strings.ToLower(ev.Payload.Severity), Summary: ev.Payload.Summary, Urgency: urgencyFor(ev.Payload.Severity),
 		Payload: ev.Payload.CustomDetails}
@@ -141,6 +144,9 @@ func (s *Server) handleNativeAlert(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.Action == "trigger" && a.Summary == "" {
 		httpErr(w, http.StatusBadRequest, "summary is required")
+		return
+	}
+	if !s.allowIngest(w, r, org, svc, 1, a.Action == "acknowledge" || a.Action == "resolve") {
 		return
 	}
 	urg := a.Urgency
@@ -223,6 +229,16 @@ func (s *Server) handleAlertmanager(w http.ResponseWriter, r *http.Request) {
 	}
 	var wh amWebhook
 	if !s.decode(w, r, &wh) {
+		return
+	}
+	recovery := len(wh.Alerts) > 0
+	for _, a := range wh.Alerts {
+		if a.Status != "resolved" {
+			recovery = false
+			break
+		}
+	}
+	if !s.allowIngest(w, r, org, svc, len(wh.Alerts), recovery) {
 		return
 	}
 	counts := map[string]int{}

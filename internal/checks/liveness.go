@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -76,7 +77,11 @@ func EnsureLivenessJob(ctx context.Context, tx tenancy.TenantTx) error {
 // rolls up and drops old raw data. Hourly.
 func MaintenanceHandler(st *tenancy.Store) timerq.Handler {
 	var lastPurge time.Time
+	var mu sync.Mutex
 	return func(ctx context.Context, h timerq.Handle) (timerq.Outcome, error) {
+		// A reclaimed singleton can overlap its previous handler in this process.
+		mu.Lock()
+		defer mu.Unlock()
 		if _, _, err := st.CheckMaintenance(ctx); err != nil {
 			return timerq.Done, err
 		}

@@ -8,7 +8,7 @@
 [![Issues](https://img.shields.io/github/issues/openduty/openduty)](https://github.com/openduty/openduty/issues)
 
 Self-hosted on-call and incident paging. Postgres is the only datastore and the
-only bus. Three binaries: `openduty` (API, UI, timers), `openduty-notify`
+only bus. The three primary binaries are `openduty` (API, UI, timers), `openduty-notify`
 (delivery) and `openduty-agent` (distributed checks; see [guides/agents.md](guides/agents.md); installable as a `.deb`, `.rpm` or Homebrew formula, see [guides/install.md](guides/install.md)).
 
 ![The incident list: one triggered, one acknowledged, one resolved](guides/img/incidents.png)
@@ -85,17 +85,16 @@ tokens all live in the database, so any replica serves any request.
 | Timers and notifications stall | The watchdog alarms directly (bypassing the stalled path) | `TestStalledQueueAlarmsDirectlyOnceThenRenotifiesAndRecovers` |
 | The database is unreachable | Nothing can be paged by core. The watchdog can still alarm from its last snapshot, and the self-heartbeat lets an outside service notice silence | `TestDatabaseDownStillAlarmsFromSnapshot` |
 
-What is **not** claimed or tested: Postgres failover itself (it is your
-database; use streaming replication and a failover tool, and note core simply
-resumes when the database is reachable again), multi-machine network
-partitions, and TLS termination on the load balancer. Delivery to providers is
-at-least-once: a crash after a provider accepts a message but before the
-database records it can send that one page twice, never zero times.
+Postgres failover, multi-machine network partitions and TLS termination on the
+load balancer are outside these tests. A crash after provider acceptance and
+before recording success can cause a duplicate page. A pending notification
+that loses its final lease raises a watchdog alarm and needs operator review.
 
 ## Guides
 
 The [wiki](https://github.com/openduty/openduty/wiki) is the map; these are the detail.
 
+- [Paging reliability, database sizing, rate limits and watchdog recovery](guides/paging-reliability.md)
 - [Migrating from Grafana OnCall](guides/migrate-grafana-oncall.md)
 - [Migrating from Opsgenie](guides/migrate-opsgenie.md)
 - [Using OpenSRE alongside OpenDuty](guides/opensre.md)

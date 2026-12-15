@@ -223,3 +223,70 @@ func TestThresholdsFlagShortHorizonAndStuckTimers(t *testing.T) {
 		t.Fatalf("no schedules is not a problem: %v", got)
 	}
 }
+
+func TestFallbackSkipsAutomationAndIndexGaps(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	if _, err := f.owner.Exec(ctx, "UPDATE escalation_step SET step_index=4 WHERE org_id=$1", f.org); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(ctx, "INSERT INTO escalation_step(org_id,policy_id,step_index,delay_seconds,target_kind,target_id) SELECT org_id,policy_id,0,0,'agent',gen_random_uuid() FROM escalation_step WHERE org_id=$1", f.org); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.wd.RefreshSnapshot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.wd.Snapshot().Targets) != 1 {
+		t.Fatal("missing human fallback")
+	}
+}
+
+func TestSealedSnapshotSurvivesRestart(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	path := t.TempDir() + "/snapshot"
+	key := []byte(strings.Repeat("x", 32))
+	f.wd.SnapshotPath = path
+	f.wd.SnapshotKey = key
+	if err := f.wd.RefreshSnapshot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(b), "+15557777") {
+		t.Fatal("missing or plaintext snapshot", err)
+	}
+	f.pool.Close()
+	fresh := &Watchdog{OrgID: f.org, Pool: f.pool, SnapshotPath: path, SnapshotKey: key, Notifiers: f.wd.Notifiers, Now: f.wd.Now}
+	if err := fresh.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	fresh.Check(ctx)
+	if f.rec.count() != 1 {
+		t.Fatal("did not alarm on cold restart")
+	}
+	fresh.OrgID = "other"
+	if fresh.Restore() == nil {
+		t.Fatal("wrong organization")
+	}
+	fresh.OrgID = f.org
+	fresh.SnapshotKey = []byte(strings.Repeat("z", 32))
+	if fresh.Restore() == nil {
+		t.Fatal("wrong key")
+	}
+	fresh.SnapshotKey = key
+	f.now = f.now.Add(2 * time.Hour)
+	if fresh.Restore() == nil {
+		t.Fatal("expired snapshot")
+	}
+	fresh.Check(ctx)
+	if f.rec.count() != 1 {
+		t.Fatal("stale send")
+	}
+	f.now = f.now.Add(-2 * time.Hour)
+	if err := os.WriteFile(path, b[:10], 0600); err != nil {
+		t.Fatal(err)
+	}
+	if fresh.Restore() == nil {
+		t.Fatal("accepted corrupt snapshot")
+	}
+}

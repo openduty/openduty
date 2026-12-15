@@ -32,8 +32,21 @@ func (s *Server) handlePing(kind string) http.HandlerFunc {
 			b, _ := io.ReadAll(io.LimitReader(r.Body, heartbeat.MaxBody))
 			body = string(b)
 		}
-		res, err := heartbeat.Ping(r.Context(), s.Store, s.Engine, r.PathValue("token"), kind, body)
+		store := s.PingStore
+		if store == nil {
+			store = s.Store
+		}
+		timeout := s.PingTimeout
+		if timeout <= 0 {
+			timeout = 5 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		res, err := heartbeat.Ping(ctx, store, s.Engine, r.PathValue("token"), kind, body)
 		switch {
+		case err != nil && ctx.Err() != nil:
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "ping temporarily unavailable", http.StatusServiceUnavailable)
 		case err != nil:
 			s.log().Error("ping", "err", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)

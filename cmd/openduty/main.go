@@ -10,9 +10,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/openduty/openduty/internal/relay"
-	"github.com/openduty/openduty/internal/reliability"
-	"github.com/openduty/openduty/internal/slackroom"
 	"log/slog"
 	"net"
 	"net/http"
@@ -38,9 +35,11 @@ import (
 	"github.com/openduty/openduty/internal/hosted"
 	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/investigate"
-	"github.com/openduty/openduty/internal/notify"
+	"github.com/openduty/openduty/internal/relay"
+	"github.com/openduty/openduty/internal/reliability"
 	"github.com/openduty/openduty/internal/schedule"
 	"github.com/openduty/openduty/internal/selfmon"
+	"github.com/openduty/openduty/internal/slackroom"
 	"github.com/openduty/openduty/internal/status"
 	"github.com/openduty/openduty/internal/tenancy"
 	"github.com/openduty/openduty/internal/timerq"
@@ -49,7 +48,7 @@ import (
 	"github.com/openduty/openduty/internal/watchdog"
 	"github.com/openduty/openduty/internal/web"
 	"github.com/openduty/openduty/internal/webpush"
-	"google.golang.org/grpc"
+	"github.com/openduty/openduty/internal/workqueue"
 )
 
 func main() {
@@ -71,7 +70,7 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "import" {
 		os.Exit(runImport(os.Args[2:]))
 	}
-	role := flag.String("role", "", "comma-separated roles: api,web,timer (default: all)")
+	role := flag.String("role", "", "comma-separated roles: api,web,timer,watchdog (default: api,web,timer)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	healthcheck := flag.Bool("healthcheck", false, "probe the local /healthz endpoint and exit 0/1 (for container health probes)")
 	flag.Parse()
@@ -99,10 +98,13 @@ func main() {
 }
 
 func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	log.Info("openduty starting", "version", version.Version, "roles", roles.String())
 
 	// Migrations run as the owner role, only if its URL is provided.
-	if ownerURL := os.Getenv("OPENDUTY_OWNER_DATABASE_URL"); ownerURL != "" {
+	watchdogOnly := roles.Has(core.RoleWatchdog) && !roles.Has(core.RoleTimer) && !roles.Has(core.RoleWeb) && !roles.Has(core.RoleAPI)
+	if ownerURL := os.Getenv("OPENDUTY_OWNER_DATABASE_URL"); ownerURL != "" && !watchdogOnly {
 		conn, err := connectRetry(ctx, ownerURL)
 		if err != nil {
 			return fmt.Errorf("owner connection: %w", err)
@@ -157,22 +159,25 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 	}
 	engine := &incident.Engine{Enrich: investigate.NewEnricher(invs)}
 
-	if id, err := store.EnsureDefaultOrg(ctx); err != nil {
-		return fmt.Errorf("default org: %w", err)
-	} else if id != "" {
-		log.Info("default org ready", "org", id)
-	}
-	// First-boot owner. Only acts while the default org has no members, so it
-	// cannot be used later to add accounts by editing the environment.
-	if email, pw := os.Getenv("OPENDUTY_ADMIN_EMAIL"), os.Getenv("OPENDUTY_ADMIN_PASSWORD"); email != "" && pw != "" {
-		switch created, err := store.BootstrapFirstOwner(ctx, email, pw); {
-		case err != nil:
-			return fmt.Errorf("bootstrap owner: %w", err)
-		case created:
-			log.Info("first owner created", "email_set", true)
+	// A standalone watchdog must start even when Postgres is offline.
+	if !watchdogOnly {
+		if id, err := store.EnsureDefaultOrg(ctx); err != nil {
+			return fmt.Errorf("default org: %w", err)
+		} else if id != "" {
+			log.Info("default org ready", "org", id)
 		}
-	}
+		// First-boot owner. Only acts while the default org has no members, so it
+		// cannot be used later to add accounts by editing the environment.
+		if email, pw := os.Getenv("OPENDUTY_ADMIN_EMAIL"), os.Getenv("OPENDUTY_ADMIN_PASSWORD"); email != "" && pw != "" {
+			switch created, err := store.BootstrapFirstOwner(ctx, email, pw); {
+			case err != nil:
+				return fmt.Errorf("bootstrap owner: %w", err)
+			case created:
+				log.Info("first owner created", "email_set", true)
+			}
+		}
 
+	}
 	errc := make(chan error, 4)
 	if roles.Has(core.RoleTimer) {
 		claimURL := os.Getenv("OPENDUTY_CLAIM_DATABASE_URL")
@@ -185,7 +190,20 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		}
 		defer claimPool.Close()
 		host, _ := os.Hostname()
-		w := &timerq.Worker{ID: fmt.Sprintf("%s-%d", host, os.Getpid()), Store: store, ClaimPool: claimPool,
+		slots, err := workqueue.Concurrency("OPENDUTY_TIMER_CONCURRENCY", 6)
+		if err != nil {
+			return err
+		}
+		// Handlers run inside tenant transactions. Lease renewal and maintenance
+		// need an additional connection while the transaction is still open.
+		timerPool, err := reservedPool(ctx, appURL, "OPENDUTY_TIMER_DB_CONNS", slots+2, slots+1)
+		if err != nil {
+			return err
+		}
+		defer timerPool.Close()
+		store := tenancy.NewStore(timerPool)
+		store.SetSigningSecret([]byte(os.Getenv("OPENDUTY_SIGNING_SECRET")))
+		w := &timerq.Worker{Concurrency: slots, ID: fmt.Sprintf("%s-%d", host, os.Getpid()), Store: store, ClaimPool: claimPool,
 			Handlers:  handlers(engine, store),
 			ListenURL: os.Getenv("OPENDUTY_LISTEN_DATABASE_URL"), Log: log}
 		// Partitions must exist before the first result arrives, so do not wait for the timer.
@@ -208,13 +226,17 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		go func() { errc <- w.Run(ctx) }()
 	}
 	if roles.Has(core.RoleAPI) {
+		gs, err := agentServer()
+		if err != nil {
+			return err
+		}
 		addr := env("OPENDUTY_GRPC_LISTEN", ":9090")
 		lis, err := net.Listen("tcp", addr)
 		if err != nil {
 			return fmt.Errorf("agent listener: %w", err)
 		}
-		gs := grpc.NewServer(grpc.MaxRecvMsgSize(8 << 20))
-		agentpb.RegisterAgentServer(gs, &agentsrv.Server{Store: store, Raiser: engine.Raiser(), Log: log, Secrets: secretsBox(log)})
+
+		agentpb.RegisterAgentServer(gs, &agentsrv.Server{BatchSlots: make(chan struct{}, max(1, appPool.Config().MaxConns/2)), Store: store, Raiser: engine.Raiser(), Log: log, Secrets: secretsBox(log)})
 		go func() { <-ctx.Done(); gs.GracefulStop() }()
 		go func() {
 			log.Info("agent gRPC listening", "addr", addr)
@@ -223,15 +245,23 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			}
 		}()
 	}
+	var watchdogs []*watchdog.Watchdog
 	if roles.Has(core.RoleWatchdog) {
-		org := os.Getenv("OPENDUTY_WATCHDOG_ORG_ID")
-		if org == "" {
-			return errors.New("OPENDUTY_WATCHDOG_ORG_ID is required for the watchdog role")
+		watchdogs, err = startWatchdogs(ctx, log, appPool, store)
+		if err != nil {
+			return err
 		}
-		cfg := notify.Config{BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"), BlockPrivate: os.Getenv("OPENDUTY_BLOCK_PRIVATE_NETS") == "true"}
-		wd := &watchdog.Watchdog{Pool: appPool, Store: store, OrgID: org, Notifiers: notify.FromEnv(cfg), Cfg: cfg, Log: log,
-			Thresholds: selfmon.Thresholds{StallAfter: envDuration("OPENDUTY_STALL_AFTER", time.Minute)}}
-		go func() { wd.Run(ctx); errc <- ctx.Err() }()
+	}
+	if addr := os.Getenv("OPENDUTY_WATCHDOG_HEALTH_LISTEN"); watchdogOnly && addr != "" {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /healthz", watchdogHealth(watchdogs))
+		health := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+		defer health.Close()
+		go func() {
+			if err := health.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errc <- err
+			}
+		}()
 	}
 	if u := os.Getenv("OPENDUTY_SELF_HEARTBEAT_URL"); u != "" && roles.Has(core.RoleTimer) {
 		p := &selfmon.Pinger{URL: u, Interval: envDuration("OPENDUTY_SELF_HEARTBEAT_INTERVAL", time.Minute), Pool: appPool, Log: log,
@@ -248,7 +278,17 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			secret = hex.EncodeToString(b)
 			log.Warn("OPENDUTY_SIGNING_SECRET is not set; using a random per-process secret (ack links will not survive restarts)")
 		}
-		apiSrv := &api.Server{Store: store, Engine: engine, Signer: ackurl.Signer{Secret: []byte(secret)}, Log: log,
+		pingPool, err := reservedPool(ctx, appURL, "OPENDUTY_PING_DB_CONNS", 4, 1)
+		if err != nil {
+			return err
+		}
+		defer pingPool.Close()
+		pingStore := tenancy.NewStore(pingPool)
+		pingStore.SetPingThreshold(envDuration("OPENDUTY_PING_SLOW_AFTER", 2*time.Second))
+		if err := configureBudgets(store); err != nil {
+			return err
+		}
+		apiSrv := &api.Server{PingStore: pingStore, PingTimeout: envDuration("OPENDUTY_PING_TIMEOUT", 5*time.Second), Store: store, Engine: engine, Signer: ackurl.Signer{Secret: []byte(secret)}, Log: log,
 			BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"), Secrets: secretsBox(log),
 			StatusSingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true", StatusSubscribers: os.Getenv("OPENDUTY_SIGNING_SECRET") != "", SlackRooms: slackRoomAPI() != nil,
 			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TwilioAuthToken: os.Getenv("OPENDUTY_TWILIO_AUTH_TOKEN"),
@@ -317,7 +357,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		if roles.Has(core.RoleWeb) {
 			// Exact-path UI routes take precedence over the API's catch-all.
 			mux.Handle(ui.Prefix+"/", ui.Handler())
-			(&web.Server{Store: store, Engine: engine, BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"),
+			(&web.Server{Store: store, TrustProxy: apiSrv.TrustProxy, Engine: engine, BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"),
 				DisablePasswordLogin: !sso.passwordLogin, SSOLabel: ssoLabel(sso.sso),
 				RegistrationOpen: func() bool {
 					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -329,6 +369,12 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		}
 		mux.Handle("/metrics", metricsAuth(os.Getenv("OPENDUTY_METRICS_TOKEN"), selfmon.MetricsHandler(appPool)))
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+			for _, wd := range watchdogs {
+				if !wd.Healthy() {
+					http.Error(w, "watchdog degraded", http.StatusServiceUnavailable)
+					return
+				}
+			}
 			c, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			defer cancel()
 			if err := appPool.Ping(c); err != nil {
@@ -423,6 +469,11 @@ func handlers(engine *incident.Engine, store *tenancy.Store) map[string]timerq.H
 	}
 	if api := slackRoomAPI(); api != nil {
 		h[slackroom.TimerKind] = slackroom.Handler(slackroom.Config{API: api, BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080")})
+	}
+	for _, kind := range []string{checks.TimerMaintenance, github.TimerEvidence, incident.TimerEnrich, reliability.TimerKind, schedule.ReminderKind} {
+		if handler := h[kind]; handler != nil {
+			h[kind] = timerq.WithRenewal(handler, 10*time.Minute)
+		}
 	}
 	return h
 }

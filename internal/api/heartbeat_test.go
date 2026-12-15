@@ -11,7 +11,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/openduty/openduty/internal/heartbeat"
 	"github.com/openduty/openduty/internal/investigate"
 	"github.com/openduty/openduty/internal/tenancy"
@@ -656,5 +658,38 @@ func TestOverrunDeduplicatesWhileOpenButReopensAfterAHumanResolvesIt(t *testing.
 	overrun()
 	if open, resolved := e.incidentsWithTitle(title); open != 1 || resolved != 1 {
 		t.Fatalf("a new overrun after a manual resolve must page again: open=%d resolved=%d", open, resolved)
+	}
+}
+
+func TestHeartbeatExpiryWaitsForWriteRecovery(t *testing.T) {
+	e := newEnv(t)
+	_, path := e.newHeartbeat()
+	e.store.SetPingThreshold(time.Nanosecond)
+	e.call("GET", path, "", nil, 200, nil)
+	reset := func() {
+		e.ownerExec(func(c *pgx.Conn) {
+			_, err := c.Exec(t.Context(), "UPDATE ping_pressure SET defer_until='-infinity'")
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	defer reset()
+	if err := e.store.InTenant(t.Context(), e.org, "", func(tx tenancy.TenantTx) error {
+		_, err := tx.Exec(t.Context(), "UPDATE heartbeat SET expected_by=now()-interval '1 second'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.fastForward(heartbeat.TimerKind)
+	e.drain(e.timerWorker())
+	if len(e.openIncidents()) != 0 {
+		t.Fatal("premature page")
+	}
+	reset()
+	e.fastForward(heartbeat.TimerKind)
+	e.drain(e.timerWorker())
+	if len(e.openIncidents()) != 1 {
+		t.Fatal("miss never detected")
 	}
 }

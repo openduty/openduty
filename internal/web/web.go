@@ -7,15 +7,17 @@ package web
 import (
 	"context"
 	"errors"
-	"github.com/openduty/openduty/internal/agentsrv"
-	"github.com/openduty/openduty/internal/checks"
 	"html/template"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/openduty/openduty/internal/agentsrv"
+	"github.com/openduty/openduty/internal/checks"
+	"github.com/openduty/openduty/internal/clientip"
 	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/oidcauth"
 	"github.com/openduty/openduty/internal/tenancy"
@@ -27,6 +29,7 @@ const (
 )
 
 type Server struct {
+	TrustProxy bool
 	Store      *tenancy.Store
 	Engine     *incident.Engine
 	BaseURL    string
@@ -197,6 +200,16 @@ func (s *Server) loginPost(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.DisablePasswordLogin {
 		render(w, http.StatusForbidden, "login", s.loginData(map[string]any{"Error": "Password sign-in is turned off. Use single sign-on."}))
+		return
+	}
+	wait, err := s.Store.LoginBudget(r.Context(), clientip.Of(r, s.TrustProxy), r.PostForm.Get("email"))
+	if err != nil {
+		http.Error(w, "temporarily unavailable", 503)
+		return
+	}
+	if wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(wait))
+		render(w, http.StatusTooManyRequests, "login", s.loginData(map[string]any{"Error": "Too many attempts. Try again later."}))
 		return
 	}
 	res, err := s.Store.LoginStep(r.Context(), r.PostForm.Get("email"), r.PostForm.Get("password"), s.ttl())

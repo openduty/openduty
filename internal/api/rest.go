@@ -179,6 +179,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &in) {
 		return
 	}
+	wait, err := s.Store.LoginBudget(r.Context(), s.clientAddr(r), in.Email)
+	if !budgetResponse(w, wait, err) {
+		return
+	}
 	res, err := s.Store.LoginStep(r.Context(), in.Email, in.Password, s.sessionTTL())
 	if errors.Is(err, tenancy.ErrInvalidCredentials) {
 		httpErr(w, http.StatusUnauthorized, "invalid credentials")

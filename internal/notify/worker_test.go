@@ -384,3 +384,119 @@ func (e *wenv) pool() *pgxpool.Pool {
 	e.t.Cleanup(p.Close)
 	return p
 }
+
+func TestPageClaimedBeforeEarlierReminder(t *testing.T) {
+	e := wsetup(t)
+	for range 12 {
+		e.addReminder("sms")
+	}
+	page := e.add(0, 5)
+	rows, err := Claim(t.Context(), e.claim, "priority", 1, time.Minute)
+	if err != nil || len(rows) != 1 || rows[0].ID != page {
+		t.Fatalf("expected page %s, got %v, %v", page, rows, err)
+	}
+}
+
+type blockingSender struct{ started, page chan struct{} }
+
+func (b blockingSender) Kind() string { return "sms" }
+func (b blockingSender) Send(ctx context.Context, d Delivery) (string, error) {
+	if d.Notification.Purpose == "incident" {
+		b.page <- struct{}{}
+		return "sent", nil
+	}
+	b.started <- struct{}{}
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestPageArrivingDuringBulkSend(t *testing.T) {
+	e := subSetup(t, "sms", true)
+	w := e.subWorker(true)
+	b := blockingSender{make(chan struct{}, 20), make(chan struct{}, 1)}
+	w.Notifiers["sms"] = b
+	w.Poll = 10 * time.Millisecond
+	for range 16 {
+		e.queue(PurposeStatusUpdate, "sms", "Incident update", "Investigating")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); w.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-b.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no subscriber delivery")
+	}
+	e.add(0, 5)
+	select {
+	case <-b.page:
+	case <-time.After(time.Second):
+		t.Fatal("page waited for bulk sends")
+	}
+}
+
+func TestStrandedFinalNotificationVisible(t *testing.T) {
+	e := wsetup(t)
+	id := e.add(0, 1)
+	if _, err := Claim(t.Context(), e.claim, "lost", 1, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	pool := e.pool()
+	st, err := GetStats(t.Context(), pool)
+	if err != nil || st.Stranded != 0 {
+		t.Fatal(st, err)
+	}
+	e.in(func(tx tenancy.TenantTx) error {
+		_, err := tx.Exec(t.Context(), "UPDATE notification SET claimed_until=now()-interval '1 second' WHERE id=$1", id)
+		return err
+	})
+	st, err = GetStats(t.Context(), pool)
+	if err != nil || st.Stranded != 1 {
+		t.Fatal(st, err)
+	}
+}
+
+type pausedSender struct{ started, release chan struct{} }
+
+func (s pausedSender) Kind() string { return "sms" }
+func (s pausedSender) Send(ctx context.Context, d Delivery) (string, error) {
+	close(s.started)
+	select {
+	case <-s.release:
+		return "", Permanent{errors.New("late failure")}
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func TestAcknowledgementDuringSendWinsOverLateFailure(t *testing.T) {
+	e := wsetup(t)
+	id := e.add(0, 1)
+	w := e.worker()
+	sender := pausedSender{make(chan struct{}), make(chan struct{})}
+	w.Notifiers["sms"] = sender
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := w.RunOnce(ctx); done <- err }()
+	select {
+	case <-sender.started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	e.in(func(tx tenancy.TenantTx) error {
+		if _, err := tx.Exec(ctx, "UPDATE incident SET state='acknowledged' WHERE id=$1", e.inc); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "UPDATE notification SET state='cancelled' WHERE id=$1", id)
+		return err
+	})
+	close(sender.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _ := e.row(id); state != "cancelled" || len(e.events()) > 0 {
+		t.Fatal(state, e.events())
+	}
+}

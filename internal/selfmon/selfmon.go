@@ -18,6 +18,7 @@ import (
 
 // Gauges is a point-in-time view of the pipeline.
 type Gauges struct {
+	PingOverloaded bool
 	Timers         timerq.Stats
 	Notifications  notify.Stats
 	MinHorizonSecs float64 // shortest materialized-shift horizon; -1 if no schedules
@@ -34,7 +35,7 @@ func Collect(ctx context.Context, pool *pgxpool.Pool) (Gauges, error) {
 	if g.Notifications, err = notify.GetStats(ctx, pool); err != nil {
 		return g, fmt.Errorf("notification stats: %w", err)
 	}
-	if err = pool.QueryRow(ctx, `SELECT coalesce(min(horizon_seconds), -1)::float8 FROM schedule_horizons()`).Scan(&g.MinHorizonSecs); err != nil {
+	if err = pool.QueryRow(ctx, `SELECT coalesce(min(horizon_seconds), -1)::float8, ping_overloaded() FROM schedule_horizons()`).Scan(&g.MinHorizonSecs, &g.PingOverloaded); err != nil {
 		return g, fmt.Errorf("horizons: %w", err)
 	}
 	return g, nil
@@ -66,6 +67,9 @@ func (t Thresholds) Problems(g Gauges) []string {
 	if g.Timers.Stuck > 0 {
 		p = append(p, fmt.Sprintf("%d timer(s) exhausted their retries", g.Timers.Stuck))
 	}
+	if g.Notifications.Stranded > 0 {
+		p = append(p, fmt.Sprintf("%d notification(s) lost their final lease", g.Notifications.Stranded))
+	}
 	if g.Notifications.Failed > 0 {
 		// Informational for delivery: individual failures are on incident timelines.
 		_ = g
@@ -88,6 +92,12 @@ func WriteMetrics(w io.Writer, g Gauges) {
 	metric("openduty_notification_queue_depth", "Pending notifications.", "gauge", g.Notifications.Pending)
 	metric("openduty_notification_due_unclaimed", "Notifications due and not claimed.", "gauge", g.Notifications.DueUnclaimed)
 	metric("openduty_notification_oldest_due_age_seconds", "Age of the oldest due unclaimed notification.", "gauge", g.Notifications.OldestDueAgeSeconds)
+	pressure := 0
+	if g.PingOverloaded {
+		pressure = 1
+	}
+	metric("openduty_ping_overloaded", "Missed heartbeat checks delayed after slow writes.", "gauge", pressure)
+	metric("openduty_notification_stranded", "Pending notifications whose final lease expired.", "gauge", g.Notifications.Stranded)
 	metric("openduty_notification_failed", "Notifications that permanently failed.", "gauge", g.Notifications.Failed)
 	last := float64(0)
 	if g.Notifications.LastDeliveredAt != nil {

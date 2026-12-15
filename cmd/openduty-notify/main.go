@@ -19,6 +19,7 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 	"github.com/openduty/openduty/internal/version"
 	"github.com/openduty/openduty/internal/webpush"
+	"github.com/openduty/openduty/internal/workqueue"
 )
 
 func main() {
@@ -78,7 +79,11 @@ func run(ctx context.Context, log *slog.Logger) error {
 	log.Info("adapters enabled", "kinds", strings.Join(notify.Kinds(n), ","))
 
 	host, _ := os.Hostname()
-	w := &notify.Worker{ID: fmt.Sprintf("%s-%d", host, os.Getpid()), Store: tenancy.NewStore(appPool), ClaimPool: claimPool,
+	slots, err := workqueue.Concurrency("OPENDUTY_NOTIFY_CONCURRENCY", 8)
+	if err != nil {
+		return err
+	}
+	w := &notify.Worker{Concurrency: slots, ID: fmt.Sprintf("%s-%d", host, os.Getpid()), Store: tenancy.NewStore(appPool), ClaimPool: claimPool,
 		Notifiers: n, Cfg: cfg, ListenURL: os.Getenv("OPENDUTY_LISTEN_DATABASE_URL"), Log: log}
 	return w.Run(ctx)
 }

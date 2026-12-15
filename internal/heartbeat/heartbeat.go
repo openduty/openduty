@@ -162,7 +162,7 @@ func Handler(eng *incident.Engine) timerq.Handler {
 		var overdue, paused bool
 		var wait float64
 		err := h.Tx.QueryRow(ctx, `SELECT service_id::text, name, state, expected_by <= now(),
-		        greatest(extract(epoch FROM expected_by - now()), 0)::float8, paused_by_archive FROM heartbeat WHERE id = $1::uuid`,
+		        greatest(extract(epoch FROM expected_by - now()), 0)::float8, paused_by_archive FROM heartbeat WHERE id = $1::uuid FOR UPDATE`,
 			h.Timer.SubjectID).Scan(&svc, &nm, &state, &overdue, &wait, &paused)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return timerq.Done, nil // deleted
@@ -175,6 +175,11 @@ func Handler(eng *incident.Engine) timerq.Handler {
 		}
 		if !overdue {
 			return timerq.RescheduleAfter(time.Duration(wait*float64(time.Second)) + 200*time.Millisecond), nil
+		}
+		if busy, err := pingOverloaded(ctx, h); err != nil {
+			return timerq.Done, err
+		} else if busy {
+			return timerq.RescheduleAfter(10 * time.Second), nil
 		}
 		if state != "down" {
 			if _, err := h.Tx.Exec(ctx, `UPDATE heartbeat SET state = 'down' WHERE id = $1::uuid`, h.Timer.SubjectID); err != nil {
@@ -206,7 +211,7 @@ func OverrunHandler(eng *incident.Engine) timerq.Handler {
 		err := h.Tx.QueryRow(ctx, `SELECT service_id::text, name, last_status, max_duration_seconds,
 		        coalesce(last_start_at + make_interval(secs => max_duration_seconds) <= now(), false),
 		        greatest(coalesce(extract(epoch FROM last_start_at + make_interval(secs => max_duration_seconds) - now()), 0), 0)::float8
-		      FROM heartbeat WHERE id = $1::uuid`, h.Timer.SubjectID).Scan(&svc, &nm, &status, &max, &due, &wait)
+		      FROM heartbeat WHERE id = $1::uuid FOR UPDATE`, h.Timer.SubjectID).Scan(&svc, &nm, &status, &max, &due, &wait)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return timerq.Done, nil // deleted
 		}
@@ -219,6 +224,11 @@ func OverrunHandler(eng *incident.Engine) timerq.Handler {
 		if !due {
 			return timerq.RescheduleAfter(time.Duration(wait*float64(time.Second)) + 200*time.Millisecond), nil
 		}
+		if busy, err := pingOverloaded(ctx, h); err != nil {
+			return timerq.Done, err
+		} else if busy {
+			return timerq.RescheduleAfter(10 * time.Second), nil
+		}
 		// No "already raised" shortcut: the incident key de-duplicates while an
 		// incident is open, and if someone resolved it by hand while the job stayed
 		// hung, the next overrun must be able to open a new one.
@@ -230,4 +240,12 @@ func OverrunHandler(eng *incident.Engine) timerq.Handler {
 			Severity: "critical", Summary: fmt.Sprintf("Job still running after %s: %s", time.Duration(*max)*time.Second, nm), Payload: detail})
 		return timerq.Done, err
 	}
+}
+
+// Recheck after locking the heartbeat. A concurrent ping may have advanced
+// the deadline while this timer waited, or signalled a slow write.
+func pingOverloaded(ctx context.Context, h timerq.Handle) (bool, error) {
+	var busy bool
+	err := h.Tx.QueryRow(ctx, "SELECT ping_overloaded()").Scan(&busy)
+	return busy, err
 }

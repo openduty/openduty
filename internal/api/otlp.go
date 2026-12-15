@@ -116,6 +116,16 @@ func (s *Server) handleOTLP(w http.ResponseWriter, r *http.Request) {
 		}
 		alert = metricAlert(batch, name, above)
 	}
+	wait, err := s.Store.IngestBudget(r.Context(), org, svc, 1, alert != nil && alert.Action == "resolve")
+	if err != nil {
+		fail(503, codes.Unavailable, "temporarily unavailable")
+		return
+	}
+	if wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(wait))
+		fail(429, codes.ResourceExhausted, "too many exports")
+		return
+	}
 	if alert != nil {
 		var result incident.Result
 		err = s.Store.InTenant(r.Context(), org, "", func(tx tenancy.TenantTx) (e error) {

@@ -17,9 +17,11 @@ import (
 
 // Store wraps a pool that connects as the (RLS-subject) application role.
 type Store struct {
-	pool *pgxpool.Pool
-	key  []byte           // seals authenticator seeds; see SetSigningSecret
-	now  func() time.Time // nil means time.Now; see SetClock
+	budgets       Budgets
+	pingThreshold time.Duration
+	pool          *pgxpool.Pool
+	key           []byte           // seals authenticator seeds; see SetSigningSecret
+	now           func() time.Time // nil means time.Now; see SetClock
 }
 
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
@@ -169,16 +171,27 @@ type PingRecord struct {
 	WasOverrun bool
 }
 
+// SetPingThreshold configures the reserved ping store before serving requests.
+func (s *Store) SetPingThreshold(d time.Duration) { s.pingThreshold = d }
+
 // RecordPing applies a heartbeat ping (kind: success|start|fail) identified by
 // the SHA-256 of its token, in one statement and with no tenant context. ok is
 // false for an unknown token.
 func (s *Store) RecordPing(ctx context.Context, tokenHash []byte, kind string) (rec PingRecord, ok bool, err error) {
+	start := time.Now()
 	var dur *int64
 	var maxSecs *int32
 	err = s.pool.QueryRow(ctx, `SELECT org_id::text, heartbeat_id::text, service_id::text, was_down, duration_ms, max_duration_seconds, was_overrun FROM record_ping($1, $2)`,
 		tokenHash, kind).Scan(&rec.OrgID, &rec.HeartbeatID, &rec.ServiceID, &rec.WasDown, &dur, &maxSecs, &rec.WasOverrun)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PingRecord{}, false, nil
+	}
+	if s.pingThreshold > 0 && time.Since(start) >= s.pingThreshold {
+		// Keep the normal ping to one statement. Signal even after a timeout,
+		// but do not add an unbounded wait to the request.
+		signal, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
+		_, _ = s.pool.Exec(signal, "SELECT mark_slow_ping()")
+		cancel()
 	}
 	if maxSecs != nil {
 		rec.MaxDuration = time.Duration(*maxSecs) * time.Second

@@ -87,6 +87,9 @@ func newEnv(t *testing.T) *env {
 		return p
 	}
 	e := &env{t: t, store: tenancy.NewStore(mk(appURL)), claim: mk(claimURL), fake: &fake{}}
+	// All unrelated fixture logins share a loopback address. Budget tests set
+	// their own limits, including a low client ceiling.
+	e.store.SetBudgets(tenancy.Budgets{LoginClient: 10000})
 	e.s = &Server{Store: e.store, Engine: &incident.Engine{}, Signer: ackurl.Signer{Secret: []byte("test-secret")},
 		BaseURL: "https://od.test", SlackSecret: "slack-secret", TelegramSecret: "tg-secret"}
 	e.s.Secrets, _ = checks.BoxFromEnv("", "test-secret")

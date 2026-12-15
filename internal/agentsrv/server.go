@@ -33,8 +33,9 @@ const (
 
 type Server struct {
 	agentpb.UnimplementedAgentServer
-	Store  *tenancy.Store
-	Raiser core.Raiser
+	BatchSlots chan struct{} // nil means unlimited
+	Store      *tenancy.Store
+	Raiser     core.Raiser
 	// Secrets decrypts check credentials for the agents that run those checks. Nil: none are sent.
 	Secrets *checks.Box
 	Log     *slog.Logger
@@ -221,7 +222,18 @@ func (s *Server) Connect(stream grpc.BidiStreamingServer[agentpb.AgentMessage, a
 			case *agentpb.AgentMessage_Ping:
 				_ = s.Store.AgentTouch(ctx, agentID, "", 0, info.SkewMS)
 			case *agentpb.AgentMessage_Batch:
-				if err := s.handleBatch(ctx, stream, orgID, info, b.Batch); err != nil {
+				if s.BatchSlots != nil {
+					select {
+					case s.BatchSlots <- struct{}{}:
+					default:
+						return status.Error(codes.ResourceExhausted, "result capacity busy, reconnect to replay")
+					}
+				}
+				err := s.handleBatch(ctx, stream, orgID, info, b.Batch)
+				if s.BatchSlots != nil {
+					<-s.BatchSlots
+				}
+				if err != nil {
 					s.log().Error("batch", "agent", agentID, "err", err)
 					return status.Error(codes.Internal, "internal error")
 				}

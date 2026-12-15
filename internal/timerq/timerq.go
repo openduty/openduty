@@ -1,6 +1,6 @@
 // Package timerq is the durable timer queue. Timers are rows: "do X at time
 // T" survives any number of restarts. Replicas compete on one claim query
-// with FOR UPDATE SKIP LOCKED; claimed rows are grouped by org and handled
+// with FOR UPDATE SKIP LOCKED; claimed rows are handled
 // under that org's tenant context.
 package timerq
 
@@ -10,12 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/openduty/openduty/internal/tenancy"
+	"github.com/openduty/openduty/internal/workqueue"
 )
 
 // ErrLeaseLost means the timer's lease was reclaimed by another worker; any
@@ -93,6 +93,19 @@ func Schedule(ctx context.Context, tx tenancy.TenantTx, sp Spec) (string, error)
 // Claim atomically leases up to limit due timers for lease duration. It runs
 // as the dedicated claim role and touches nothing else.
 func Claim(ctx context.Context, claimPool *pgxpool.Pool, workerID string, limit int, lease time.Duration) ([]Timer, error) {
+	return claim(ctx, claimPool, workerID, limit, lease, workqueue.Any)
+}
+
+func claim(ctx context.Context, claimPool *pgxpool.Pool, workerID string, limit int, lease time.Duration, lane workqueue.Lane) ([]Timer, error) {
+	const paging = "kind IN ('escalate','ack_expire','maintenance_release','upstream_release')"
+	filter, priority := "", "("+paging+") DESC, "
+	switch lane {
+	case workqueue.Paging:
+		filter, priority = " AND "+paging, ""
+	case workqueue.Background:
+		filter, priority = " AND NOT ("+paging+")", ""
+	}
+
 	rows, err := claimPool.Query(ctx, `
 		UPDATE timer
 		   SET claimed_by = $1, claimed_until = now() + make_interval(secs => $2),
@@ -101,7 +114,7 @@ func Claim(ctx context.Context, claimPool *pgxpool.Pool, workerID string, limit 
 		   SELECT id FROM timer
 		    WHERE due_at <= now() AND (claimed_until IS NULL OR claimed_until < now())
 		      AND attempts < max_attempts
-		    ORDER BY due_at LIMIT $3
+		    `+filter+` ORDER BY `+priority+`due_at, id LIMIT $3
 		    FOR UPDATE SKIP LOCKED)
 		RETURNING id::text, org_id::text, kind, coalesce(subject_id::text, ''), payload, lease_token::text, attempts`,
 		workerID, lease.Seconds(), limit)
@@ -164,21 +177,24 @@ type Handler func(ctx context.Context, h Handle) (Outcome, error)
 
 // Worker polls and processes timers.
 type Worker struct {
-	ID        string
-	Store     *tenancy.Store
-	ClaimPool *pgxpool.Pool
-	Handlers  map[string]Handler
-	Batch     int           // default 100
-	Lease     time.Duration // default 30s
-	Poll      time.Duration // default 1s
-	ListenURL string        // optional direct (non-pooled) URL for LISTEN wake-ups
-	Log       *slog.Logger
-	store     *tenancy.Store
+	ID          string
+	Store       *tenancy.Store
+	ClaimPool   *pgxpool.Pool
+	Handlers    map[string]Handler
+	Concurrency int           // maximum jobs in flight, default 6
+	Batch       int           // optional lower cap on concurrency
+	Lease       time.Duration // default 30s
+	Poll        time.Duration // default 1s
+	ListenURL   string        // optional direct (non-pooled) URL for LISTEN wake-ups
+	Log         *slog.Logger
 }
 
 func (w *Worker) defaults() {
-	if w.Batch == 0 {
-		w.Batch = 100
+	if w.Concurrency <= 0 {
+		w.Concurrency = 6
+	}
+	if w.Batch <= 0 {
+		w.Batch = w.Concurrency
 	}
 	if w.Lease == 0 {
 		w.Lease = 30 * time.Second
@@ -198,44 +214,20 @@ func (w *Worker) Run(ctx context.Context) error {
 	if w.ListenURL != "" {
 		go w.listen(ctx, wake)
 	}
-	tick := time.NewTicker(w.Poll)
-	defer tick.Stop()
-	for {
-		if _, err := w.RunOnce(ctx); err != nil && ctx.Err() == nil {
-			w.Log.Error("timer batch failed", "err", err)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
-		case <-wake:
-		}
-	}
+	return w.pool().Run(ctx, wake)
 }
 
-// RunOnce claims and processes one batch, returning how many timers it handled.
+func (w *Worker) pool() workqueue.Pool[Timer] {
+	return workqueue.Pool[Timer]{Slots: min(w.Batch, w.Concurrency), Poll: w.Poll, Log: w.Log,
+		Claim: func(ctx context.Context, limit int, lane workqueue.Lane) ([]Timer, error) {
+			return claim(ctx, w.ClaimPool, w.ID, limit, w.Lease, lane)
+		}, Process: w.process}
+}
+
+// RunOnce processes at most one wave of immediately runnable work.
 func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 	w.defaults()
-	claimed, err := Claim(ctx, w.ClaimPool, w.ID, w.Batch, w.Lease)
-	if err != nil {
-		return 0, err
-	}
-	// Group by org so tenant context is set per group, deterministic order.
-	byOrg := map[string][]Timer{}
-	for _, t := range claimed {
-		byOrg[t.OrgID] = append(byOrg[t.OrgID], t)
-	}
-	orgs := make([]string, 0, len(byOrg))
-	for o := range byOrg {
-		orgs = append(orgs, o)
-	}
-	sort.Strings(orgs)
-	for _, org := range orgs {
-		for _, t := range byOrg[org] {
-			w.process(ctx, t)
-		}
-	}
-	return len(claimed), nil
+	return w.pool().Once(ctx)
 }
 
 func (w *Worker) process(ctx context.Context, t Timer) {

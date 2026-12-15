@@ -32,16 +32,19 @@ type Snapshot struct {
 }
 
 type Watchdog struct {
-	Pool       *pgxpool.Pool
-	Store      *tenancy.Store
-	OrgID      string // the org whose fallback service names who to wake
-	Notifiers  map[string]notify.Notifier
-	Cfg        notify.Config
-	Thresholds selfmon.Thresholds
-	Interval   time.Duration // check cadence (default 15s)
-	Refresh    time.Duration // snapshot refresh (default 5m)
-	Renotify   time.Duration // repeat an unresolved alarm (default 15m)
-	Log        *slog.Logger
+	Pool         *pgxpool.Pool
+	Store        *tenancy.Store
+	SnapshotPath string
+	SnapshotKey  []byte
+	MaxAge       time.Duration
+	OrgID        string // the org whose fallback service names who to wake
+	Notifiers    map[string]notify.Notifier
+	Cfg          notify.Config
+	Thresholds   selfmon.Thresholds
+	Interval     time.Duration // check cadence (default 15s)
+	Refresh      time.Duration // snapshot refresh (default 5m)
+	Renotify     time.Duration // repeat an unresolved alarm (default 15m)
+	Log          *slog.Logger
 
 	mu       sync.Mutex
 	snap     Snapshot
@@ -77,26 +80,39 @@ func (w *Watchdog) RefreshSnapshot(ctx context.Context) error {
 			return err
 		}
 		if fb == nil {
-			return fmt.Errorf("watchdog: org has no fallback service configured")
+			return nil
 		}
-		var kind, target string
-		if err := tx.QueryRow(ctx, `SELECT s.target_kind, s.target_id::text FROM service sv
-		        JOIN escalation_step s ON s.policy_id = sv.escalation_policy_id AND s.step_index = 0
-		       WHERE sv.id = $1::uuid`, *fb).Scan(&kind, &target); err != nil {
-			return fmt.Errorf("watchdog: fallback policy has no first step: %w", err)
+		rows, err := tx.Query(ctx, `SELECT s.target_kind,s.target_id::text FROM service sv
+ JOIN escalation_step s ON s.policy_id=sv.escalation_policy_id
+ WHERE sv.id=$1::uuid AND sv.archived_at IS NULL AND s.target_kind IN ('user','schedule')
+ ORDER BY s.step_index`, *fb)
+		if err != nil {
+			return err
 		}
-		users := []string{target}
-		if kind == "schedule" {
-			u, ok, err := schedule.OnCall(ctx, tx, target, w.now())
-			if err != nil {
+		var steps [][2]string
+		for rows.Next() {
+			var step [2]string
+			if err := rows.Scan(&step[0], &step[1]); err != nil {
+				rows.Close()
 				return err
 			}
-			if !ok {
-				return fmt.Errorf("watchdog: nobody is on call for the fallback schedule")
-			}
-			users = []string{u}
+			steps = append(steps, step)
 		}
-		for _, u := range users {
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, step := range steps {
+			u := step[1]
+			if step[0] == "schedule" {
+				var ok bool
+				u, ok, err = schedule.OnCall(ctx, tx, u, w.now())
+				if err != nil {
+					return err
+				}
+				if !ok {
+					continue
+				}
+			}
 			plan, err := tx.EffectivePlan(ctx, u)
 			if err != nil {
 				return err
@@ -109,9 +125,12 @@ func (w *Watchdog) RefreshSnapshot(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				if ok {
+				if ok && w.Notifiers[k] != nil {
 					targets = append(targets, Target{UserID: u, Kind: k, Address: addr})
 				}
+			}
+			if len(targets) > 0 {
+				break
 			}
 		}
 		return nil
@@ -120,8 +139,15 @@ func (w *Watchdog) RefreshSnapshot(ctx context.Context) error {
 		return err
 	}
 	w.mu.Lock()
-	w.snap = Snapshot{At: w.now(), Targets: targets}
+	snapshot := Snapshot{At: w.now(), Targets: targets}
+	w.snap = snapshot
 	w.mu.Unlock()
+	if err := w.save(snapshot); err != nil {
+		return err
+	}
+	if len(targets) == 0 {
+		return fmt.Errorf("watchdog: no reachable fallback contact")
+	}
 	return nil
 }
 
@@ -129,10 +155,13 @@ func (w *Watchdog) RefreshSnapshot(ctx context.Context) error {
 // gauges, and alarm directly if the pipeline is down. It returns the problems
 // found (nil if healthy).
 func (w *Watchdog) Check(ctx context.Context) []string {
-	g, err := selfmon.Collect(ctx, w.Pool)
+	dbctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	g, err := selfmon.Collect(dbctx, w.Pool)
 	var problems []string
 	if err != nil {
-		problems = []string{"database unreachable: " + err.Error()}
+		w.log().Error("watchdog: database unreachable", "err", err)
+		problems = []string{"database unreachable"}
 	} else {
 		problems = w.Thresholds.Problems(g)
 		refresh := w.Refresh
@@ -143,14 +172,15 @@ func (w *Watchdog) Check(ctx context.Context) []string {
 		stale := w.snap.At.IsZero() || w.now().Sub(w.snap.At) > refresh
 		w.mu.Unlock()
 		if stale {
-			if err := w.RefreshSnapshot(ctx); err != nil {
+			if err := w.RefreshSnapshot(dbctx); err != nil {
 				w.log().Warn("watchdog: snapshot refresh failed", "err", err)
 			}
 		}
 	}
 	if len(problems) == 0 {
 		w.mu.Lock()
-		was := w.alarming
+		was := w.alarming && !w.lastSent.IsZero()
+		w.lastSent = time.Time{}
 		w.alarming = false
 		w.mu.Unlock()
 		if was {
@@ -163,9 +193,10 @@ func (w *Watchdog) Check(ctx context.Context) []string {
 	if renotify <= 0 {
 		renotify = 15 * time.Minute
 	}
-	due := !w.alarming || w.now().Sub(w.lastSent) >= renotify
+	w.alarming = true
+	due := w.usable(w.snap) && (w.lastSent.IsZero() || w.now().Sub(w.lastSent) >= renotify)
 	if due {
-		w.alarming, w.lastSent = true, w.now()
+		w.lastSent = w.now()
 	}
 	w.mu.Unlock()
 	if due {
@@ -189,10 +220,11 @@ func joinLines(p []string) string {
 // target never stops the others.
 func (w *Watchdog) send(ctx context.Context, title, body string) {
 	snap := w.Snapshot()
-	if len(snap.Targets) == 0 {
+	if !w.usable(snap) {
 		w.log().Error("watchdog: alarm with nobody to tell (no snapshot)", "title", title, "body", body)
 		return
 	}
+	body += fmt.Sprintf("\nFallback contacts refreshed %s ago.", w.now().Sub(snap.At).Round(time.Second))
 	for _, t := range snap.Targets {
 		n, ok := w.Notifiers[t.Kind]
 		if !ok {
