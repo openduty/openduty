@@ -35,11 +35,12 @@ test("every dialog control can be reached by Tab and the first field is usable w
 });
 
 test("the sidebar links are reachable by Tab, in reading order, with a visible focus", async ({ page, browserName }) => {
-  // Safari on macOS skips links when Tab is pressed unless a system setting is on (Option+Tab otherwise); Linux WebKit does not.
-  test.skip(browserName === "webkit" && process.platform === "darwin", "macOS WebKit does not Tab to links by default");
+  // Safari on macOS skips links when Tab is pressed unless a system setting is on; its own way to reach them is Option+Tab.
+  // Linux WebKit and the other engines use plain Tab.
+  const tab = browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
   await signedIn(page, "/app/incidents/");
   await expect(page.getByRole("link", { name: "Services" }).first()).toBeVisible(); // the shell has rendered
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(tab);
   const seen: string[] = [];
   for (let i = 0; i < 40 && seen.length < 6; i++) {
     const info = await page.evaluate(() => {
@@ -52,7 +53,7 @@ test("the sidebar links are reachable by Tab, in reading order, with a visible f
       seen.push(info.text);
       expect(info.ring, `focus indicator on "${info.text}"`).toBe(true);
     }
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(tab);
   }
   expect(seen.filter(Boolean).length).toBeGreaterThan(2);
 });
