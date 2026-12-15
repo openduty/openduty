@@ -128,6 +128,7 @@ type Match struct {
 	ID            string     `json:"id"`
 	Title         string     `json:"title"`
 	Urgency       string     `json:"urgency"`
+	Priority      string     `json:"priority,omitempty"`
 	ServiceID     string     `json:"service_id"`
 	Service       string     `json:"service"`
 	State         string     `json:"state"`
@@ -174,12 +175,12 @@ func (o Options) within() time.Duration {
 	return o.Within
 }
 
-const matchCols = `i.id::text, i.title, i.service_id::text, s.name, i.state, i.urgency, i.triggered_at, i.resolved_at,
+const matchCols = `i.id::text, i.title, i.service_id::text, s.name, i.state, i.urgency, coalesce(i.priority,''), i.triggered_at, i.resolved_at,
 	coalesce(i.resolution_note,''), coalesce(left(r.body, 2000),''), coalesce(s.runbook_url,'')`
 
 func scanMatch(row pgx.Rows, m *Match, extra ...any) error {
 	var rev string
-	dest := append([]any{&m.ID, &m.Title, &m.ServiceID, &m.Service, &m.State, &m.Urgency, &m.TriggeredAt, &m.ResolvedAt, &m.Resolution, &rev, &m.RunbookURL}, extra...)
+	dest := append([]any{&m.ID, &m.Title, &m.ServiceID, &m.Service, &m.State, &m.Urgency, &m.Priority, &m.TriggeredAt, &m.ResolvedAt, &m.Resolution, &rev, &m.RunbookURL}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return err
 	}

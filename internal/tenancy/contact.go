@@ -2,6 +2,8 @@ package tenancy
 
 import "context"
 
+const AdditionalResponderStep = -2
+
 // PlanStep is one row of a user's effective notification plan for the current
 // org. It intentionally carries no address.
 type PlanStep struct {

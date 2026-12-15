@@ -66,3 +66,35 @@ test("filter tabs change what is listed", async ({ page }) => {
   await expect(page.getByRole("link", { name: title })).toHaveCount(0);
   expect(id).toBeTruthy();
 });
+
+test("manage response and bulk actions stay on the filtered service", async ({ page }) => {
+  const done = watchErrors(page);
+  const svc = await service();
+  const first = uniq("primary");
+  const second = uniq("secondary");
+  const id = await alert(svc, first);
+  await alert(svc, second);
+  await signedIn(page, `/app/incidents/detail/?id=${id}`);
+  const dialog = page.getByRole("dialog");
+  await page.getByRole("button", { name: "Manage response" }).click();
+  await dialog.getByLabel("Action").selectOption("priority/P3");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("P3", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Manage response" }).click();
+  const commander = dialog.locator('option[value^="commander/"]').filter({ hasText: "E2E responder" });
+  await dialog.getByLabel("Action").selectOption(await commander.elementHandle());
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Commander · E2E responder")).toBeVisible();
+  await page.goto(`/app/incidents/?service_id=${svc.id}`);
+  for (const action of ["Acknowledge", "Resolve"]) {
+    await page.getByLabel("Select all open on this page").check();
+    await expect(page.getByText("2 selected", { exact: false })).toBeVisible();
+    page.once("dialog", d => d.accept());
+    await page.getByRole("button", { name: action + " selected" }).click();
+    const status = page.getByRole("status").filter({ hasText: first });
+    await expect(status).toContainText(second);
+    await expect(status).toContainText(action.toLowerCase() + "d");
+    expect(new URL(page.url()).searchParams.get("service_id")).toBe(svc.id);
+  }
+  done();
+});

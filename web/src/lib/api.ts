@@ -143,6 +143,9 @@ export type Analytics = {
 };
 
 export interface Incident {
+  priority?: string;
+  commander_id?: string;
+  responder_ids?: string[];
   id: string;
   service_id: string;
   title: string;

@@ -43,6 +43,28 @@ func (e *Engine) Route(ctx context.Context, tx tenancy.TenantTx, id, actor, requ
 	} else if held {
 		return fmt.Errorf("%w: incident is merged", ErrInvalidState)
 	}
+	detail := map[string]any{"kind": kind, "target_id": target, "request_id": request}
+	if kind == "priority" {
+		if _, err = tx.Exec(ctx, "UPDATE incident SET priority=NULLIF($2,'') WHERE id=$1", id, target); err != nil {
+			return err
+		}
+		return addEvent(ctx, tx, id, "manual_route", actor, detail)
+	}
+	if kind == "user" || kind == "responder" || (kind == "commander" && target != "") {
+		role, err := tx.RoleOf(ctx, target)
+		if err != nil {
+			return err
+		}
+		if !tenancy.Can(role, tenancy.ActionRespond) {
+			return ErrNotFound
+		}
+	}
+	if kind == "commander" {
+		if _, err = tx.Exec(ctx, "UPDATE incident SET commander_id=NULLIF($2,'')::uuid WHERE id=$1", id, target); err != nil {
+			return err
+		}
+		return addEvent(ctx, tx, id, "manual_route", actor, detail)
+	}
 	from := r.CurrentStep + 1
 	switch kind {
 	case "policy":
@@ -55,21 +77,16 @@ func (e *Engine) Route(ctx context.Context, tx tenancy.TenantTx, id, actor, requ
 		if err != nil {
 			return err
 		}
-	case "user":
+	case "user", "responder":
 		from = 0
-		role, err := tx.RoleOf(ctx, target)
-		if err != nil {
-			return err
-		}
-		if !tenancy.Can(role, tenancy.ActionRespond) {
-			return ErrNotFound
-		}
-		plan, err := tx.EffectivePlan(ctx, target)
-		if err != nil {
-			return err
-		}
-		if len(plan) == 0 {
-			return fmt.Errorf("%w: responder has no notification plan", ErrInvalidState)
+		if kind == "responder" {
+			if _, err = tx.Exec(ctx, "UPDATE incident SET responder_ids=array_append(responder_ids,$2::uuid) WHERE id=$1 AND NOT ($2=ANY(responder_ids))", id, target); err != nil {
+				return err
+			}
+			if err = e.runStep(ctx, tx, r, &step{Index: tenancy.AdditionalResponderStep, Kind: "user", Target: target}, round); err != nil {
+				return err
+			}
+			return addEvent(ctx, tx, id, "manual_route", actor, detail)
 		}
 	case "next":
 	default:
@@ -93,7 +110,8 @@ func (e *Engine) Route(ctx context.Context, tx tenancy.TenantTx, id, actor, requ
  escalation_policy_id=$2,repeat_remaining=$3,current_step=$4 WHERE id=$1`, id, r.PolicyID, r.RepeatRemaining, from-1); err != nil {
 		return err
 	}
-	if err = addEvent(ctx, tx, id, "manual_route", actor, map[string]any{"kind": kind, "target_id": target, "request_id": request, "cancelled_notifications": n}); err != nil {
+	detail["cancelled_notifications"] = n
+	if err = addEvent(ctx, tx, id, "manual_route", actor, detail); err != nil {
 		return err
 	}
 	var delay time.Duration
@@ -107,7 +125,7 @@ func (e *Engine) Route(ctx context.Context, tx tenancy.TenantTx, id, actor, requ
 }
 
 // BulkItem never renews an existing acknowledgement on a retry.
-func (e *Engine) BulkItem(ctx context.Context, tx tenancy.TenantTx, id, uid, actor, action string) (string, error) {
+func (e *Engine) BulkItem(ctx context.Context, tx tenancy.TenantTx, id, uid, actor, action, request string) (string, error) {
 	r, err := lockIncident(ctx, tx, id)
 	if errors.Is(err, ErrNotFound) {
 		return "not_found", nil
@@ -115,11 +133,33 @@ func (e *Engine) BulkItem(ctx context.Context, tx tenancy.TenantTx, id, uid, act
 	if err != nil {
 		return "", err
 	}
-	if r.State != "triggered" && !(r.State == "acknowledged" && action == "resolve") {
-		return "unchanged", nil
+	if request != "" {
+		var previous string
+		err = tx.QueryRow(ctx, `SELECT action FROM audit_log WHERE subject=$1 AND actor=$2 AND detail_json->>'request_id'=$3 AND action IN ('incident.bulk.ack','incident.bulk.resolve')`, r.ID, actor, request).Scan(&previous)
+		if err == nil {
+			if previous != "incident.bulk."+action {
+				return "conflict", nil
+			}
+			return "unchanged", nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
 	}
-	if action == "ack" {
-		return "acknowledged", e.Ack(ctx, tx, id, uid, actor)
+	status := "unchanged"
+	switch {
+	case action == "ack" && r.State == "triggered":
+		status = "acknowledged"
+		err = e.Ack(ctx, tx, id, uid, actor)
+	case action == "resolve" && (r.State == "triggered" || r.State == "acknowledged"):
+		status = "resolved"
+		err = e.Resolve(ctx, tx, id, uid, actor, "")
 	}
-	return "resolved", e.Resolve(ctx, tx, id, uid, actor, "")
+	if err != nil {
+		return "", err
+	}
+	if request != "" || status != "unchanged" {
+		err = tx.Audit(ctx, actor, "incident.bulk."+action, r.ID, map[string]string{"request_id": request, "outcome": status})
+	}
+	return status, err
 }
