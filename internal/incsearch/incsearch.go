@@ -3,8 +3,8 @@
 //
 // Text is indexed only after credential-shaped strings are removed, and only lexemes are stored, so a secret that was
 // pasted into a note is not searchable and cannot be read back from the index. Search is limited to the caller's
-// organization by row-level security. Changed incidents are marked dirty by triggers and re-indexed on the next
-// search, so results are not stale.
+// organization by row-level security. Changed incidents are marked dirty by triggers and re-indexed in bounded
+// batches on subsequent searches.
 package incsearch
 
 import (
@@ -73,10 +73,9 @@ func reindexBatch(ctx context.Context, tx tenancy.TenantTx, n int) (int, error) 
 		return 0, err
 	}
 	docs, err := tx.Query(ctx, `SELECT i.id::text, i.title, coalesce(i.resolution_note,''), coalesce(r.body,''),
-	    coalesce((SELECT string_agg(left(n.t, 2000), E'\n') FROM (SELECT e.detail_json->>'text' AS t FROM incident_event e
-	               WHERE e.incident_id = i.id AND e.kind = 'note' ORDER BY e.ts DESC LIMIT 50) n WHERE n.t IS NOT NULL), ''),
-	    coalesce((SELECT string_agg(x.s, E'\n') FROM (SELECT DISTINCT left(a.summary, 500) AS s FROM alert a
-	               WHERE a.incident_id = i.id AND a.summary IS NOT NULL LIMIT 20) x), '')
+	    ARRAY(SELECT e.detail_json->>'text' FROM incident_event e
+	          WHERE e.incident_id = i.id AND e.kind = 'note' AND e.detail_json->>'text' IS NOT NULL
+	          ORDER BY e.ts DESC LIMIT 50), `+alertSummaries+`
 	  FROM incident i LEFT JOIN incident_review r ON r.org_id = i.org_id AND r.incident_id = i.id
 	 WHERE i.id = ANY($1::uuid[])`, ids)
 	if err != nil {
@@ -87,17 +86,15 @@ func reindexBatch(ctx context.Context, tx tenancy.TenantTx, n int) (int, error) 
 		title, resolution, review, notes, alrt []string
 	)
 	for docs.Next() {
-		var id, t, res, rev, nt, al string
+		var id, t, res, rev string
+		var nt, al []string
 		if err := docs.Scan(&id, &t, &res, &rev, &nt, &al); err != nil {
 			docs.Close()
 			return 0, err
 		}
-		if r := []rune(rev); len(r) > maxReview {
-			rev = string(r[:maxReview])
-		}
 		oid = append(oid, id)
-		title, resolution, review = append(title, redact.String(t)), append(resolution, redact.String(res)), append(review, redact.String(rev))
-		notes, alrt = append(notes, redact.String(nt)), append(alrt, redact.String(al))
+		title, resolution, review = append(title, redact.String(t)), append(resolution, redact.String(res)), append(review, clipped(rev, maxReview))
+		notes, alrt = append(notes, joined(nt, 2000)), append(alrt, joined(al, 500))
 	}
 	docs.Close()
 	if err := docs.Err(); err != nil {
@@ -117,10 +114,30 @@ func reindexBatch(ctx context.Context, tx tenancy.TenantTx, n int) (int, error) 
 	}
 	// Only entries not marked again since they were read are cleared.
 	if _, err := tx.Exec(ctx, `DELETE FROM incident_search_dirty d USING unnest($1::uuid[], $2::timestamptz[]) AS u(id, at)
-	    WHERE d.incident_id = u.id AND d.marked_at <= u.at`, ids, marked); err != nil {
+	    WHERE d.incident_id = u.id AND d.marked_at = u.at`, ids, marked); err != nil {
 		return 0, err
 	}
 	return len(ids), nil
+}
+
+const alertSummaries = `ARRAY(SELECT a.summary FROM alert a WHERE a.incident_id = i.id AND a.summary IS NOT NULL
+                         GROUP BY a.summary ORDER BY max(a.received_at) DESC LIMIT 20)`
+
+func clipped(text string, limit int) string {
+	text = redact.String(text)
+	if len(text) > limit {
+		if r := []rune(text); len(r) > limit {
+			return string(r[:limit])
+		}
+	}
+	return text
+}
+
+func joined(parts []string, limit int) string {
+	for i, part := range parts {
+		parts[i] = clipped(part, limit)
+	}
+	return strings.Join(parts, "\n")
 }
 
 // Match is one past incident and why it matched.
@@ -176,13 +193,18 @@ func (o Options) within() time.Duration {
 }
 
 const matchCols = `i.id::text, i.title, i.service_id::text, s.name, i.state, i.urgency, coalesce(i.priority,''), i.triggered_at, i.resolved_at,
-	coalesce(i.resolution_note,''), coalesce(left(r.body, 2000),''), coalesce(s.runbook_url,'')`
+	coalesce(i.resolution_note,''), coalesce(r.body,''), coalesce(s.runbook_url,'')`
 
 func scanMatch(row pgx.Rows, m *Match, extra ...any) error {
 	var rev string
 	dest := append([]any{&m.ID, &m.Title, &m.ServiceID, &m.Service, &m.State, &m.Urgency, &m.Priority, &m.TriggeredAt, &m.ResolvedAt, &m.Resolution, &rev, &m.RunbookURL}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return err
+	}
+	m.Title = redact.String(m.Title)
+	m.Service = redact.String(m.Service)
+	if redact.String(m.RunbookURL) != m.RunbookURL {
+		m.RunbookURL = ""
 	}
 	m.Resolution = redact.String(m.Resolution)
 	m.ReviewExcerpt = excerpt(redact.String(rev))
@@ -209,16 +231,15 @@ func Similar(ctx context.Context, tx tenancy.TenantTx, incidentID string, o Opti
 	}
 	var title, service string
 	var triggered time.Time
-	var alerts string
-	if err := tx.QueryRow(ctx, `SELECT i.title, i.service_id::text, i.triggered_at,
-	    coalesce((SELECT string_agg(x.s, E'\n') FROM (SELECT DISTINCT left(a.summary, 500) AS s FROM alert a WHERE a.incident_id = i.id AND a.summary IS NOT NULL LIMIT 20) x), '')
+	var alerts []string
+	if err := tx.QueryRow(ctx, `SELECT i.title, i.service_id::text, i.triggered_at, `+alertSummaries+`
 	  FROM incident i WHERE i.id = $1::uuid`, incidentID).Scan(&title, &service, &triggered, &alerts); err != nil {
 		return nil, err
 	}
 	var query string
 	var terms []string
 	if err := tx.QueryRow(ctx, `SELECT coalesce(string_agg(quote_literal(lexeme), ' | '), ''), coalesce(array_agg(lexeme), '{}')
-	    FROM (SELECT lexeme FROM unnest(to_tsvector('english', $1)) LIMIT $2) t`, redact.String(title+"\n"+alerts), maxQueryTerm).Scan(&query, &terms); err != nil {
+	    FROM (SELECT lexeme FROM unnest(to_tsvector('english', $1)) LIMIT $2) t`, redact.String(title)+"\n"+joined(alerts, 500), maxQueryTerm).Scan(&query, &terms); err != nil {
 		return nil, err
 	}
 	if query == "" {
@@ -229,67 +250,30 @@ func Similar(ctx context.Context, tx tenancy.TenantTx, incidentID string, o Opti
 		need = len(terms)
 	}
 	rows, err := tx.Query(ctx, `SELECT `+matchCols+`,
-	           ts_rank_cd(x.doc, to_tsquery('simple', $1), 1 | 32) * CASE WHEN i.service_id = $2::uuid THEN 1.5 ELSE 1 END AS score,
-	           i.service_id = $2::uuid AS same
+	           ts_rank_cd(x.doc, $1::tsquery, 1 | 32) * CASE WHEN i.service_id = $2::uuid THEN 1.5 ELSE 1 END AS score,
+	           i.service_id = $2::uuid AS same,
+	           ARRAY(SELECT l FROM unnest(tsvector_to_array(x.doc)) l WHERE l = ANY($6::text[])) AS shared
 	      FROM incident_search x
-	      JOIN incident i ON i.org_id = x.org_id AND i.id = x.incident_id
+	      JOIN LATERAL (SELECT * FROM incident WHERE org_id = x.org_id AND id = x.incident_id LIMIT 1) i ON true
 	      JOIN service s ON s.org_id = i.org_id AND s.id = i.service_id
 	      LEFT JOIN incident_review r ON r.org_id = i.org_id AND r.incident_id = i.id
-	     WHERE x.doc @@ to_tsquery('simple', $1) AND i.state = 'resolved' AND i.id <> $3::uuid
+	     WHERE x.doc @@ $1::tsquery AND i.state = 'resolved' AND i.id <> $3::uuid
 	       AND i.triggered_at < $4 AND i.triggered_at > $4 - make_interval(secs => $5::float8)
-	     ORDER BY score DESC, i.triggered_at DESC LIMIT 60`, query, service, incidentID, triggered, o.within().Seconds())
+	     AND (SELECT count(*) FROM unnest(tsvector_to_array(x.doc)) l WHERE l = ANY($6::text[])) >= $7
+	     ORDER BY score DESC, i.triggered_at DESC, i.id DESC LIMIT $8`, query, service, incidentID, triggered, o.within().Seconds(), terms, need, o.limit())
 	if err != nil {
 		return nil, err
 	}
-	var cands []Match
+	defer rows.Close()
+	out := []Match{}
 	for rows.Next() {
 		var m Match
-		if err := scanMatch(rows, &m, &m.Score, &m.SameService); err != nil {
-			rows.Close()
+		if err := scanMatch(rows, &m, &m.Score, &m.SameService, &m.MatchedTerms); err != nil {
 			return nil, err
 		}
-		cands = append(cands, m)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil || len(cands) == 0 {
-		return []Match{}, err
-	}
-	// Which of the words each candidate shares, worked out for these few only.
-	ids := make([]string, len(cands))
-	for i, m := range cands {
-		ids[i] = m.ID
-	}
-	mrows, err := tx.Query(ctx, `SELECT incident_id::text, ARRAY(SELECT l FROM unnest($1::text[]) l WHERE doc @@ to_tsquery('simple', quote_literal(l)) ORDER BY l)
-	    FROM incident_search WHERE incident_id = ANY($2::uuid[])`, terms, ids)
-	if err != nil {
-		return nil, err
-	}
-	matched := map[string][]string{}
-	for mrows.Next() {
-		var id string
-		var l []string
-		if err := mrows.Scan(&id, &l); err != nil {
-			mrows.Close()
-			return nil, err
-		}
-		matched[id] = l
-	}
-	mrows.Close()
-	if err := mrows.Err(); err != nil {
-		return nil, err
-	}
-	out := []Match{}
-	for _, m := range cands {
-		if len(matched[m.ID]) < need {
-			continue
-		}
-		m.MatchedTerms = matched[m.ID]
 		out = append(out, m)
-		if len(out) == o.limit() {
-			break
-		}
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // Search finds incidents whose title, notes, resolution or review contain the words asked for. The syntax is the
