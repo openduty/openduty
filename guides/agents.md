@@ -1,7 +1,7 @@
 # Check agents
 
 `openduty-agent` runs checks (HTTP, TCP, TLS, DNS, ping, SMTP, gRPC health, PostgreSQL,
-Redis and domain expiry) from wherever you put it and
+Redis, UDP, MQTT, Docker containers and domain expiry) from wherever you put it and
 reports to core. Several agents in different places give you independent
 vantage points, so one network's bad day does not page you.
 
@@ -15,6 +15,9 @@ saying so, and a TCP check against a port you care about is the alternative.
 
 | Kind | Target | What it proves |
 |---|---|---|
+| `udp` | `host:port` | Sends `payload` (1–1400 bytes of text) and waits for a datagram from that peer. Optional `expect` requires an exact text reply (up to 4096 bytes). Silence fails. |
+| `mqtt` | `host:port` | Sends an anonymous MQTT 3.1.1 CONNECT with a fresh client ID and requires an accepted CONNACK. Set `tls: true` for TLS and optionally override `server_name`. A broker requiring credentials will fail this check. |
+| `docker` | container name or ID | Requires one agent selected by labels. The container must be running, neither paused nor restarting, and healthy if a health check exists. |
 | `icmp` | `host` or IP, no port | Echo replies. Options: `count` (1-10, default 3), `max_loss_percent` (default 50), `max_rtt_ms`. |
 | `smtp` | `host:port` | The server greets and answers `EHLO`. Options: `starttls` (require an upgrade), `tls` (implicit TLS). It never sends mail. |
 | `grpc` | `host:port` | `grpc.health.v1` reports `SERVING`. Options: `service`, `tls`. |
@@ -22,6 +25,15 @@ saying so, and a TCP check against a port you care about is the alternative.
 | `redis` | `host:port` | Answers `PING`. A password-protected server still counts as up. Option: `tls`. |
 | `domain` | bare domain | Registration expiry, read from RDAP. Option: `warn_days` (default 30). Runs at most hourly. |
 | `host` | `cpu`, `memory`, `swap`, `disk:/path`, `inodes:/path`, `load`, `load5` or `load15` | Usage of the machine the agent runs on. CPU, memory, swap, disk and inodes are compared with `max_percent` (default 90); CPU is sampled over `sample_ms` (default 1000). Load averages are compared per CPU with `max_per_cpu` (default 1). See below. |
+
+UDP, MQTT and Docker checks require a self-hosted agent on protocol 7.
+See the [YAML examples](apply.md). For Docker, set
+`OPENDUTY_DOCKER_SOCKET` on the agent to a local Unix socket.
+The agent requests only `GET /v1.44/containers/<name-or-id>/json` and
+discards the inspect body. Prefer a socket proxy restricted to this route.
+[Full daemon access](https://docs.docker.com/engine/security/protect-access/)
+can give the agent root privileges on the host. Leave the variable unset
+to disable inspection.
 
 ### Host checks
 
@@ -232,4 +244,4 @@ A `libp2p` check takes a hostname (turned into `/dnsaddr/<hostname>`), a `/dnsad
 
 Limits: only TCP (with Noise and yamux) is dialled. A peer that publishes only QUIC, WebTransport or websocket addresses is shown as *unsupported*, not down, and does not count for or against `min_up`; if no peer in the list can be dialled, the check fails rather than passing vacuously. There is no baseline comparison of the peer count over time: use `min_peers`. Run the check from agents in more than one region to separate a peer that is down from a path that is broken.
 
-The agent protocol is now minor 6 (minor 6 lets a custom agent declare its own check types: see [custom agents](custom-agents.md); host `swap` and `inodes:/path` checks need minor 5, `load` needs minor 4, a `journey` check needs minor 4: see [journeys](journeys.md)). Minor 3 added libp2p. Agents on minor 2 to 4 keep running every kind they know but are not given checks of newer targets or kinds (the API reports how many matching agents need an upgrade). Core accepts agents up to two minors behind: with minor 5 current, agents on minor 3 are flagged as about to stop being accepted and agents on minor 2 or older are refused, so upgrade any agent that old before upgrading core.
+The current agent protocol is minor 7. Core accepts minors 5 through 7 and warns at 5. Upgrade agents on minor 4 or earlier before upgrading core. Agents on 5 and 6 keep running older checks. Only minor 7 agents receive Docker, UDP and MQTT checks. Minor 6 introduced [custom agents](custom-agents.md).

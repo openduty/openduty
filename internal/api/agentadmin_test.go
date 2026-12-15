@@ -686,3 +686,28 @@ func TestMonitorThisMachineRefusesWhatItCannotDoWell(t *testing.T) {
 	e.monitor(resp, fresh, body, 403)
 	e.monitor("", fresh, body, 401)
 }
+
+func TestContainerNetworkAssignments(t *testing.T) {
+	e := newEnv(t)
+	e.enrolAgentAt(map[string]string{"host": "db1"}, 6)
+	post := func(kind, target string, config, sel map[string]any, status int) {
+		t.Helper()
+		e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": uniq(kind), "kind": kind, "target": target, "agent_selector": sel, "config": config}, status, nil)
+	}
+	labels := map[string]any{"host": "db1"}
+	post("docker", "web", nil, labels, 400)
+	agent := e.enrolAgentAt(map[string]string{"host": "db1"}, 7)
+	post("docker", "web", nil, nil, 400)
+	post("docker", "../web", nil, labels, 400)
+	post("docker", "web", nil, labels, 201)
+	post("udp", "echo:7", nil, nil, 400)
+	post("udp", "echo:7", map[string]any{"payload": "ping"}, nil, 201)
+	post("mqtt", "broker:0", nil, nil, 400)
+	post("mqtt", "broker:8883", map[string]any{"tls": true}, nil, 201)
+	if n := e.count("SELECT count(*) FROM agent_assignment WHERE org_id=$1 AND agent_id=$2", e.org, agent); n != 3 {
+		t.Fatal(n)
+	}
+	if n := e.count("SELECT count(*) FROM agent_assignment WHERE org_id=$1", e.org); n != 3 {
+		t.Fatal(n)
+	}
+}

@@ -137,6 +137,8 @@ func (s *Server) Handler() http.Handler {
 	mux := &routeMux{ServeMux: std}
 	// Ingest
 	mux.HandleFunc("POST /v2/enqueue", s.handleEnqueue)
+	mux.HandleFunc("POST /v1/traces", s.handleOTLP)
+	mux.HandleFunc("POST /v1/metrics", s.handleOTLP)
 	mux.HandleFunc("POST /api/v1/alerts", s.handleNativeAlert)
 	mux.HandleFunc("POST /api/v1/alertmanager", s.handleAlertmanager)
 	// Acknowledgement from the notification itself

@@ -203,6 +203,17 @@ func TestNoTelemetryDependencies(t *testing.T) {
 	for _, bad := range []string{"sentry", "segment.io", "posthog", "mixpanel", "amplitude", "datadog", "newrelic",
 		"bugsnag", "rollbar", "honeycomb", "opentelemetry", "google-analytics", "plausible"} {
 		for _, line := range strings.Split(deps, "\n") {
+			// These generated wire types decode inbound exports. Keep the
+			// SDK, exporters and all other telemetry packages forbidden.
+			switch line {
+			case "go.opentelemetry.io/proto/otlp/common/v1",
+				"go.opentelemetry.io/proto/otlp/resource/v1",
+				"go.opentelemetry.io/proto/otlp/trace/v1",
+				"go.opentelemetry.io/proto/otlp/metrics/v1",
+				"go.opentelemetry.io/proto/otlp/collector/trace/v1",
+				"go.opentelemetry.io/proto/otlp/collector/metrics/v1":
+				continue
+			}
 			if strings.Contains(strings.ToLower(line), bad) {
 				t.Errorf("telemetry-capable dependency linked: %s", line)
 			}

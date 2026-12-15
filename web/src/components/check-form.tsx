@@ -15,11 +15,11 @@ const sensitive = /(auth|token|secret|key|password|cookie|session|credential)/i;
 
 type BuiltinKind = Exclude<Check["kind"], `custom:${string}`>;
 const placeholder: Record<BuiltinKind, string> = {
-  http: "https://example.com/health", tcp: "db.example.com:5432", tls: "example.com:443", dns: "example.com",
+  http: "https://example.com/health", tcp: "db.example.com:5432", docker: "web-1", udp: "echo.internal:7", mqtt: "broker.internal:1883", tls: "example.com:443", dns: "example.com",
   icmp: "db.internal", host: "cpu", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com", libp2p: "bootstrap.example.org", journey: "https://shop.example.com", external: "nightly backup job (optional note)",
 };
 const kindLabels: Record<BuiltinKind, string> = {
-  http: "HTTP(S)", tcp: "TCP", tls: "TLS certificate", dns: "DNS", icmp: "Ping (ICMP)", smtp: "SMTP mail server", grpc: "gRPC health",
+  http: "HTTP(S)", tcp: "TCP", docker: "Docker container", udp: "UDP", mqtt: "MQTT", tls: "TLS certificate", dns: "DNS", icmp: "Ping (ICMP)", smtp: "SMTP mail server", grpc: "gRPC health",
   postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry", host: "Host usage", libp2p: "libp2p peers", journey: "Multi-step HTTP journey (login, then more)", external: "Pushed result (script, cron job, function)",
 };
 const kindHelp: Partial<Record<BuiltinKind, string>> = {
@@ -27,6 +27,9 @@ const kindHelp: Partial<Record<BuiltinKind, string>> = {
   smtp: "Connects, reads the greeting and says EHLO. It never sends mail.",
   grpc: "Calls the standard grpc.health.v1 Health/Check.",
   postgres: "Checks the server speaks the PostgreSQL protocol. No login is used, so no credentials are stored.",
+  docker: "Container name or ID. Set OPENDUTY_DOCKER_SOCKET on the selected agent. Checks running state and health when available.",
+  udp: "Sends text and waits for a reply. Use a service that responds to datagrams.",
+  mqtt: "Requires an accepted anonymous MQTT 3.1.1 connection.",
   redis: "Sends PING. A password-protected server still counts as up.",
   domain: "The bare domain name. Registration expiry is read from the registry (RDAP), at most hourly.",
   libp2p: "A hostname with a _dnsaddr record (or a multiaddr). Every listed peer is dialled over TCP and asked to identify itself. Needs a current agent; peers that only offer QUIC or websockets are counted as unsupported, not down.",
@@ -43,7 +46,7 @@ const managedKeys: Record<string, string[]> = {
   smtp: ["tls", "starttls"],
   grpc: ["service", "tls"],
   postgres: ["require_tls"],
-  redis: ["tls"],
+  redis: ["tls"], mqtt: ["tls"], udp: ["payload", "expect"],
   domain: ["warn_days"],
   host: ["max_percent", "max_per_cpu"],
   libp2p: ["min_up", "min_peers"],
@@ -71,6 +74,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
   const [f, setF] = useState({
     name: existing?.name ?? "", kind: (existing?.kind ?? "http") as Check["kind"], target: existing?.target ?? "",
     service: "", interval: String(existing?.interval_seconds ?? 60),
+    payload: String(cfg.payload ?? ""), reply: String(cfg.expect ?? ""),
     method: String(cfg.method ?? "GET"), expect: Array.isArray(cfg.expect_status) ? (cfg.expect_status as number[]).join(", ") : "",
     keyword: String(cfg.keyword ?? ""), keywordAbsent: String(cfg.keyword_absent ?? ""),
     jsonPath: String(cfg.json_path ?? ""), jsonEquals: cfg.json_equals === undefined ? "" : String(cfg.json_equals),
@@ -142,7 +146,10 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       if (f.tls) config.tls = true;
     } else if (f.kind === "postgres") {
       if (f.requireTls) config.require_tls = true;
-    } else if (f.kind === "redis") {
+    } else if (f.kind === "udp") {
+      config.payload = f.payload;
+      if (f.reply) config.expect = f.reply;
+    } else if (f.kind === "redis" || f.kind === "mqtt") {
       if (f.tls) config.tls = true;
     } else if (f.kind === "host") {
       if (f.hostMetric.startsWith("load")) {
@@ -251,7 +258,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
           }
           if (Object.keys(sel).length === 0) throw new Error("Give the label that identifies the machine, for example host=db1");
           extra.agent_selector = sel;
-        } else if (customKind) {
+        } else if (customKind || ["docker", "udp", "mqtt"].includes(f.kind)) {
           const sel: Record<string, string> = {};
           for (const part of f.agentLabels.split(",").map((s) => s.trim()).filter(Boolean)) {
             const i = part.indexOf("=");
@@ -314,7 +321,10 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
         {(id) => <Input id={id} required={f.kind !== "external"} disabled={!!existing} placeholder={customKind ? customKind.target_placeholder : placeholder[f.kind as BuiltinKind]} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />}
       </Field>
       )}
-      {!existing && f.kind !== "host" && f.kind !== "libp2p" && f.kind !== "external" && !f.kind.startsWith("custom:") && hostedData && hostedData.locations.length > 0 && (
+      {!existing && ["docker", "udp", "mqtt"].includes(f.kind) && (
+        <Field label="Agent labels" hint={f.kind === "docker" ? "Select exactly one agent." : "Optional. Separate labels with commas."}>{(id) => <Input id={id} required={f.kind === "docker"} placeholder="host=db1" value={f.agentLabels} onChange={(e) => setF({ ...f, agentLabels: e.target.value })} />}</Field>
+      )}
+      {!existing && !["docker", "udp", "mqtt"].includes(f.kind) && f.kind !== "host" && f.kind !== "libp2p" && f.kind !== "external" && !f.kind.startsWith("custom:") && hostedData && hostedData.locations.length > 0 && (
         <Field label="Run from" hint={f.runFrom === "own" ? "Your own agents, or any agent that can reach the target." : "Shared locations only reach public addresses you have verified, at most once a minute. Turn locations on and verify domains from the Agents page."}>
           {(id) => (
             <Select id={id} value={f.runFrom} onChange={(e) => setF({ ...f, runFrom: e.target.value })}>
@@ -348,7 +358,13 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       {f.kind === "postgres" && (
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.requireTls} onChange={(e) => setF({ ...f, requireTls: e.target.checked })} /> Fail when the server does not offer TLS</label>
       )}
-      {f.kind === "redis" && (
+      {f.kind === "udp" && (
+        <>
+          <Field label="Request text">{(id) => <Input required id={id} value={f.payload} onChange={(e) => setF({ ...f, payload: e.target.value })} />}</Field>
+          <Field label="Exact reply (optional)">{(id) => <Input id={id} value={f.reply} onChange={(e) => setF({ ...f, reply: e.target.value })} />}</Field>
+        </>
+      )}
+      {(f.kind === "redis" || f.kind === "mqtt") && (
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.tls} onChange={(e) => setF({ ...f, tls: e.target.checked })} /> Use TLS</label>
       )}
       {f.kind === "host" && (

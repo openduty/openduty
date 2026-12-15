@@ -58,6 +58,12 @@ func Run(ctx context.Context, s Spec) Result {
 	switch s.Kind {
 	case "http":
 		r = runHTTP(ctx, s)
+	case "docker":
+		r = runDocker(ctx, s)
+	case "mqtt":
+		r = runMQTT(ctx, s)
+	case "udp":
+		r = runUDP(ctx, s)
 	case "tcp":
 		r = runTCP(ctx, s)
 	case "tls":

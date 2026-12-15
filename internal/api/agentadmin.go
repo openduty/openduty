@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -129,6 +131,8 @@ type checkIn struct {
 	Secrets *checks.Secrets `json:"secrets"`
 }
 
+var containerName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$`)
+
 func validateTarget(kind, target string) error {
 	if checks.IsCustom(kind) {
 		return nil // the declaring agent's kind decides what a target means; validateCustomCheck bounds it
@@ -141,6 +145,16 @@ func validateTarget(kind, target string) error {
 		}
 		if u.User != nil {
 			return fmt.Errorf("do not put credentials in the URL: use secrets.basic_auth, which is stored encrypted")
+		}
+	case "docker":
+		if !containerName.MatchString(target) {
+			return fmt.Errorf("docker target must be a container name or ID")
+		}
+	case "udp", "mqtt":
+		host, port, err := net.SplitHostPort(target)
+		n, e := strconv.ParseUint(port, 10, 16)
+		if err != nil || host == "" || strings.ContainsAny(host, " /@\t\r\n") || e != nil || n == 0 {
+			return fmt.Errorf("%s target must be host:port", kind)
 		}
 	case "tcp", "tls":
 		if _, _, err := net.SplitHostPort(target); err != nil {
@@ -197,6 +211,17 @@ func (s *Server) createCheckFrom(ctx context.Context, tx tenancy.TenantTx, in ch
 	if in.Kind == "external" {
 		return s.createExternalCheck(ctx, tx, in)
 	}
+	out, status, err := s.saveCheck(ctx, tx, in, "")
+	if err == nil {
+		err = checks.Reconcile(ctx, tx)
+	}
+	return out, status, err
+}
+
+// saveCheck shares API validation and defaults with declarative checks.
+// Only apply passes a locked existing ID. The caller reconciles assignments
+// after saving all checks in the transaction.
+func (s *Server) saveCheck(ctx context.Context, tx tenancy.TenantTx, in checkIn, existing string) (any, int, error) {
 	if err := validateTarget(in.Kind, in.Target); err != nil {
 		return nil, 0, bad(err.Error())
 	}
@@ -291,10 +316,10 @@ func (s *Server) createCheckFrom(ctx context.Context, tx tenancy.TenantTx, in ch
 	// A host check measures the one machine its labels select, so it needs a
 	// selector, and that selector must pick out exactly one agent: with several, one
 	// healthy host's OK result could resolve another's breach.
-	if in.Kind == "host" {
+	if in.Kind == "host" || in.Kind == "docker" {
 		switch {
 		case len(in.AgentSelector) == 0:
-			return nil, 0, bad("a host check measures one machine: give agent_selector labels that select it")
+			return nil, 0, bad("this check measures one machine: give agent_selector labels that select it")
 		case matching == 0 && tooOld > 0:
 			return nil, 0, bad(fmt.Sprintf("the agent that matches these labels is too old to read %q (it needs protocol %d, see the agents page for its version); upgrade it", in.Target, checks.MinProtocolFor(in.Kind, in.Target)))
 		case matching != 1:
@@ -318,6 +343,19 @@ func (s *Server) createCheckFrom(ctx context.Context, tx tenancy.TenantTx, in ch
 	if in.RecoveryWindowSeconds == 0 {
 		in.RecoveryWindowSeconds = 180
 	}
+	if existing != "" {
+		tag, err := tx.Exec(ctx, `UPDATE check_def SET target=$2,interval_seconds=$3,timeout_seconds=$4,config_json=$5::jsonb,
+ agent_selector_json=$6::jsonb,confirm_quorum=$7,confirm_window_seconds=$8,recovery_quorum=$9,recovery_window_seconds=$10,version=version+1
+ WHERE id=$1::uuid AND (target,interval_seconds,timeout_seconds,config_json,agent_selector_json,confirm_quorum,confirm_window_seconds,recovery_quorum,recovery_window_seconds)
+ IS DISTINCT FROM ($2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,$9,$10)`, existing, in.Target, in.IntervalSeconds, in.TimeoutSeconds, cfg, sel, cq, in.ConfirmWindowSeconds, rq, in.RecoveryWindowSeconds)
+		if err != nil {
+			return nil, 0, err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil, http.StatusNotModified, nil
+		}
+		return nil, http.StatusOK, nil
+	}
 	var id string
 	if err := tx.QueryRow(ctx, `INSERT INTO check_def (org_id, service_id, name, kind, target, interval_seconds, timeout_seconds, config_json, agent_selector_json,
 	      confirm_quorum, confirm_window_seconds, recovery_quorum, recovery_window_seconds) VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13) RETURNING id::text`,
@@ -340,7 +378,7 @@ func (s *Server) createCheckFrom(ctx context.Context, tx tenancy.TenantTx, in ch
 	if tooOld > 0 {
 		out["agents_needing_upgrade"] = tooOld
 	}
-	return out, http.StatusCreated, checks.Reconcile(ctx, tx)
+	return out, http.StatusCreated, nil
 }
 
 func (s *Server) validateSecrets(kind string, sec *checks.Secrets) error {

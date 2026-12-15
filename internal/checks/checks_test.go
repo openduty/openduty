@@ -599,6 +599,8 @@ func TestMinProtocolSQLAgreesWithMinProtocol(t *testing.T) {
 			wantMinor = 3
 		case "journey":
 			wantMinor = 4
+		case "docker", "udp", "mqtt":
+			wantMinor = 7
 		}
 		if want != wantMinor || !strings.Contains(minProtocolSQL, fmt.Sprintf("WHEN '%s' THEN %d", k, wantMinor)) {
 			t.Errorf("%s: MinProtocol=%d, sql=%s", k, want, minProtocolSQL)

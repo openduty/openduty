@@ -16,6 +16,9 @@ var allowedConfig = map[string][]string{
 	"http":     {"method", "headers", "body", "expect_status", "keyword", "keyword_absent", "body_regex", "json_path", "json_equals", "json_min", "json_max", "expect_headers", "max_response_ms", "max_ttfb_ms", "min_body_bytes", "min_kbps", "follow_redirects", "insecure_skip_verify"},
 	"journey":  {"steps", "insecure_skip_verify"},
 	"tcp":      {},
+	"docker":   {},
+	"mqtt":     {"tls", "server_name"},
+	"udp":      {"payload", "expect"},
 	"tls":      {"server_name", "ca_pem", "insecure_skip_verify", "pin_txt", "resolvers", "warn_days"},
 	"dns":      {"record", "resolvers", "baseline"},
 
@@ -36,11 +39,11 @@ const MaxMinBodyBytes = 64 << 20
 const MinRateBytes = 64 << 10
 
 // Kinds lists every check kind, in the order the UI offers them.
-var Kinds = []string{"http", "tcp", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain", "host", "libp2p", "journey", "external"}
+var Kinds = []string{"http", "tcp", "docker", "udp", "mqtt", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain", "host", "libp2p", "journey", "external"}
 
 // kindMinProtocol is the agent protocol minor each newer kind first appeared in.
 // Kinds not listed predate versioning and any agent core accepts can run them.
-var kindMinProtocol = map[string]int{"icmp": 2, "smtp": 2, "grpc": 2, "postgres": 2, "redis": 2, "domain": 2, "host": 2, "libp2p": 3, "journey": 4}
+var kindMinProtocol = map[string]int{"icmp": 2, "smtp": 2, "grpc": 2, "postgres": 2, "redis": 2, "domain": 2, "host": 2, "libp2p": 3, "journey": 4, "docker": 7, "mqtt": 7, "udp": 7}
 
 // Host targets that older agents do not know. The load targets arrived after protocol 3 and swap and inodes after 4, with
 // no bump of their own, so the agent protocol is what tells core whether an agent can read them.
@@ -142,12 +145,15 @@ func ValidateConfig(kind string, cfg map[string]any) error {
 		}
 		return nil
 	}
-	for _, f := range []error{str("keyword", 512), str("keyword_absent", 512), str("body_regex", 512), str("json_path", 256), str("body", 8192),
+	for _, f := range []error{str("payload", 1400), str("expect", 4096), str("keyword", 512), str("keyword_absent", 512), str("body_regex", 512), str("json_path", 256), str("body", 8192),
 		str("server_name", 253), str("pin_txt", 253), str("ca_pem", 32768), str("record", 16), str("baseline", 4096),
 		boolean("follow_redirects"), boolean("insecure_skip_verify"), boolean("tls"), boolean("starttls"), boolean("require_tls"), str("service", 256), str("rdap_base", 512)} {
 		if f != nil {
 			return f
 		}
+	}
+	if kind == "udp" && (cfg["payload"] == nil || cfg["payload"] == "") {
+		return fmt.Errorf("config.payload is required for UDP checks")
 	}
 	if m, ok := cfg["method"].(string); ok && !methods[strings.ToUpper(m)] {
 		return fmt.Errorf("config.method must be one of GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")

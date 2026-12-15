@@ -13,6 +13,16 @@ func (s *Server) policyUpdateRoutes(mux *routeMux) {
 	mux.HandleFunc("PUT /api/v1/escalation-policies/{id}", s.with(tenancy.ActionManage, s.updatePolicy))
 }
 
+type policyInput struct {
+	Name        string `json:"name"`
+	RepeatCount int    `json:"repeat_count"`
+	Steps       []struct {
+		DelaySeconds int    `json:"delay_seconds"`
+		TargetKind   string `json:"target_kind"`
+		TargetID     string `json:"target_id"`
+	} `json:"steps"`
+}
+
 // updatePolicy replaces a policy's name, repeat count and steps in place. A policy cannot be deleted once an
 // incident was paged with it, so changing one by replacing it is not possible for any policy in real use.
 //
@@ -23,18 +33,14 @@ func (s *Server) updatePolicy(ctx context.Context, tx tenancy.TenantTx, userID s
 	if err != nil {
 		return nil, 0, err
 	}
-	var in struct {
-		Name        string `json:"name"`
-		RepeatCount int    `json:"repeat_count"`
-		Steps       []struct {
-			DelaySeconds int    `json:"delay_seconds"`
-			TargetKind   string `json:"target_kind"`
-			TargetID     string `json:"target_id"`
-		} `json:"steps"`
-	}
+	var in policyInput
 	if err := decodeBody(r, &in); err != nil || strings.TrimSpace(in.Name) == "" || len(in.Steps) == 0 {
 		return nil, 0, bad("name and at least one step are required")
 	}
+	return replacePolicy(ctx, tx, "user:"+userID, id, in)
+}
+
+func replacePolicy(ctx context.Context, tx tenancy.TenantTx, actor, id string, in policyInput) (any, int, error) {
 	if in.RepeatCount < 0 || in.RepeatCount > 50 {
 		return nil, 0, bad("repeat_count must be between 0 and 50")
 	}
@@ -68,7 +74,7 @@ func (s *Server) updatePolicy(ctx context.Context, tx tenancy.TenantTx, userID s
 			return nil, 0, bad(fmt.Sprintf("step %d is invalid (unknown user or schedule?)", i))
 		}
 	}
-	return map[string]any{"id": id}, http.StatusOK, tx.Audit(ctx, "user:"+userID, "escalation_policy.update", id, map[string]any{"name": in.Name, "was": old, "steps": len(in.Steps)})
+	return map[string]any{"id": id}, http.StatusOK, tx.Audit(ctx, actor, "escalation_policy.update", id, map[string]any{"name": in.Name, "was": old, "steps": len(in.Steps)})
 }
 
 // checkStepTarget makes sure a step pages someone who exists in this organization: a member, or one of its schedules.
