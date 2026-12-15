@@ -10,9 +10,9 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(location.search),
   useRouter: () => ({ push }),
 }));
-vi.mock("@/lib/auth", () => ({ useAuth: () => ({ me: { can: { respond } } }) }));
+vi.mock("@/lib/auth", () => ({ useAuth: () => ({ me: { org_id: "one", user: { id: "user" }, can: { respond } } }) }));
 vi.mock("@/lib/api", () => ({ api: vi.fn(), fetcher: vi.fn() }));
-vi.mock("swr", () => ({ default: () => ({ data: { incidents: [], services: [
+vi.mock("swr", () => ({ default: (key: string) => ({ data: key.startsWith("/me/") ? undefined : { incidents: [], services: [
   { id: "svc", name: "Web" }, { id: "old", name: "Archived", archived: true },
 ] } }) }));
 

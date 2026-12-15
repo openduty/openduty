@@ -111,11 +111,12 @@ var registry = map[string]probe{
 
 // Tables that intentionally have no tenant policy.
 var exempt = map[string]string{
-	"schema_migration": "migration bookkeeping, owner-only",
-	"instance_setting": "installation-wide settings, not tenant data; the app role has no grant and reaches it only through definer functions",
-	"request_budget":   "global traffic counters keyed by digest, only accessible via spend_budget",
-	"ping_pressure":    "global write-latency signal, no tenant data, app role only calls functions",
-	"signup_attempt":   "installation-wide sign-up rate limit counters keyed by a hash, not tenant data; the app role has no grant and reaches it only through signup_allow",
+	"schema_migration":  "migration bookkeeping, owner-only",
+	"instance_setting":  "installation-wide settings, not tenant data; the app role has no grant and reaches it only through definer functions",
+	"request_budget":    "global traffic counters keyed by digest, only accessible via spend_budget",
+	"notify_capability": "installation-wide adapter names and worker timestamps, no tenant data",
+	"ping_pressure":     "global write-latency signal, no tenant data, app role only calls functions",
+	"signup_attempt":    "installation-wide sign-up rate limit counters keyed by a hash, not tenant data; the app role has no grant and reaches it only through signup_allow",
 }
 
 type accessPath struct {

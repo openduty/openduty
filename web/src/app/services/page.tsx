@@ -82,7 +82,7 @@ export default function Services() {
         )}
       </Card>
 
-      <div className="mt-8">
+      <div id="policies" className="mt-8">
         <Card>
           <CardHeader title="Escalation policies" action={me.can.manage && <Button variant="secondary" size="sm" onClick={() => setPolicy("new")}><Plus className="h-4 w-4" />New policy</Button>} />
           {policies.length === 0 ? <EmptyState title="No policies">A policy decides who is notified, in what order, and how long to wait.</EmptyState> : (

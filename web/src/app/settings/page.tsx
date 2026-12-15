@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
@@ -21,11 +22,24 @@ const kinds = [
   ["webhook", "Custom webhook", "https://hooks.example.com/openduty"],
 ] as const;
 
+const providers: Record<string, string> = {
+  email: "SMTP or Cloudflare Email", sms: "Twilio or Vonage", voice: "Twilio or Vonage",
+  telegram: "Telegram bot token", pushover: "Pushover app token", matrix: "Matrix homeserver and access token",
+};
+
 export default function Settings() {
   const toast = useToast();
   const { me } = useAuth();
   const { data: cm, mutate: mcm } = useSWR<{ contact_methods: ContactMethod[] }>("/me/contact-methods", fetcher);
   const { data: nr, error, mutate: mnr } = useSWR<{ notification_rules: NotificationRule[] }>("/me/notification-rules", fetcher);
+  const { data: report, error: reportError } = useSWR<{ workers: number; channels: Record<string, number> }>("/me/notification-channels", fetcher, { refreshInterval: 30000 });
+  function availability(k: string) {
+    if (!providers[k]) return "URL only";
+    if (reportError || !report?.workers) return "Unknown";
+    const count = report.channels[k];
+    if (!count) return "Not configured";
+    return count === report.workers ? "Configured" : "Some workers only";
+  }
   const [kind, setKind] = useState("email");
   const [addr, setAddr] = useState("");
   const [err, setErr] = useState<unknown>(null);
@@ -42,12 +56,13 @@ export default function Settings() {
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="space-y-6">
         <Card>
-          <CardHeader title="Contact methods" />
+          <CardHeader title={<span id="contacts">Contact methods</span>} />
+          <p id="test-contact" className="px-4 pt-3 text-sm">Use Send test to send a real notification. {me.can.respond && <Link className="underline" href="/incidents/?new=1">Trigger a test incident</Link>}</p>
           {!cm ? <Spinner /> : methods.length === 0 ? <EmptyState title="None yet">Add at least one so you can be notified.</EmptyState> : (
             <ul className="divide-y divide-slate-100 dark:divide-slate-800">
               {methods.map((m) => (
                 <li key={m.id} className="flex items-center justify-between px-4 py-2.5 text-sm">
-                  <span><Badge>{m.kind}</Badge> <span className="ml-2 font-mono text-xs">{m.address}</span></span>
+                  <span className="min-w-0 break-words"><Badge>{m.kind}</Badge> {providers[m.kind] && availability(m.kind)} <span className="ml-2 font-mono text-xs">{m.address}</span></span>
                   <TestContact id={m.id} />
                   <button aria-label={`Remove ${m.kind}`} onClick={() => remove(`/me/contact-methods/${m.id}`, mcm)} className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-red-600 dark:hover:bg-slate-800"><Trash2 className="h-4 w-4" /></button>
                 </li>
@@ -59,10 +74,14 @@ export default function Settings() {
             try { await api("POST", "/me/contact-methods", { kind, address: addr }); setAddr(""); mcm(); toast("Contact method added"); } catch (x) { setErr(x); }
           }}>
             {err !== null && <ErrorNote error={err} />}
-            <div className="grid grid-cols-3 gap-2">
-              <Field label="Type">{(id) => <Select id={id} value={kind} onChange={(e) => setKind(e.target.value)}>{kinds.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select>}</Field>
-              <div className="col-span-2"><Field label="Address">{(id) => <Input id={id} required value={addr} placeholder={kinds.find((k) => k[0] === kind)?.[2]} onChange={(e) => setAddr(e.target.value)} />}</Field></div>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <Field label="Type">{(id) => <Select id={id} value={kind} onChange={(e) => setKind(e.target.value)}>{kinds.map(([k, l]) => <option key={k} value={k}>{l} · {availability(k)}</option>)}</Select>}</Field>
+              <div className="sm:col-span-2"><Field label="Address">{(id) => <Input id={id} required value={addr} placeholder={kinds.find((k) => k[0] === kind)?.[2]} onChange={(e) => setAddr(e.target.value)} />}</Field></div>
             </div>
+            <p role="status" className="text-sm text-slate-600 dark:text-slate-400">
+              {providers[kind] ? `Requires ${providers[kind]} on openduty-notify. ${availability(kind)}.` : "Use the destination URL. No provider credentials are needed on the worker."}
+              {(reportError || !report?.workers) && " No recent worker report available. Delivery is unknown."}
+            </p>
             <Button type="submit" size="sm">Add</Button>
           </form>
         </Card>
@@ -72,7 +91,7 @@ export default function Settings() {
         </div>
 
         <Card>
-          <CardHeader title="Notification rules" subtitle="Applied in order after an incident reaches you." />
+          <CardHeader title={<span id="rules">Notification rules</span>} subtitle="Applied in order after an incident reaches you." />
           {error ? <div className="p-4"><ErrorNote error={error} /></div> : !nr ? <Spinner /> : nr.notification_rules.length === 0 ? <EmptyState title="No rules">Without a rule you will not be notified.</EmptyState> : (
             <ul className="divide-y divide-slate-100 dark:divide-slate-800">
               {nr.notification_rules.map((r) => (

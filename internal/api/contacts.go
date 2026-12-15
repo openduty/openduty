@@ -21,6 +21,7 @@ import (
 func (s *Server) contactRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /api/v1/me/contact-methods/{id}/test", s.with(tenancy.ActionRead, s.testContact))
 	mux.HandleFunc("GET /api/v1/me/contact-methods/{id}/test/{delivery}", s.with(tenancy.ActionRead, s.testResult))
+	mux.HandleFunc("GET /api/v1/me/notification-channels", s.with(tenancy.ActionRead, s.notificationChannels))
 	mux.HandleFunc("GET /api/v1/me/contact-methods", s.with(tenancy.ActionRead, s.listContacts))
 	mux.HandleFunc("POST /api/v1/me/contact-methods", s.with(tenancy.ActionRead, s.createContact))
 	mux.HandleFunc("DELETE /api/v1/me/contact-methods/{id}", s.with(tenancy.ActionRead, s.deleteContact))
@@ -288,4 +289,17 @@ func (s *Server) testResult(ctx context.Context, tx tenancy.TenantTx, uid string
 		return nil, 0, apiError{404, "test not found"}
 	}
 	return map[string]string{"state": state, "error": redact.String(msg)}, 200, err
+}
+
+func (s *Server) notificationChannels(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
+	var workers int
+	var channels map[string]int
+	err := tx.QueryRow(ctx, `
+		WITH live AS (
+			SELECT kinds FROM notify_capability WHERE reported_at > now() - interval '90 seconds'
+		), counts AS (
+			SELECT kind, count(*) AS n FROM live, unnest(kinds) AS kind GROUP BY kind
+		)
+		SELECT (SELECT count(*) FROM live), coalesce(jsonb_object_agg(kind, n), '{}') FROM counts`).Scan(&workers, &channels)
+	return map[string]any{"workers": workers, "channels": channels}, http.StatusOK, err
 }
