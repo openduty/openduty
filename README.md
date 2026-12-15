@@ -77,7 +77,7 @@ The [wiki](https://github.com/openduty/openduty/wiki) is the map; these are the 
 - [Possibly related incidents: suggestions a person confirms, linking and merging by a person, never automatic](guides/related-incidents.md)
 - [Seen before: similar past incidents and search, with what fixed them](guides/similar-incidents.md)
 - [OpenDuty as an MCP server: read and act on incidents from an editor or coding agent](guides/mcp.md)
-- [Manage services, escalation policies and HTTP checks with Terraform](guides/terraform.md)
+- [Install an agent and manage services, escalation policies and HTTP checks with Terraform](guides/terraform.md)
 - [A change stream for agents: server-sent events with a resume cursor](guides/event-stream.md)
 - [A first-responder investigator: evidence from metrics, Kubernetes, logs and deploys, read-only](guides/investigator.md)
 - [Automation agents: scoped, audited tokens for software that reads OpenDuty or acts on incidents](guides/automation-agents.md)
