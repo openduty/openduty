@@ -197,6 +197,26 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 			p.skip = true
 			return err
 		}
+		if n.Kind == "slack" {
+			var blob []byte
+			err := tx.QueryRow(ctx, `SELECT destination FROM escalation_channel WHERE id=$1`, n.Subject).Scan(&blob)
+			if errors.Is(err, pgx.ErrNoRows) {
+				p.skip = true
+				_, err = tx.Exec(ctx, "UPDATE notification SET state='cancelled' WHERE id=$1", n.ID)
+				return err
+			}
+			if err != nil {
+				return err
+			}
+			raw, err := w.Store.OpenOutbound("channel/"+n.OrgID+"/"+n.Subject, blob)
+			if err != nil {
+				p.failed = "channel credentials unavailable"
+				return nil
+			}
+			body := strings.ToUpper(n.Urgency) + " — " + title + "\n" + strings.TrimRight(w.Cfg.BaseURL, "/") + "/incidents/" + n.IncidentID
+			p.d = Delivery{Notification: n, Address: string(raw), Message: Message{Body: body}}
+			return nil
+		}
 		kind, addr, ok, err := tx.ResolveAddress(ctx, n.UserID, n.ContactMethodID)
 		if err != nil {
 			return err
@@ -241,7 +261,7 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 		w.finish(ctx, n, "", sendLifecycle(sctx, subscriberClient, p.hook, n, time.Now()))
 		return
 	}
-	if (n.Purpose == PurposeStatusConfirm || n.Purpose == PurposeStatusUpdate) && (n.Kind == "slack" || n.Kind == "webhook") {
+	if n.Kind == "slack" || (n.Purpose == PurposeStatusConfirm || n.Purpose == PurposeStatusUpdate) && n.Kind == "webhook" {
 		ref, err := sendStatusHook(sctx, p.d, subscriberClient)
 		w.finish(ctx, n, ref, err)
 		return

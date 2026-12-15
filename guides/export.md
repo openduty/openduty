@@ -31,7 +31,7 @@ array of rows named after what it holds. CSV: a zip with one `<section>.csv` per
 |---|---|
 | `organization`, `members` | name, slug and settings; each person's id, email, name, time zone and role |
 | `services`, `service_dependencies` | including runbook, auto-resolve and archive state |
-| `escalation_policies`, `escalation_steps`, `schedules`, `schedule_layers`, `schedule_overrides` | who gets paged, and when |
+| `escalation_policies`, `escalation_steps`, `escalation_channels` (IDs and names only), `schedules`, `schedule_layers`, `schedule_overrides` | who gets paged, and when |
 | `alert_rules`, `inbound_mappings`, `github_routes` | routing |
 | `maintenance_windows` | |
 | `checks`, `check_hourly_rollups`, `slos`, `heartbeats`, `agents`, `agent_check_kinds` | monitoring (hourly rollups, not raw results) |

@@ -656,8 +656,8 @@ func (s *Server) createPolicy(ctx context.Context, tx tenancy.TenantTx, _ string
 	if err := decodeBody(r, &in); err != nil || in.Name == "" || len(in.Steps) == 0 {
 		return nil, 0, bad("name and at least one step are required")
 	}
-	if in.Steps[len(in.Steps)-1].TargetKind == "agent" {
-		return nil, 0, bad("the last step must page a person or a schedule, so that someone is always reached")
+	if in.RepeatCount < 0 || in.RepeatCount > 50 {
+		return nil, 0, bad("repeat_count must be between 0 and 50")
 	}
 	var id string
 	if err := tx.QueryRow(ctx, `INSERT INTO escalation_policy (org_id, name, repeat_count) VALUES ($1::uuid,$2,$3) RETURNING id::text`,

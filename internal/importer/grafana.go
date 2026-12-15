@@ -51,6 +51,7 @@ type gBundle struct {
 		Type           string   `json:"type"`
 		Persons        []string `json:"persons_to_notify"`
 		NotifySchedule string   `json:"notify_schedule"`
+		ChannelID      string   `json:"openduty_channel_id"`
 		Duration       int      `json:"duration"`
 	} `json:"escalation_policies"`
 	Integrations []struct {
@@ -115,6 +116,11 @@ func ParseGrafanaOnCall(data []byte) (*Model, error) {
 			steps[p.Chain] = append(steps[p.Chain], Step{Delay: pending[p.Chain], TargetKind: "schedule", TargetExt: p.NotifySchedule})
 			pending[p.Chain] = 0
 		default:
+			if p.ChannelID != "" {
+				steps[p.Chain] = append(steps[p.Chain], Step{Delay: pending[p.Chain], TargetKind: "channel", TargetExt: p.ChannelID})
+				pending[p.Chain] = 0
+				continue
+			}
 			m.warnf("escalation chain %s: step type %q has no equivalent and was skipped", p.Chain, p.Type)
 		}
 	}
@@ -138,6 +144,7 @@ func sortedPolicies(b gBundle) []struct {
 	Type           string   `json:"type"`
 	Persons        []string `json:"persons_to_notify"`
 	NotifySchedule string   `json:"notify_schedule"`
+	ChannelID      string   `json:"openduty_channel_id"`
 	Duration       int      `json:"duration"`
 } {
 	ps := append(b.Policies[:0:0], b.Policies...)

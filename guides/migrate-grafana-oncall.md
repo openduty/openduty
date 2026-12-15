@@ -47,7 +47,11 @@ schedule generator in memory; nothing is written.
   Unsupported restricted custom intervals and longer partial periods are skipped
   with a warning. Review these before cutover.
 - A `notify_persons` group becomes one [simultaneous escalation step](apply.md#page-several-responders-together).
-  Round-robin steps still become sequential steps with a warning.
+  `notify_person_next_each_time` preserves the group and rotates one eligible responder per turn.
+- To map an otherwise unsupported channel step, register a [Slack destination](apply.md#slack-channel-destinations)
+  first and add `"openduty_channel_id": "<destination UUID>"` to that step in the bundle.
+  The importer checks the destination in the current organization and rejects policies
+  that end on a channel after unmapped users and schedules have been removed.
 - Escalation step types with no equivalent are skipped and named.
 - A rotation slot with several simultaneous people is not supported.
 

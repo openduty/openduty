@@ -115,3 +115,55 @@ func TestRoundRobin(t *testing.T) {
 		}
 	}
 }
+
+func TestChannelPolicy(t *testing.T) {
+	e, other := newEnv(t), newEnv(t)
+	e.store.SetSigningSecret([]byte("test-secret"))
+	path := "/api/v1/escalation-channels"
+	policies := "/api/v1/escalation-policies"
+	var ch struct{ ID string }
+	e.call("POST", path, e.token, ruleBody{"name": "ops", "url": "https://localhost/"}, 400, nil)
+	e.call("POST", path, e.token, ruleBody{"name": "ops", "url": "https://hooks.slack.com/services/T/B/secret"}, 201, &ch)
+	if got := string(e.call("GET", path, e.token, nil, 200, nil)); strings.Contains(got, "secret") || !strings.Contains(got, ch.ID) {
+		t.Fatal(got)
+	}
+	channel := ruleBody{"target_kind": "channel", "target_id": ch.ID}
+	human := ruleBody{"target_kind": "user", "target_id": e.user}
+	mixed := ruleBody{"target_kind": "user", "target_id": e.user, "additional_targets": []ruleBody{channel}, "routing": "round_robin"}
+	policy := func(steps ...ruleBody) ruleBody { return ruleBody{"name": "ops", "steps": steps} }
+	other.call("POST", policies, other.token, policy(channel, ruleBody{"target_kind": "user", "target_id": other.user}), 400, nil)
+	e.call("POST", policies, e.token, policy(human, channel), 400, nil)
+	e.call("PUT", policies+"/"+e.policy, e.token, policy(mixed), 400, nil)
+	mixed["routing"] = "all"
+	e.call("PUT", policies+"/"+e.policy, e.token, policy(channel, mixed), 200, nil)
+	e.enqueue(trigger(e.svcTok, "channel"), 202)
+	e.drain(e.timerWorker())
+	if n := e.count("SELECT count(*) FROM notification WHERE org_id=$1 AND kind='slack' AND subject=$2 AND user_id IS NULL AND state='pending'", e.org, ch.ID); n != 2 {
+		t.Fatal(n)
+	}
+	if n := e.count("SELECT count(*) FROM notification WHERE org_id=$1 AND user_id=$2 AND state='pending'", e.org, e.user); n != 1 {
+		t.Fatal(n)
+	}
+	e.enqueue(ruleBody{"routing_key": e.svcTok, "event_action": "resolve", "dedup_key": "channel"}, 202)
+	if n := e.count("SELECT count(*) FROM notification WHERE org_id=$1 AND state='cancelled'", e.org); n != 3 {
+		t.Fatal(n)
+	}
+	doc := fmt.Sprintf(`escalation_policies:
+  - name: ops
+    steps:
+      - target_kind: user
+        target_id: %s
+        additional_targets:
+          - target_kind: channel
+            target_id: %s
+`, e.user, ch.ID)
+	for _, want := range []string{"update policy ops", "unchanged policy ops"} {
+		changes, err := ApplyConfig(t.Context(), e.store, e.org, strings.NewReader(doc), false)
+		if err != nil || len(changes) != 1 || changes[0] != want {
+			t.Fatal(changes, err)
+		}
+	}
+	e.call("DELETE", path+"/"+ch.ID, e.token, nil, 409, nil)
+	e.call("PUT", policies+"/"+e.policy, e.token, policy(human), 200, nil)
+	e.call("DELETE", path+"/"+ch.ID, e.token, nil, 204, nil)
+}

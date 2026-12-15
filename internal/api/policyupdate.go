@@ -11,6 +11,9 @@ import (
 )
 
 func (s *Server) policyUpdateRoutes(mux *routeMux) {
+	mux.HandleFunc("POST /api/v1/escalation-channels", s.with(tenancy.ActionManage, s.createChannel))
+	mux.HandleFunc("GET /api/v1/escalation-channels", s.with(tenancy.ActionRead, s.listChannels))
+	mux.HandleFunc("DELETE /api/v1/escalation-channels/{id}", s.with(tenancy.ActionManage, s.deleteChannel))
 	mux.HandleFunc("PUT /api/v1/escalation-policies/{id}", s.with(tenancy.ActionManage, s.updatePolicy))
 }
 
@@ -57,10 +60,22 @@ func insertSteps(ctx context.Context, tx tenancy.TenantTx, id string, in policyI
 			return bad("at most 32 targets per step")
 		}
 		targets := append([]schedule.Target{{Kind: st.TargetKind, ID: st.TargetID}}, st.Additional...)
+		human := false
 		seen := map[schedule.Target]bool{}
 		for _, t := range targets {
-			if t.Kind != "user" && t.Kind != "schedule" && !(len(targets) == 1 && t.Kind == "agent") {
-				return bad(fmt.Sprintf("step %d: choose users and schedules or a single agent", i))
+			switch t.Kind {
+			case "user", "schedule":
+				human = true
+			case "channel":
+				if st.Routing != "all" {
+					return bad("channels require all routing")
+				}
+			case "agent":
+				if len(targets) != 1 {
+					return bad("an agent must run alone")
+				}
+			default:
+				return bad(fmt.Sprintf("step %d: unknown target kind", i))
 			}
 			if seen[t] {
 				return bad(fmt.Sprintf("step %d: duplicate target", i))
@@ -69,6 +84,9 @@ func insertSteps(ctx context.Context, tx tenancy.TenantTx, id string, in policyI
 			if err := checkStepTarget(ctx, tx, i, t.Kind, t.ID); err != nil {
 				return err
 			}
+		}
+		if !human && i == len(in.Steps)-1 {
+			return bad("the last step must page a person or a schedule, so that someone is always reached")
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO escalation_step (org_id,policy_id,step_index,delay_seconds,target_kind,target_id,additional_targets,routing)
  VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, tx.OrgID(), id, i, st.DelaySeconds, st.TargetKind, st.TargetID, st.Additional, st.Routing); err != nil {
@@ -99,9 +117,6 @@ func replacePolicy(ctx context.Context, tx tenancy.TenantTx, actor, id string, i
 	if in.RepeatCount < 0 || in.RepeatCount > 50 {
 		return nil, 0, bad("repeat_count must be between 0 and 50")
 	}
-	if last := in.Steps[len(in.Steps)-1].TargetKind; last == "agent" {
-		return nil, 0, bad("the last step must page a person or a schedule, so that someone is always reached")
-	}
 	var old string
 	if err := tx.QueryRow(ctx, `SELECT name FROM escalation_policy WHERE id = $1::uuid FOR UPDATE`, id).Scan(&old); err != nil {
 		return nil, 0, notFound("escalation policy not found")
@@ -126,6 +141,8 @@ func checkStepTarget(ctx context.Context, tx tenancy.TenantTx, i int, kind, id s
 	var ok bool
 	q := `SELECT EXISTS (SELECT 1 FROM membership WHERE user_id = $1::uuid)` // membership rows are visible only for this organization
 	switch kind {
+	case "channel":
+		q = `SELECT EXISTS (SELECT 1 FROM escalation_channel WHERE id=$1::uuid FOR KEY SHARE)`
 	case "schedule":
 		q = `SELECT EXISTS (SELECT 1 FROM schedule WHERE id = $1::uuid)`
 	case "agent":

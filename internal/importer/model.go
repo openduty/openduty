@@ -44,7 +44,7 @@ type Step struct {
 	AdditionalUsers []string
 	RoundRobin      bool
 	Delay           time.Duration
-	TargetKind      string // user | schedule
+	TargetKind      string // user | schedule | channel
 	TargetExt       string
 }
 
@@ -92,6 +92,15 @@ func Apply(ctx context.Context, st *tenancy.Store, orgID string, m *Model, mintT
 	sum := Summary{IngestTokens: map[string]string{}}
 	userIDs := map[string]string{} // ext id -> our id
 	byEmail := map[string]string{}
+
+	for _, p := range m.Policies {
+		if len(p.Steps) > 0 {
+			last := p.Steps[len(p.Steps)-1]
+			if last.TargetKind == "channel" && len(last.AdditionalUsers) == 0 {
+				return sum, fmt.Errorf("policy %q must end with a person or schedule", p.Name)
+			}
+		}
+	}
 
 	// Users first: creation is a pre-tenant operation.
 	for _, u := range m.Users {
@@ -196,6 +205,7 @@ func Apply(ctx context.Context, st *tenancy.Store, orgID string, m *Model, mintT
 				return fmt.Errorf("policy %q: %w", p.Name, err)
 			}
 			idx := 0
+			lastChannel := false
 			for _, s := range p.Steps {
 				var targets []schedule.Target
 				seen := map[schedule.Target]bool{}
@@ -214,7 +224,15 @@ func Apply(ctx context.Context, st *tenancy.Store, orgID string, m *Model, mintT
 						targets = append(targets, t)
 					}
 				}
-				add(s.TargetKind, s.TargetExt)
+				if s.TargetKind == "channel" {
+					var id string
+					if err := tx.QueryRow(ctx, `SELECT id::text FROM escalation_channel WHERE id=$1::uuid FOR KEY SHARE`, s.TargetExt).Scan(&id); err != nil {
+						return fmt.Errorf("policy %q: cannot map escalation channel: %w", p.Name, err)
+					}
+					targets = append(targets, schedule.Target{Kind: "channel", ID: id})
+				} else {
+					add(s.TargetKind, s.TargetExt)
+				}
 				for _, ext := range s.AdditionalUsers {
 					add("user", ext)
 				}
@@ -224,6 +242,7 @@ func Apply(ctx context.Context, st *tenancy.Store, orgID string, m *Model, mintT
 				if len(targets) > 32 {
 					return fmt.Errorf("policy %q exceeds 32 targets in one step", p.Name)
 				}
+				lastChannel = targets[0].Kind == "channel" && len(targets) == 1
 				routing := "all"
 				if s.RoundRobin {
 					routing = "round_robin"
@@ -233,6 +252,9 @@ func Apply(ctx context.Context, st *tenancy.Store, orgID string, m *Model, mintT
 					return fmt.Errorf("policy %q step: %w", p.Name, err)
 				}
 				idx++
+			}
+			if lastChannel {
+				return fmt.Errorf("policy %q must end with a person or schedule", p.Name)
 			}
 			if idx == 0 {
 				return fmt.Errorf("policy %q has no mappable steps; refusing to create a policy that pages nobody", p.Name)

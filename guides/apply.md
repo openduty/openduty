@@ -108,13 +108,35 @@ beside `additional_targets` in the example above, or select **Round robin**
 when creating a policy. The default `all` keeps simultaneous delivery.
 Grafana OnCall's `notify_person_next_each_time` imports as round robin.
 
-Each committed execution of a step, including a repeat, advances one shared
+Each committed execution with eligible responders, including a repeat, advances one shared
 counter. After resolving schedules and removing duplicates and users without a
 notification plan, the worker selects the counter modulo the eligible group
 size in declaration order. With stable membership each responder gets one turn
 per cycle. Changes in coverage can change the next person. Replacing the policy
 resets the counter. Retrying a delivery does not advance it. During a database
 outage the watchdog still notifies all reachable fallback responders.
+
+### Slack channel destinations
+
+After migration 0086, upgrade core, timer, watchdog and notify together. Set
+the same OPENDUTY_SIGNING_SECRET on core and notify. Managers register a
+Slack incoming webhook with POST /api/v1/escalation-channels using a JSON
+object with `name` and `url`. GET lists IDs and names. DELETE /api/v1/escalation-channels/{id}
+revokes a destination after removing its policy references. Webhook URLs are
+encrypted and omitted from listings, exports and queue entries.
+
+Choose Slack channel in the policy editor, or use `target_kind: channel` and
+the returned UUID as `target_id` in JSON or YAML. Channels can run alone
+before a human step or alongside people and schedules in `all` mode.
+They never take a round-robin turn or count as a final human or watchdog
+fallback. The watchdog uses immediate human contacts only.
+
+Each distinct channel ID queues one immediate Slack post per step per round
+with urgency, title and a link requiring sign-in. There are no responder
+action tokens. Channel delivery never waits for a human page or blocks the
+next step. Normal incident retries and cancellation apply. A post in flight
+can arrive after cancellation, and a retry after an uncertain response can
+deliver twice. Register each webhook once. Separate IDs are separate deliveries.
 
 ## Manage service ingest tokens
 
