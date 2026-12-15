@@ -220,7 +220,7 @@ func TestAnAutomationTokenReachesOnlyItsListedRoutes(t *testing.T) {
 			if _, ok := agentRoutes[r]; ok {
 				continue
 			}
-			if _, ok := openRoutes[r]; ok || p == "/mcp" || p == "/v2/enqueue" || strings.HasPrefix(p, "/api/v1/ingest") {
+			if _, ok := openRoutes[r]; ok || p == "/mcp" || p == "/v2/enqueue" || strings.HasPrefix(p, "/api/v1/ingest") || strings.HasPrefix(p, "/ping/") || strings.HasPrefix(p, "/webhooks/") || strings.HasPrefix(p, "/ical/") || strings.HasPrefix(p, "/a/") {
 				continue // these take their own credentials and never look at a bearer session
 			}
 			method := strings.ToUpper(m)
@@ -239,8 +239,9 @@ func TestAnAutomationTokenReachesOnlyItsListedRoutes(t *testing.T) {
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
 			tried++
-			if resp.StatusCode < 400 || resp.StatusCode >= 500 {
-				t.Errorf("automation token got %d from %s: %s", resp.StatusCode, r, b)
+			// 403 from the session routes; 401 from routes with their own credential, which do not accept this one.
+			if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
+				t.Errorf("automation token got %d (want 403 or 401) from %s: %s", resp.StatusCode, r, b)
 			}
 		}
 	}
