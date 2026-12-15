@@ -2,7 +2,7 @@
 
 import clsx from "clsx";
 import {
-  BarChart3, Bot, BellRing, FileText, CalendarClock, ChevronRight, ClipboardList, Cpu, Filter, GitCommitHorizontal, Globe, HeartPulse, LayoutList, LogOut, Moon, PanelLeft, Radar, Settings, Sun, Target, Users, Wrench,
+  BarChart3, Bot, BellRing, FileText, CalendarClock, ChevronRight, ClipboardList, Cpu, Filter, GitCommitHorizontal, Globe, HeartPulse, LayoutList, LogOut, Moon, PanelLeft, Plug, Radar, Settings, Sun, Target, Users, Wrench,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -17,6 +17,7 @@ const groups = [
     { href: "/incidents/", label: "Incidents", icon: BellRing },
     { href: "/oncall/", label: "On-call", icon: CalendarClock },
     { href: "/services/", label: "Services", icon: LayoutList },
+    { href: "/integrations/", label: "Integrations", icon: Plug },
     { href: "/alert-rules/", label: "Alert rules", icon: Filter },
     { href: "/changes/", label: "Changes", icon: GitCommitHorizontal },
     { href: "/analytics/", label: "Analytics", icon: BarChart3 },
