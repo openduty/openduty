@@ -542,14 +542,17 @@ func (s *Server) createPolicy(ctx context.Context, tx tenancy.TenantTx, _ string
 	if err := decodeBody(r, &in); err != nil || in.Name == "" || len(in.Steps) == 0 {
 		return nil, 0, bad("name and at least one step are required")
 	}
+	if in.Steps[len(in.Steps)-1].TargetKind == "agent" {
+		return nil, 0, bad("the last step must page a person or a schedule, so that someone is always reached")
+	}
 	var id string
 	if err := tx.QueryRow(ctx, `INSERT INTO escalation_policy (org_id, name, repeat_count) VALUES ($1::uuid,$2,$3) RETURNING id::text`,
 		tx.OrgID(), in.Name, in.RepeatCount).Scan(&id); err != nil {
 		return nil, 0, bad("could not create policy (duplicate name?)")
 	}
 	for i, st := range in.Steps {
-		if st.TargetKind != "user" && st.TargetKind != "schedule" {
-			return nil, 0, bad(fmt.Sprintf("step %d: target_kind must be user or schedule", i))
+		if st.TargetKind != "user" && st.TargetKind != "schedule" && st.TargetKind != "agent" {
+			return nil, 0, bad(fmt.Sprintf("step %d: target_kind must be user, schedule or agent", i))
 		}
 		if err := checkStepTarget(ctx, tx, i, st.TargetKind, st.TargetID); err != nil {
 			return nil, 0, err
@@ -682,7 +685,12 @@ func (s *Server) oncall(ctx context.Context, tx tenancy.TenantTx, _ string, r *h
 }
 
 func (s *Server) listAudit(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
-	rows, err := tx.Query(ctx, `SELECT ts, actor, action, subject FROM audit_log ORDER BY id DESC LIMIT 200`)
+	// actor_name is the member's name (or email) when the actor is a current member; the raw actor is always kept.
+	rows, err := tx.Query(ctx, `SELECT a.ts, a.actor, a.action, a.subject, coalesce(nullif(u.name, ''), u.email, '')
+	                              FROM audit_log a
+	                              LEFT JOIN membership m ON a.actor = 'user:' || m.user_id::text
+	                              LEFT JOIN app_user u ON u.id = m.user_id
+	                             ORDER BY a.id DESC LIMIT 200`)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -690,11 +698,11 @@ func (s *Server) listAudit(ctx context.Context, tx tenancy.TenantTx, _ string, r
 	out := []map[string]any{}
 	for rows.Next() {
 		var ts time.Time
-		var actor, action, subject string
-		if err := rows.Scan(&ts, &actor, &action, &subject); err != nil {
+		var actor, action, subject, who string
+		if err := rows.Scan(&ts, &actor, &action, &subject, &who); err != nil {
 			return nil, 0, err
 		}
-		out = append(out, map[string]any{"ts": ts, "actor": actor, "action": action, "subject": subject})
+		out = append(out, map[string]any{"ts": ts, "actor": actor, "actor_name": who, "action": action, "subject": subject})
 	}
 	return map[string]any{"entries": out}, http.StatusOK, rows.Err()
 }

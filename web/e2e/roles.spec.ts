@@ -34,7 +34,7 @@ test("an admin is offered administration", async ({ page }) => {
     await expect(page.getByRole("button", { name: button })).toBeVisible();
   }
   await signedInAs(page, "admin", "/app/team/");
-  await expect(page.getByRole("combobox", { name: /Role of viewer-member@e2e.test/ })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: /Role of responder-member@e2e.test/ })).toBeVisible(); // first page of the team table (10 a page)
 });
 
 test("a viewer can read an incident but not act on it", async ({ page }) => {

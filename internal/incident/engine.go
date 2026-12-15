@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,9 +31,11 @@ var (
 
 // Engine holds tunables. The zero value is usable.
 type Engine struct {
-	AckTTL     time.Duration // default 30m
-	FlapMax    int           // opens within FlapWindow that mark a fingerprint flapping; default 5
-	FlapWindow time.Duration // default 1h
+	AckTTL time.Duration // default 30m
+	// AgentClaimTTL is how long an acknowledgement by an automation agent holds the page; default 10m.
+	AgentClaimTTL time.Duration
+	FlapMax       int           // opens within FlapWindow that mark a fingerprint flapping; default 5
+	FlapWindow    time.Duration // default 1h
 	// Enrich, if set, runs asynchronously after an incident opens (collecting
 	// evidence). It is scheduled separately from escalation and can never delay
 	// or block a page.
@@ -50,6 +53,12 @@ func (e *Engine) ackTTL() time.Duration {
 		return e.AckTTL
 	}
 	return 30 * time.Minute
+}
+func (e *Engine) agentClaimTTL() time.Duration {
+	if e.AgentClaimTTL > 0 {
+		return e.AgentClaimTTL
+	}
+	return 10 * time.Minute
 }
 func (e *Engine) flapMax() int {
 	if e.FlapMax > 0 {
@@ -406,7 +415,11 @@ func (e *Engine) cancelPending(ctx context.Context, tx tenancy.TenantTx, inciden
 // notifications in the same transaction so delayed SMS/voice never fire after
 // a responder has acknowledged. userID may be empty (alert-driven ack).
 func (e *Engine) Ack(ctx context.Context, tx tenancy.TenantTx, incidentID, userID, actor string) error {
-	return e.ackFor(ctx, tx, incidentID, userID, actor, e.ackTTL(), "acknowledged")
+	ttl := e.ackTTL()
+	if strings.HasPrefix(actor, "agent:") { // an agent holds the page only briefly: a stalled one must not delay a person
+		ttl = e.agentClaimTTL()
+	}
+	return e.ackFor(ctx, tx, incidentID, userID, actor, ttl, "acknowledged")
 }
 
 // Snooze keeps the incident acknowledged for d (e.g. 1h or 2h), re-arming the

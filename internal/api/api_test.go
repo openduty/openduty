@@ -584,12 +584,26 @@ func TestAuditLogRecordsActionsAndIsAppendOnly(t *testing.T) {
 	e.call("POST", "/a/"+tok, "", nil, 200, nil)
 
 	var l struct {
-		Entries []struct{ Actor, Action, Subject string }
+		Entries []struct {
+			Actor, Action, Subject string
+			ActorName              string `json:"actor_name"`
+		}
 	}
 	e.call("GET", "/api/v1/audit", e.token, nil, 200, &l)
 	have := map[string]bool{}
 	for _, en := range l.Entries {
 		have[en.Action] = true
+		// A member's actions show their name; the raw actor is kept beside it.
+		if en.Actor == "user:"+e.user && en.ActorName != "Owner" {
+			t.Errorf("actor_name for %s is %q, want the member's name", en.Action, en.ActorName)
+		}
+	}
+	named := false
+	for _, en := range l.Entries {
+		named = named || (en.Actor == "user:"+e.user && en.ActorName == "Owner")
+	}
+	if !named {
+		t.Errorf("no entry was attributed to the member by name: %+v", l.Entries)
 	}
 	for _, want := range []string{"POST /api/v1/services", "POST /api/v1/escalation-policies", "POST /api/v1/incidents/{id}/ack", "incident.resolve"} {
 		if !have[want] {

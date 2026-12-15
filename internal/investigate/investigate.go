@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/openduty/openduty/internal/redact"
@@ -76,9 +77,13 @@ func NewEnricher(invs []Investigator) timerq.Handler {
 		if err != nil {
 			return timerq.Done, nil // incident gone: nothing to enrich
 		}
+		var only struct {
+			External bool `json:"external_only"`
+		}
+		_ = json.Unmarshal(h.Timer.Payload, &only) // set by an agent escalation step: only the outside investigator runs
 		var summaries []string
 		for _, inv := range invs {
-			if !inv.Applies(inc) {
+			if !inv.Applies(inc) || (only.External && !strings.HasPrefix(inv.Name(), "external")) {
 				continue
 			}
 			// Each investigator runs in a savepoint so one failure cannot

@@ -106,6 +106,8 @@ func (e *Engine) runStep(ctx context.Context, tx tenancy.TenantTx, r incidentRow
 	}
 	var users []string
 	switch st.Kind {
+	case "agent":
+		return e.runAgentStep(ctx, tx, r, st, round)
 	case "user":
 		users = []string{st.Target}
 	case "schedule":
@@ -184,4 +186,30 @@ func (e *Engine) raiseExhausted(ctx context.Context, tx tenancy.TenantTx, r inci
 	_, err := e.Ingest(ctx, tx, *fb, AlertIn{Action: "trigger", Source: "openduty", DedupKey: "exhausted:" + r.ID,
 		Severity: "critical", Summary: fmt.Sprintf("Unacknowledged after full escalation: %s", r.Title)})
 	return err
+}
+
+// runAgentStep hands the incident to the investigator hook on behalf of an automation agent. It never pages and never
+// waits: the next step runs on its own delay whatever happens here, so a missing, revoked or slow agent costs nothing
+// but a line on the timeline.
+func (e *Engine) runAgentStep(ctx context.Context, tx tenancy.TenantTx, r incidentRow, st *step, round int) error {
+	var name string
+	err := tx.QueryRow(ctx, `SELECT name FROM automation_agent WHERE id = $1::uuid AND revoked_at IS NULL
+	                           AND (expires_at IS NULL OR expires_at > now())`, st.Target).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return addEvent(ctx, tx, r.ID, "agent_unavailable", "system", map[string]any{"step": st.Index, "agent": st.Target})
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE incident SET current_step = $2 WHERE id = $1::uuid`, r.ID, st.Index); err != nil {
+		return err
+	}
+	if e.Enrich != nil {
+		if _, err := timerq.Schedule(ctx, tx, timerq.Spec{Kind: TimerEnrich, SubjectID: r.ID, Delay: 0, MaxAttempts: 2,
+			Payload:   map[string]any{"external_only": true},
+			DedupeKey: fmt.Sprintf("enrich:%s:agent:%d:%d", r.ID, st.Index, round)}); err != nil {
+			return err
+		}
+	}
+	return addEvent(ctx, tx, r.ID, "agent_step", "system", map[string]any{"step": st.Index, "round": round, "agent": name})
 }

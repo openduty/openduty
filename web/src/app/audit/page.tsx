@@ -18,7 +18,7 @@ export default function Audit() {
           : error ? <div className="p-4"><ErrorNote error={error} /></div> : !data ? <Spinner /> : data.entries.length === 0 ? <EmptyState title="Nothing recorded yet" /> : (
           <DataTable rows={data.entries} rowKey={(e) => `${e.ts}|${e.actor}|${e.action}|${e.subject}`} columns={[
             { header: "When", className: "whitespace-nowrap text-slate-500", sort: (e) => when(e.ts), cell: (e) => fullTime(e.ts) },
-            { header: "Actor", className: "font-mono text-xs", sort: (e) => e.actor, cell: (e) => e.actor },
+            { header: "Actor", className: "text-xs", sort: (e) => e.actor_name || e.actor, cell: (e) => (e.actor_name ? <span title={e.actor}>{e.actor_name}</span> : <span className="font-mono">{e.actor}</span>) },
             { header: "Action", sort: (e) => e.action, cell: (e) => e.action },
             { header: "Subject", className: "font-mono text-xs", sort: (e) => e.subject, cell: (e) => e.subject },
           ]} />

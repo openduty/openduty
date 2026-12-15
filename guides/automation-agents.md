@@ -38,6 +38,27 @@ secrets, delete anything, change a schedule, or add itself to one.
 An agent is not a person: it has no password, no membership, no contact methods, and nothing in OpenDuty can page it.
 It never appears in the member list.
 
+## Letting an agent try first
+
+An escalation policy can start with an **automation agent** step, before anyone is paged. In the policy form choose
+*Automation agent (tries first, pages no one)* for a step and pick the agent. What it does:
+
+- When the step runs, core hands the incident to the [investigator hook](investigator.md) again (only that hook, not the
+  built-in investigators) and writes an "agent step" line on the timeline. The agent reads the incident with its token
+  and can add notes and evidence. Nothing is paged by this step.
+- **It never delays a person.** The next step runs after its own wait, whatever the agent does, so put the wait you are
+  willing to give the agent on the step after it. The last step of a policy must be a person or a schedule; the API
+  refuses a policy that ends on an agent.
+- If the agent is revoked or expired when the step runs, the timeline says "agent unavailable" and the policy carries on.
+- An agent with the `ack` scope can claim the incident. Its acknowledgement holds the page for **10 minutes**, not the
+  30 minutes a person's does; if it has not resolved the incident by then, the incident goes back to triggered and the
+  policy starts over, paging the person. Resolving and snoozing still need their own scopes and a reason, and are held for
+  approval by default.
+
+This is the first slice ([#135](https://github.com/openduty/openduty/issues/135)): the agent can gather evidence and
+claim, nothing more. **No real model or live agent has been tried with it.** Start with a wait on the next step that
+suits you, and watch what the agent posts before giving it `ack`.
+
 ## Everything it does is recorded under its name
 
 - The **audit log** records every call, reads included, as `agent:<name>`.

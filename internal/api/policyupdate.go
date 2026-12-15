@@ -38,13 +38,16 @@ func (s *Server) updatePolicy(ctx context.Context, tx tenancy.TenantTx, userID s
 	if in.RepeatCount < 0 || in.RepeatCount > 50 {
 		return nil, 0, bad("repeat_count must be between 0 and 50")
 	}
+	if last := in.Steps[len(in.Steps)-1].TargetKind; last == "agent" {
+		return nil, 0, bad("the last step must page a person or a schedule, so that someone is always reached")
+	}
 	var old string
 	if err := tx.QueryRow(ctx, `SELECT name FROM escalation_policy WHERE id = $1::uuid FOR UPDATE`, id).Scan(&old); err != nil {
 		return nil, 0, notFound("escalation policy not found")
 	}
 	for i, st := range in.Steps {
-		if st.TargetKind != "user" && st.TargetKind != "schedule" {
-			return nil, 0, bad(fmt.Sprintf("step %d: target_kind must be user or schedule", i))
+		if st.TargetKind != "user" && st.TargetKind != "schedule" && st.TargetKind != "agent" {
+			return nil, 0, bad(fmt.Sprintf("step %d: target_kind must be user, schedule or agent", i))
 		}
 		if st.DelaySeconds < 0 {
 			return nil, 0, bad(fmt.Sprintf("step %d: delay_seconds must not be negative", i))
@@ -75,8 +78,11 @@ func checkStepTarget(ctx context.Context, tx tenancy.TenantTx, i int, kind, id s
 	}
 	var ok bool
 	q := `SELECT EXISTS (SELECT 1 FROM membership WHERE user_id = $1::uuid)` // membership rows are visible only for this organization
-	if kind == "schedule" {
+	switch kind {
+	case "schedule":
 		q = `SELECT EXISTS (SELECT 1 FROM schedule WHERE id = $1::uuid)`
+	case "agent":
+		q = `SELECT EXISTS (SELECT 1 FROM automation_agent WHERE id = $1::uuid AND revoked_at IS NULL)`
 	}
 	if err := tx.QueryRow(ctx, q, id).Scan(&ok); err != nil {
 		return err

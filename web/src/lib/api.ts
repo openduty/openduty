@@ -206,7 +206,7 @@ export interface Service {
 export interface PolicyStep {
   step_index: number;
   delay_seconds: number;
-  target_kind: "user" | "schedule";
+  target_kind: "user" | "schedule" | "agent";
   target_id: string;
 }
 
@@ -348,6 +348,7 @@ export interface NotificationRule {
 export interface AuditEntry {
   ts: string;
   actor: string;
+  actor_name?: string;
   action: string;
   subject: string;
 }
