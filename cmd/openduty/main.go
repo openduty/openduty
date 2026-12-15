@@ -341,7 +341,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		// in multi-tenant mode (OPENDUTY_MULTI_TENANT=true).
 		// Subscriber links need a signing secret that survives restarts and matches the delivery worker's,
 		// so the random fallback used above does not count: without OPENDUTY_SIGNING_SECRET, subscribing is off.
-		st := &status.Server{Pool: appPool, SingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true",
+		st := &status.Server{BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"), Pool: appPool, SingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true",
 			Store: store, Secret: []byte(os.Getenv("OPENDUTY_SIGNING_SECRET")), TrustProxy: os.Getenv("OPENDUTY_TRUST_PROXY_HEADERS") == "true"}
 		st.Routes(mux)
 		var root http.Handler = mux

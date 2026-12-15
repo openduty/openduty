@@ -34,7 +34,7 @@ type Message struct {
 	ViewURL                          string
 	// Subject, when set, is the whole subject line of an email (instead of the "[OpenDuty ...]" form),
 	// and UnsubscribeURL turns on the one-click unsubscribe headers. Both are for status subscribers.
-	Subject, UnsubscribeURL string
+	Subject, UnsubscribeURL, ConfirmURL string
 	// Action tokens for one-tap ack/snooze/resolve (signed, expiring).
 	AckToken, Snooze1hToken, ResolveToken string
 	AckURL, Snooze1hURL, ResolveURL       string // confirm-page links (GET shows a button; POST acts)

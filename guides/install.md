@@ -9,7 +9,7 @@ touch Postgres.
 
 | You have | Use |
 |---|---|
-| One machine | `docker compose up` (see the README); or the systemd units in `deploy/systemd` |
+| One machine | [Standalone Compose](#standalone-compose), a source build (see the README) or the systemd units in `deploy/systemd` |
 | Kubernetes | the Helm chart in `deploy/helm/openduty` |
 | A remote site to check from | `openduty-agent` alone: the `.deb` or `.rpm` package (below), an Arch package or the Nix flake (below), Homebrew on macOS, `deploy/systemd/openduty-agent.service`, or the `agent` Helm/compose option |
 
@@ -28,6 +28,44 @@ helm install od deploy/helm/openduty --set existingSecret=od-secrets --set baseU
 The Secret holds `database-url`, `claim-database-url`, `owner-database-url`,
 `signing-secret` (and optionally `admin-email`/`admin-password` for the first
 boot, `metrics-token`, `twilio-*`, `llm-api-key`).
+
+## Standalone Compose
+
+Save [compose.release.yaml](../compose.release.yaml) by itself in an empty
+directory. Use Docker Compose with support for inline `configs.content`.
+The file includes the Postgres role setup. No source tree or GHCR login is
+needed. The repository copy selects `v0.0.1`. For releases with a
+`compose.release.yaml` attachment, that file defaults to the matching tag.
+
+```sh
+export COMPOSE_FILE=compose.release.yaml
+docker compose pull
+OPENDUTY_ADMIN_EMAIL=you@example.com OPENDUTY_ADMIN_PASSWORD='choose-a-long-password' \
+  docker compose up -d --wait
+docker compose ps
+```
+
+Open <http://localhost:8080/>. The admin credentials only initialize an empty
+organization. Set `OPENDUTY_HTTP_PORT` in a local `.env` to change the loopback
+port. To select a different published tag for all four OpenDuty images, set
+`OPENDUTY_VERSION` before starting. Use a fresh project for a different version
+or back up the database before upgrading. Startup runs migrations.
+
+This is a local trial with development secrets. Before first boot on a shared
+host, set unique values for `POSTGRES_PASSWORD`, `OPENDUTY_OWNER_PASSWORD`,
+`OPENDUTY_APP_PASSWORD`, `OPENDUTY_CLAIM_PASSWORD` and `OPENDUTY_SIGNING_SECRET`
+in a private `.env` file. Use URL-safe values such as separate outputs from
+`openssl rand -hex 32`. Keep them stable across restarts.
+
+The [agent](agents.md) profile needs a single-use enrolment token and uses
+gRPC inside the Compose network. Start it with
+`OPENDUTY_ENROL_TOKEN=odenr_... docker compose --profile agent up -d agent`.
+The optional `push` profile starts the [relay](push-and-mobile.md). Mount
+provider credentials in a Compose override before sending pushes.
+
+Run `docker compose --profile '*' down` in the same shell to stop the stack.
+The named volumes retain the database and identities. The default project
+name is `openduty-release`, separate from the source build.
 
 ## Installing the agent from a package
 

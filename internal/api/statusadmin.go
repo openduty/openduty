@@ -24,6 +24,7 @@ func (s *Server) statusRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /api/v1/status-pages", s.with(tenancy.ActionManage, s.createStatusPage))
 	mux.HandleFunc("POST /api/v1/status-pages/{id}/publish", s.with(tenancy.ActionManage, s.publishStatusPage))
 	mux.HandleFunc("POST /api/v1/status-pages/{id}/components", s.with(tenancy.ActionManage, s.addStatusComponent))
+	mux.HandleFunc("POST /api/v1/status-pages/{id}/posts/{post}/retry", s.with(tenancy.ActionManage, s.retryStatusPost))
 	mux.HandleFunc("POST /api/v1/status-pages/{id}/posts", s.with(tenancy.ActionRespond, s.createStatusPost))
 	mux.HandleFunc("POST /api/v1/status-pages/{id}/domains", s.with(tenancy.ActionManage, s.addStatusDomain))
 	mux.HandleFunc("PUT /api/v1/status-pages/{id}/subscriptions", s.with(tenancy.ActionManage, s.setSubscriptions))
@@ -73,7 +74,10 @@ func (s *Server) addStatusComponent(ctx context.Context, tx tenancy.TenantTx, _ 
 // createStatusPost publishes human-written text. It is redacted before storage
 // as a backstop; whatever an operator types here is public once the page is.
 func (s *Server) createStatusPost(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
-	var in struct{ Title, Body, State string }
+	var in struct {
+		Title, Body, State string
+		Components         []string
+	}
 	if err := decodeBody(r, &in); err != nil || strings.TrimSpace(in.Title) == "" {
 		return nil, 0, bad("title is required")
 	}
@@ -81,10 +85,16 @@ func (s *Server) createStatusPost(ctx context.Context, tx tenancy.TenantTx, _ st
 		in.State = "investigating"
 	}
 	var id string
-	if err := tx.QueryRow(ctx, `INSERT INTO status_post (org_id, page_id, title, body, state, resolved_at)
-	    VALUES ($1::uuid,$2::uuid,$3,$4,$5, CASE WHEN $5 = 'resolved' THEN now() END) RETURNING id::text`,
-		tx.OrgID(), r.PathValue("id"), redact.String(in.Title), redact.String(in.Body), in.State).Scan(&id); err != nil {
-		return nil, 0, bad("could not create post (unknown page or invalid state)")
+	if in.Components == nil {
+		in.Components = []string{}
+	}
+	if err := tx.QueryRow(ctx, `INSERT INTO status_post (org_id, page_id, title, body, state, resolved_at, components)
+            SELECT $1::uuid, $2::uuid, $3, $4, $5, CASE WHEN $5 = 'resolved' THEN now() END, $6::text[]
+             WHERE NOT EXISTS (SELECT 1 FROM unnest($6::text[]) k WHERE NOT EXISTS (
+               SELECT 1 FROM status_page_component c WHERE c.page_id = $2::uuid AND c.subscription_key = k))
+         RETURNING id::text`,
+		tx.OrgID(), r.PathValue("id"), redact.String(in.Title), redact.String(in.Body), in.State, in.Components).Scan(&id); err != nil {
+		return nil, 0, bad("could not create post (unknown page, component or state)")
 	}
 	if err := notifySubscribers(ctx, tx, r.PathValue("id"), id); err != nil {
 		return nil, 0, err
@@ -119,6 +129,7 @@ func (s *Server) publishStatusPage(ctx context.Context, tx tenancy.TenantTx, _ s
 
 func (s *Server) listStatusPages(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
 	type comp struct {
+		Key         string `json:"key"`
 		ServiceID   string `json:"service_id"`
 		DisplayName string `json:"display_name"`
 		Position    int    `json:"position"`
@@ -128,6 +139,8 @@ func (s *Server) listStatusPages(ctx context.Context, tx tenancy.TenantTx, _ str
 		CertState string `json:"cert_state"`
 	}
 	type post struct {
+		Components []string   `json:"components"`
+		Failed     int        `json:"failed"`
 		ID         string     `json:"id"`
 		Title      string     `json:"title"`
 		Body       string     `json:"body"`
@@ -149,6 +162,8 @@ func (s *Server) listStatusPages(ctx context.Context, tx tenancy.TenantTx, _ str
 		Posts         []post `json:"posts"`
 		// Subscriptions: which forms the public page offers, and how many people are subscribed.
 		Subscriptions struct {
+			Webhook   bool `json:"webhook"`
+			Slack     bool `json:"slack"`
 			Email     bool `json:"email"`
 			SMS       bool `json:"sms"`
 			Confirmed int  `json:"confirmed"`
@@ -157,14 +172,14 @@ func (s *Server) listStatusPages(ctx context.Context, tx tenancy.TenantTx, _ str
 	}
 	pages := []*page{}
 	byID := map[string]*page{}
-	rows, err := tx.Query(ctx, `SELECT id::text, slug, title, published, subscribe_email, subscribe_sms, audience,
+	rows, err := tx.Query(ctx, `SELECT id::text, slug, title, published, subscribe_email, subscribe_sms, subscribe_webhook, subscribe_slack, audience,
 	       CASE WHEN audience = 'members' THEN (SELECT count(*) FROM membership)::int ELSE 0 END FROM status_page ORDER BY created_at`)
 	if err != nil {
 		return nil, 0, err
 	}
 	for rows.Next() {
 		p := &page{Components: []comp{}, Domains: []dom{}, Posts: []post{}}
-		if err := rows.Scan(&p.ID, &p.Slug, &p.Title, &p.Published, &p.Subscriptions.Email, &p.Subscriptions.SMS, &p.Audience, &p.AudienceCount); err != nil {
+		if err := rows.Scan(&p.ID, &p.Slug, &p.Title, &p.Published, &p.Subscriptions.Email, &p.Subscriptions.SMS, &p.Subscriptions.Webhook, &p.Subscriptions.Slack, &p.Audience, &p.AudienceCount); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}
@@ -184,10 +199,10 @@ func (s *Server) listStatusPages(ctx context.Context, tx tenancy.TenantTx, _ str
 		}
 		return r.Err()
 	}
-	if err := each(`SELECT page_id::text, service_id::text, display_name, sort_order FROM status_page_component ORDER BY sort_order, display_name`, func(_ string, r pgx.Rows) error {
+	if err := each(`SELECT page_id::text, service_id::text, display_name, sort_order, subscription_key FROM status_page_component ORDER BY sort_order, display_name`, func(_ string, r pgx.Rows) error {
 		var pid string
 		var c comp
-		if err := r.Scan(&pid, &c.ServiceID, &c.DisplayName, &c.Position); err != nil {
+		if err := r.Scan(&pid, &c.ServiceID, &c.DisplayName, &c.Position, &c.Key); err != nil {
 			return err
 		}
 		if p := byID[pid]; p != nil {
@@ -210,10 +225,12 @@ func (s *Server) listStatusPages(ctx context.Context, tx tenancy.TenantTx, _ str
 	}); err != nil {
 		return nil, 0, err
 	}
-	if err := each(`SELECT page_id::text, id::text, title, body, state, started_at, resolved_at FROM status_post ORDER BY started_at DESC LIMIT 500`, func(_ string, r pgx.Rows) error {
+	if err := each(`SELECT page_id::text, id::text, title, body, state, started_at, resolved_at, components,
+        (SELECT count(*) FROM notification n WHERE n.status_batch = status_post.delivery_batch AND n.state = 'failed')
+        FROM status_post ORDER BY started_at DESC LIMIT 500`, func(_ string, r pgx.Rows) error {
 		var pid string
 		var x post
-		if err := r.Scan(&pid, &x.ID, &x.Title, &x.Body, &x.State, &x.StartedAt, &x.ResolvedAt); err != nil {
+		if err := r.Scan(&pid, &x.ID, &x.Title, &x.Body, &x.State, &x.StartedAt, &x.ResolvedAt, &x.Components, &x.Failed); err != nil {
 			return err
 		}
 		if p := byID[pid]; p != nil && len(p.Posts) < 20 {
@@ -283,7 +300,7 @@ func (s *Server) updateStatusPage(ctx context.Context, tx tenancy.TenantTx, user
 			return nil, 0, err
 		}
 		removed = int(tag.RowsAffected())
-		if _, err := tx.Exec(ctx, `UPDATE status_page SET subscribe_email = false, subscribe_sms = false WHERE id = $1::uuid`, id); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE status_page SET subscribe_email = false, subscribe_sms = false, subscribe_webhook = false, subscribe_slack = false WHERE id = $1::uuid`, id); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -371,6 +388,7 @@ func (s *Server) updateStatusPost(ctx context.Context, tx tenancy.TenantTx, _ st
 		return nil, 0, notFound("post not found")
 	}
 	tag, err := tx.Exec(ctx, `UPDATE status_post SET title = coalesce($3, title), body = coalesce($4, body), state = coalesce($5, state),
+              delivery_batch = CASE WHEN $5 IS NOT NULL AND $5 <> state THEN gen_random_uuid() ELSE delivery_batch END,
 	      resolved_at = CASE WHEN coalesce($5, state) = 'resolved' THEN coalesce(resolved_at, now()) ELSE NULL END
 	    WHERE id = $2::uuid AND page_id = $1::uuid`, r.PathValue("id"), r.PathValue("post"), redacted(in.Title), redacted(in.Body), in.State)
 	if err != nil {

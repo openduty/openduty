@@ -70,7 +70,7 @@ function PageCard({ p, services, singleOrg, subsAvailable, canManage, run }: { p
   const url = singleOrg ? `${window.location.origin}/status/${p.slug}` : p.domains[0] ? `https://${p.domains[0].hostname}/` : null;
   const [comp, setComp] = useState({ service: "", name: "" });
   const [host, setHost] = useState("");
-  const [post, setPost] = useState({ title: "", body: "", state: "investigating" as string });
+  const [post, setPost] = useState({ title: "", body: "", state: "investigating" as string, components: [] as string[] });
   const free = services.filter((s) => !p.components.some((c) => c.service_id === s.id));
   const svcName = (id: string) => services.find((s) => s.id === id)?.name ?? "a service";
   const pick = comp.service || free[0]?.id || "";
@@ -157,7 +157,19 @@ function PageCard({ p, services, singleOrg, subsAvailable, canManage, run }: { p
         <section aria-label="Updates">
           <h3 className="mb-2 text-sm font-semibold">Updates</h3>
           <p className="mb-2 text-xs text-slate-500">{members ? "Everything written here is visible to every signed-in member once the page is published." : "Everything written here is public once the page is published."} Credentials are removed automatically, but do not rely on that.</p>
-          <form className="mb-4 space-y-2" onSubmit={async (e) => { e.preventDefault(); if (await run("POST", `${base}/posts`, post, "Update posted")) setPost({ title: "", body: "", state: "investigating" }); }}>
+          <form className="mb-4 space-y-2" onSubmit={async (e) => { e.preventDefault(); if (await run("POST", `${base}/posts`, post, "Update posted")) setPost({ title: "", body: "", state: "investigating", components: [] }); }}>
+            {!members && p.components.length > 0 && (
+              <fieldset className="space-y-1 text-sm">
+                <legend className="font-medium">Affected components</legend>
+                <p className="text-xs text-slate-500">Leave unchecked for a page-wide announcement.</p>
+                {p.components.map((c) => (
+                  <label key={c.key} className="flex items-center gap-2">
+                    <input type="checkbox" checked={post.components.includes(c.key)} onChange={(e) => setPost({ ...post, components: e.target.checked ? [...post.components, c.key] : post.components.filter((key) => key !== c.key) })} />
+                    {c.display_name}
+                  </label>
+                ))}
+              </fieldset>
+            )}
             <Input aria-label="Update title" required placeholder="Elevated errors on checkout" value={post.title} onChange={(e) => setPost({ ...post, title: e.target.value })} />
             <Textarea aria-label="Update details" rows={2} placeholder="What customers should know" value={post.body} onChange={(e) => setPost({ ...post, body: e.target.value })} />
             <div className="flex gap-2">
@@ -172,6 +184,12 @@ function PageCard({ p, services, singleOrg, subsAvailable, canManage, run }: { p
                   <div><div className="font-medium">{x.title}</div><div className="text-xs text-slate-500">{timeAgo(x.started_at)}</div></div>
                   <Badge tone={stateTone[x.state]}>{x.state}</Badge>
                 </div>
+                {x.components?.length > 0 && <p className="mt-1 text-xs text-slate-500">{scope(p, x.components)}</p>}
+                {canManage && !members && p.published && x.failed > 0 && (
+                  <Button variant="secondary" onClick={() => {
+                    if (confirm("Retry failed deliveries of this stage’s original message? SMS charges may apply.")) run("POST", `${base}/posts/${x.id}/retry`, undefined, "Retries queued");
+                  }}>Retry failed deliveries ({x.failed})</Button>
+                )}
                 {x.body && <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">{x.body}</p>}
                 <div className="mt-2 flex gap-2">
                   <Select aria-label={`State of ${x.title}`} value={x.state} onChange={(e) => run("PATCH", `${base}/posts/${x.id}`, { state: e.target.value })}>{states.map((s) => <option key={s} value={s}>{s}</option>)}</Select>
@@ -184,6 +202,10 @@ function PageCard({ p, services, singleOrg, subsAvailable, canManage, run }: { p
       </div>
     </Card>
   );
+}
+
+function scope(p: StatusPage, keys: string[]) {
+  return keys?.length ? keys.map((key) => p.components.find((c) => c.key === key)?.display_name ?? "Removed component").join(", ") : "All updates";
 }
 
 function Subscribers({ p, base, available, canManage, run }: { p: StatusPage; base: string; available: boolean; canManage: boolean; run: Run }) {
@@ -206,6 +228,12 @@ function Subscribers({ p, base, available, canManage, run }: { p: StatusPage; ba
           <input type="checkbox" disabled={!canManage} checked={s.sms} onChange={(e) => run("PUT", `${base}/subscriptions`, { sms: e.target.checked }, e.target.checked ? "Text message subscriptions on" : "Text message subscriptions off")} />
           Let customers subscribe by text message <span className="text-xs text-slate-500">(each confirmation and update costs an SMS)</span>
         </label>
+        {(["webhook", "slack"] as const).map((channel) => (
+          <label key={channel} className="flex items-center gap-2">
+            <input type="checkbox" disabled={!canManage} checked={s[channel]} onChange={(e) => run("PUT", `${base}/subscriptions`, { [channel]: e.target.checked })} />
+            Let customers subscribe by {channel === "webhook" ? "HTTPS webhook" : "Slack incoming webhook"}
+          </label>
+        ))}
       </div>
       <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
         <span>{s.confirmed} confirmed · {s.pending} waiting for confirmation</span>
@@ -231,7 +259,7 @@ function SubscriberList({ p, base, onClose, run }: { p: StatusPage; base: string
         <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
           {data.subscribers.map((x) => (
             <li key={x.id} className="flex items-center justify-between gap-2 py-2">
-              <span className="min-w-0 truncate">{x.address} <span className="text-slate-400">· {x.channel === "sms" ? "text" : "email"}</span></span>
+              <span className="min-w-0 truncate">{x.address} <span className="text-slate-400">· {x.channel === "sms" ? "text" : x.channel} · {scope(p, x.components)}</span></span>
               <span className="flex shrink-0 items-center gap-2">
                 <Badge tone={x.confirmed_at ? "green" : "slate"}>{x.confirmed_at ? "confirmed" : "waiting"}</Badge>
                 <Button variant="ghost" aria-label={`Remove ${x.address}`} onClick={async () => { if (confirm(`Remove ${x.address}? They stop receiving updates, and can subscribe again.`) && await run("DELETE", `${base}/subscribers/${x.id}`, undefined, "Removed")) mutate(); }}><Trash2 className="h-4 w-4" /></Button>
