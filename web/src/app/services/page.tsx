@@ -5,7 +5,7 @@ import { useState } from "react";
 import useSWR from "swr";
 import { Badge, Button, Card, CardHeader, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, useToast, DataTable } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
-import type { Policy, Schedule, Service, Member } from "@/lib/api";
+import type { AutomationAgent, Policy, Schedule, Service, Member } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
 export default function Services() {
@@ -187,12 +187,20 @@ function EditServiceForm({ svc, policies, services, roomsAvailable, onClose, onD
 function NewPolicy({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
   const { data: sch } = useSWR<{ schedules: Schedule[] }>(open ? "/schedules" : null, fetcher);
   const { data: mem } = useSWR<{ members: Member[] }>(open ? "/members" : null, fetcher);
+  const { data: ag } = useSWR<{ agents: AutomationAgent[] }>(open ? "/automation-agents" : null, fetcher);
   const [name, setName] = useState("");
   const [repeat, setRepeat] = useState("1");
-  const [steps, setSteps] = useState([{ delay: "0", kind: "schedule", target: "" }]);
+  const [steps, setSteps] = useState([{ delay: "0", kind: "", target: "" }]);
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
-  const targets = (k: string) => (k === "schedule" ? (sch?.schedules ?? []).map((s) => ({ id: s.id, name: s.name })) : (mem?.members ?? []).map((m) => ({ id: m.id, name: m.name || m.email })));
+  // A step with no explicit kind notifies a schedule, or a person when the organization has no schedules yet (a new
+  // one has none), so the first step names someone (the owner) instead of an empty list that sends no target at all.
+  const defaultKind = sch && sch.schedules.length === 0 ? "user" : "schedule";
+  const kindOf = (x: { kind: string }) => x.kind || defaultKind;
+  const targets = (k: string) => (k === "schedule" ? (sch?.schedules ?? []).map((s) => ({ id: s.id, name: s.name })) : k === "agent" ? (ag?.agents ?? []).filter((a) => !a.revoked_at).map((a) => ({ id: a.id, name: a.name })) : (mem?.members ?? []).map((m) => ({ id: m.id, name: m.name || m.email })));
+  const agentLast = kindOf(steps[steps.length - 1]) === "agent";
+  const loaded = sch !== undefined && mem !== undefined && ag !== undefined;
+  const emptyStep = loaded ? steps.findIndex((s) => !(s.target || targets(kindOf(s))[0]?.id)) : -1;
   return (
     <Modal open={open} onClose={onClose} title="New escalation policy">
       <form className="space-y-4" onSubmit={async (e) => {
@@ -200,9 +208,9 @@ function NewPolicy({ open, onClose, onDone }: { open: boolean; onClose: () => vo
         try {
           await api("POST", "/escalation-policies", {
             name, repeat_count: Number(repeat),
-            steps: steps.map((s) => ({ delay_seconds: Number(s.delay) * 60, target_kind: s.kind, target_id: s.target || targets(s.kind)[0]?.id })),
+            steps: steps.map((s) => ({ delay_seconds: Number(s.delay) * 60, target_kind: kindOf(s), target_id: s.target || targets(kindOf(s))[0]?.id })),
           });
-          setName(""); setSteps([{ delay: "0", kind: "schedule", target: "" }]); onDone();
+          setName(""); setSteps([{ delay: "0", kind: "", target: "" }]); onDone();
         } catch (x) { setErr(x); } finally { setBusy(false); }
       }}>
         {err !== null && <ErrorNote error={err} />}
@@ -213,13 +221,16 @@ function NewPolicy({ open, onClose, onDone }: { open: boolean; onClose: () => vo
             <legend className="px-1 text-xs font-medium text-slate-500">Step {i + 1}</legend>
             <div className="grid grid-cols-3 gap-2">
               <Field label="Wait (min)">{(id) => <Input id={id} type="number" min={0} value={s.delay} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, delay: e.target.value } : x)))} />}</Field>
-              <Field label="Notify">{(id) => <Select id={id} value={s.kind} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, kind: e.target.value, target: "" } : x)))}><option value="schedule">Schedule</option><option value="user">Person</option></Select>}</Field>
-              <Field label="Who">{(id) => <Select id={id} value={s.target || targets(s.kind)[0]?.id || ""} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, target: e.target.value } : x)))}>{targets(s.kind).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</Select>}</Field>
+              <Field label="Notify">{(id) => <Select id={id} value={kindOf(s)} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, kind: e.target.value, target: "" } : x)))}><option value="schedule">Schedule</option><option value="user">Person</option>{(ag?.agents ?? []).some((a) => !a.revoked_at) && <option value="agent">Automation agent (tries first, pages no one)</option>}</Select>}</Field>
+              <Field label="Who">{(id) => <Select id={id} value={s.target || targets(kindOf(s))[0]?.id || ""} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, target: e.target.value } : x)))}>{targets(kindOf(s)).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</Select>}</Field>
             </div>
           </fieldset>
         ))}
+        {steps.some((x) => kindOf(x) === "agent") && <p className="text-xs text-slate-500">An automation agent step hands the incident to your investigator and pages no one. The next step still runs after its wait, so a person is reached even if the agent does nothing. The last step must be a person or a schedule.</p>}
+        {agentLast && <p role="alert" className="text-xs text-red-600">The last step must be a person or a schedule.</p>}
+        {emptyStep >= 0 && <p role="alert" className="text-xs text-red-600">Step {emptyStep + 1} has no one to notify yet. {kindOf(steps[emptyStep]) === "schedule" ? "There are no schedules: create one under Schedules, or choose Person." : "Choose who to notify."}</p>}
         <Button type="button" variant="ghost" size="sm" onClick={() => setSteps([...steps, { delay: "15", kind: "user", target: "" }])}><Plus className="h-4 w-4" />Add step</Button>
-        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy}>Create</Button></div>
+        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy} disabled={agentLast || emptyStep >= 0}>Create</Button></div>
       </form>
     </Modal>
   );
