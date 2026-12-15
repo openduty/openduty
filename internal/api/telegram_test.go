@@ -307,3 +307,132 @@ func TestTelegramIgnoresWhatItShouldNot(t *testing.T) {
 		t.Fatal("telegram shown as enabled without a webhook secret")
 	}
 }
+
+var tgInviteRE = regexp.MustCompile(`^https://t\.me/OpenDutyBot\?start=([A-Za-z0-9_-]{22})$`)
+
+func (e *env) tgInvite(tok string) string {
+	e.t.Helper()
+	var out struct {
+		URL       string `json:"url"`
+		ExpiresIn int    `json:"expires_in"`
+	}
+	e.call("POST", "/api/v1/me/telegram/invite", tok, nil, 200, &out)
+	m := tgInviteRE.FindStringSubmatch(out.URL)
+	if m == nil || out.ExpiresIn != 600 {
+		e.t.Fatalf("%+v", out)
+	}
+	return m[1]
+}
+
+func TestTelegramOneTapLinkAndPagesWithoutTypingAChatID(t *testing.T) {
+	e := newEnv(t)
+	e.s.TelegramBot = "OpenDutyBot"
+	tg := uniqN()
+	start := func(chatType, token string) string {
+		return str(e.tgSay(tg, "ann", chatType, "/start "+token)["text"])
+	}
+
+	// Needs a signed-in person, and the bot's username.
+	e.call("POST", "/api/v1/me/telegram/invite", "", nil, 401, nil)
+	tok := e.tgInvite(e.token)
+
+	// Pressing the link in a group does nothing: the token would link whoever pressed it.
+	if r := start("group", tok); !strings.Contains(r, "private chat") {
+		t.Fatalf("%q", r)
+	}
+	// A private chat that is not the person's own is refused the same way /link refuses it.
+	_, out := e.tgPost(tgSecret, map[string]any{"message": map[string]any{"chat": map[string]any{"id": tg + 1, "type": "private"}, "from": map[string]any{"id": tg, "username": "ann"}, "text": "/start " + tok}})
+	if !strings.Contains(str(out["text"]), "private chat") {
+		t.Fatalf("%v", out)
+	}
+	var st struct {
+		Bot   string
+		Links []struct {
+			TgUser     int64 `json:"tg_user"`
+			HasContact bool  `json:"has_contact"`
+		}
+	}
+	e.call("GET", "/api/v1/me/telegram", e.token, nil, 200, &st)
+	if st.Bot != "OpenDutyBot" || len(st.Links) != 0 {
+		t.Fatalf("a refused press must not link: %+v", st)
+	}
+
+	// A wrong token does nothing; the real one links, once.
+	if r := start("private", "AAAAAAAAAAAAAAAAAAAAAA"); !strings.Contains(r, "expired or was already used") {
+		t.Fatalf("%q", r)
+	}
+	if r := start("private", tok); !strings.HasPrefix(r, "Linked.") {
+		t.Fatalf("%q", r)
+	}
+	if r := start("private", tok); !strings.Contains(r, "expired or was already used") {
+		t.Fatalf("a token must work once: %q", r)
+	}
+	e.call("GET", "/api/v1/me/telegram", e.token, nil, 200, &st)
+	if len(st.Links) != 1 || st.Links[0].TgUser != tg || st.Links[0].HasContact {
+		t.Fatalf("%+v", st)
+	}
+
+	// An expired token and a replaced one do nothing.
+	old := e.tgInvite(e.token)
+	e.ownerExec(func(c *pgx.Conn) {
+		if _, err := c.Exec(context.Background(), `UPDATE telegram_link_invite SET expires_at = now() - interval '1 minute'`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if r := start("private", old); !strings.Contains(r, "expired or was already used") {
+		t.Fatalf("%q", r)
+	}
+	first := e.tgInvite(e.token)
+	e.tgInvite(e.token)
+	if r := start("private", first); !strings.Contains(r, "expired or was already used") {
+		t.Fatalf("asking again must replace the earlier link: %q", r)
+	}
+
+	// Pages: one call makes the linked Telegram a contact method, with no chat id typed. Twice makes one.
+	var c struct {
+		ID      string
+		Created bool
+	}
+	e.call("POST", "/api/v1/me/telegram/contact", e.token, map[string]any{"tg_user": tg}, 201, &c)
+	if c.ID == "" || !c.Created {
+		t.Fatalf("%+v", c)
+	}
+	var again struct {
+		ID      string
+		Created bool
+	}
+	e.call("POST", "/api/v1/me/telegram/contact", e.token, map[string]any{"tg_user": tg}, 200, &again)
+	if again.ID != c.ID || again.Created {
+		t.Fatalf("%+v vs %+v", again, c)
+	}
+	e.call("GET", "/api/v1/me/telegram", e.token, nil, 200, &st)
+	if !st.Links[0].HasContact {
+		t.Fatalf("%+v", st)
+	}
+	var cms struct {
+		ContactMethods []struct{ Kind, ID string } `json:"contact_methods"`
+	}
+	e.call("GET", "/api/v1/me/contact-methods", e.token, nil, 200, &cms)
+	n := 0
+	for _, m := range cms.ContactMethods {
+		if m.Kind == "telegram" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("want exactly one telegram contact method, got %d: %+v", n, cms)
+	}
+
+	// Someone else cannot point pages at a Telegram account they have not linked.
+	_, _, other := e.newMember("responder")
+	e.call("POST", "/api/v1/me/telegram/contact", other, map[string]any{"tg_user": tg}, 404, nil)
+	e.call("POST", "/api/v1/me/telegram/contact", other, map[string]any{"tg_user": tg + 1}, 404, nil)
+	e.call("POST", "/api/v1/me/telegram/contact", other, map[string]any{}, 400, nil)
+	e.call("POST", "/api/v1/me/telegram/contact", "", map[string]any{"tg_user": tg}, 401, nil)
+
+	// Without a configured bot username there is no link to give.
+	e.s.TelegramBot = ""
+	e.call("POST", "/api/v1/me/telegram/invite", e.token, nil, 503, nil)
+	e.s.TelegramBot = "bad name!"
+	e.call("POST", "/api/v1/me/telegram/invite", e.token, nil, 503, nil)
+}

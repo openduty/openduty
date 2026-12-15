@@ -100,6 +100,7 @@ type Server struct {
 	HostedLimits   hosted.Limits    // per-organization caps; zero fields mean the defaults
 	Hosted         hosted.Catalog   // shared check locations this instance offers (none by default)
 	TelegramSecret string           // value Telegram sends in X-Telegram-Bot-Api-Secret-Token
+	TelegramBot    string           // the bot's username without the @, for the one-tap link; empty hides the button
 	MaxBody        int64            // default 1 MiB
 	Now            func() time.Time
 	Extra          func(mux *http.ServeMux) // optional: extra routes (heartbeats, GitHub, ...)

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
@@ -21,6 +23,8 @@ import (
 func (s *Server) telegramRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/me/telegram", s.with(tenancy.ActionRead, s.telegramStatus))
 	mux.HandleFunc("POST /api/v1/me/telegram/link", s.with(tenancy.ActionRead, s.telegramLinkComplete))
+	mux.HandleFunc("POST /api/v1/me/telegram/invite", s.with(tenancy.ActionRead, s.telegramInvite))
+	mux.HandleFunc("POST /api/v1/me/telegram/contact", s.with(tenancy.ActionRead, s.telegramContact))
 	mux.HandleFunc("DELETE /api/v1/me/telegram/{user}", s.with(tenancy.ActionRead, s.telegramUnlink))
 }
 
@@ -131,6 +135,25 @@ func (s *Server) telegramMessage(w http.ResponseWriter, r *http.Request, u tgUpd
 	cmd, _, _ := strings.Cut(strings.TrimPrefix(strings.Fields(m.Text)[0], "/"), "@") // "/link@MyBot" in a group
 	switch strings.ToLower(cmd) {
 	case "start", "help":
+		// "/start <token>" comes from the one-tap link in OpenDuty's settings. Like /link, it only works in a private
+		// chat: the token links whoever redeems it, and a group would let anyone in it press the same link.
+		if arg := strings.Join(strings.Fields(m.Text)[1:], ""); strings.ToLower(cmd) == "start" && arg != "" {
+			if m.Chat.Type != "private" || m.Chat.ID != m.From.ID {
+				send("Open that link in a private chat with me, not in a group.")
+				return
+			}
+			ok, err := s.Store.TelegramInviteRedeem(r.Context(), m.From.ID, m.From.Username, arg)
+			switch {
+			case err != nil:
+				s.log().Error("telegram invite", "err", err)
+				send("Could not link this account. Try again.")
+			case !ok:
+				send("That link has expired or was already used. In OpenDuty, open Settings and press Connect Telegram again.")
+			default:
+				send("Linked. The Acknowledge, Snooze and Resolve buttons now act as you. Back in OpenDuty, use this Telegram for pages with one click.")
+			}
+			return
+		}
 		send(telegramHelp)
 	case "link":
 		// A code shown in a group would be visible to everyone in it, and whoever entered it first would link this
@@ -163,12 +186,81 @@ func (s *Server) telegramMessage(w http.ResponseWriter, r *http.Request, u tgUpd
 
 // ---- linking, from the OpenDuty side ----
 
-func (s *Server) telegramStatus(ctx context.Context, _ tenancy.TenantTx, userID string, _ *http.Request) (any, int, error) {
+var botUsernameRE = regexp.MustCompile(`^[A-Za-z0-9_]{3,32}$`)
+
+func (s *Server) telegramStatus(ctx context.Context, tx tenancy.TenantTx, userID string, _ *http.Request) (any, int, error) {
 	links, err := s.Store.TelegramLinks(ctx, userID)
 	if err != nil {
 		return nil, 0, err
 	}
-	return map[string]any{"enabled": s.TelegramSecret != "", "links": links}, http.StatusOK, nil
+	// has_contact: pages already go to this Telegram account, so the settings screen can show that instead of a button.
+	type row struct {
+		tenancy.TelegramLink
+		HasContact bool `json:"has_contact"`
+	}
+	out := make([]row, 0, len(links))
+	for _, l := range links {
+		var has bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM contact_method WHERE user_id = $1::uuid AND kind = 'telegram' AND address = $2)`,
+			userID, strconv.FormatInt(l.TgUser, 10)).Scan(&has); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, row{l, has})
+	}
+	bot := ""
+	if botUsernameRE.MatchString(s.TelegramBot) {
+		bot = s.TelegramBot
+	}
+	return map[string]any{"enabled": s.TelegramSecret != "", "bot": bot, "links": out}, http.StatusOK, nil
+}
+
+// telegramInvite makes the one-tap link: t.me/<bot>?start=<one-time token>. It needs the bot's username so the link
+// can be built without core calling Telegram.
+func (s *Server) telegramInvite(ctx context.Context, _ tenancy.TenantTx, userID string, _ *http.Request) (any, int, error) {
+	if s.TelegramSecret == "" || !botUsernameRE.MatchString(s.TelegramBot) {
+		return nil, 0, apiError{http.StatusServiceUnavailable, "the Telegram bot's username is not configured on this instance"}
+	}
+	tok, err := s.Store.TelegramInviteBegin(ctx, userID)
+	if err != nil {
+		return nil, 0, err
+	}
+	return map[string]any{"url": "https://t.me/" + s.TelegramBot + "?start=" + tok, "expires_in": int(tenancy.TelegramLinkTTL.Seconds())}, http.StatusOK, nil
+}
+
+// telegramContact makes a Telegram account the person has linked a way of being paged, with no chat id typed. A
+// private chat's id is the person's Telegram user id, and the link proves this person controls that account (and
+// that they have started the bot, which Telegram requires before a bot may message them). Idempotent.
+func (s *Server) telegramContact(ctx context.Context, tx tenancy.TenantTx, userID string, r *http.Request) (any, int, error) {
+	var in struct {
+		TgUser int64 `json:"tg_user"`
+	}
+	if err := decodeBody(r, &in); err != nil || in.TgUser <= 0 {
+		return nil, 0, bad("tg_user is required")
+	}
+	links, err := s.Store.TelegramLinks(ctx, userID)
+	if err != nil {
+		return nil, 0, err
+	}
+	linked := false
+	for _, l := range links {
+		linked = linked || l.TgUser == in.TgUser
+	}
+	if !linked {
+		return nil, 0, notFound("that Telegram account is not linked to you")
+	}
+	addr := strconv.FormatInt(in.TgUser, 10)
+	var id string
+	err = tx.QueryRow(ctx, `SELECT id::text FROM contact_method WHERE user_id = $1::uuid AND kind = 'telegram' AND address = $2`, userID, addr).Scan(&id)
+	if err == nil {
+		return map[string]any{"id": id, "created": false}, http.StatusOK, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, err
+	}
+	if err := tx.QueryRow(ctx, `INSERT INTO contact_method (user_id, kind, address) VALUES ($1::uuid,'telegram',$2) RETURNING id::text`, userID, addr).Scan(&id); err != nil {
+		return nil, 0, err
+	}
+	return map[string]any{"id": id, "created": true}, http.StatusCreated, nil
 }
 
 func (s *Server) telegramLinkComplete(ctx context.Context, _ tenancy.TenantTx, userID string, r *http.Request) (any, int, error) {

@@ -15,6 +15,14 @@ Nobody can act just by being in the chat or by forwarding the message.
 
 ## Link a Telegram account
 
+**One tap (needs `OPENDUTY_TELEGRAM_BOT_USERNAME`, see below).** In **My settings**, **Telegram**, press **Connect
+Telegram**, open the link and press **Start**. The page notices by itself. Then press **Use for pages** and Telegram
+becomes a way of being paged: there is no chat id to look up, because in a private chat the chat id is your Telegram
+user id, which the link already holds. The link works once and expires after 10 minutes. It only works in a private
+chat with the bot: pressed in a group it does nothing, since whoever pressed it would be linked.
+
+**With a code.** Under "Use a code instead":
+
 1. Open a **private chat** with the OpenDuty bot and send `/link`. The bot replies with a code like `ABCD-EFGH`.
 2. In OpenDuty open **My settings**, find **Telegram**, and enter the code.
 
@@ -29,8 +37,11 @@ The Telegram card in settings only appears when the bot is connected (see below)
 
 1. Create a bot with BotFather and set `OPENDUTY_TELEGRAM_BOT_TOKEN` on the server that sends notifications.
 2. Choose a long random secret and set `OPENDUTY_TELEGRAM_WEBHOOK_SECRET` on the core server. Without it the
-   webhook refuses everything.
-3. Point Telegram at your core server, passing the same secret:
+   webhook refuses everything. The bot must also be told it may send you messages: Telegram only lets a bot write to a
+   person who has started it, which pressing Start does.
+3. Set `OPENDUTY_TELEGRAM_BOT_USERNAME` (the bot's username, with or without the `@`) on the core server. It only builds
+   the one-tap link; core still makes no call to Telegram.
+4. Point Telegram at your core server, passing the same secret:
 
    ```
    curl "https://api.telegram.org/bot$TOKEN/setWebhook" \

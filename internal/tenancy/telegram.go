@@ -3,6 +3,7 @@ package tenancy
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"time"
 )
 
@@ -40,6 +41,30 @@ func (s *Store) TelegramLinkComplete(ctx context.Context, userID, code string) (
 		return "", false, nil
 	}
 	return *n, true, nil
+}
+
+// TelegramInviteBegin mints the one-time token that goes in a t.me/<bot>?start=<token> link for userID. It is 128
+// random bits (22 URL-safe characters, which Telegram allows in a start parameter) and only its hash is stored.
+func (s *Store) TelegramInviteBegin(ctx context.Context, userID string) (string, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	tok := base64.RawURLEncoding.EncodeToString(raw)
+	if _, err := s.pool.Exec(ctx, `SELECT telegram_invite_begin($1::uuid,$2,$3)`, userID, tokenHash("tgi:"+tok), int(TelegramLinkTTL.Seconds())); err != nil {
+		return "", err
+	}
+	return tok, nil
+}
+
+// TelegramInviteRedeem links the Telegram person to the account that made the invite. ok is false for a token that
+// is unknown, expired or already used.
+func (s *Store) TelegramInviteRedeem(ctx context.Context, tgUser int64, name, token string) (ok bool, err error) {
+	var u *string
+	if err := s.pool.QueryRow(ctx, `SELECT telegram_invite_redeem($1,$2,$3)::text`, tgUser, name, tokenHash("tgi:"+token)).Scan(&u); err != nil {
+		return false, err
+	}
+	return u != nil, nil
 }
 
 // TelegramUser returns the account a Telegram person is linked to, or "".

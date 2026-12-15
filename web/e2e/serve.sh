@@ -30,7 +30,7 @@ find "$ROOT/internal/ui/dist" -mindepth 1 ! -name placeholder.html -delete
 U() { echo "postgres://openduty_$1:$2@$HP/$DB"; }
 OPENDUTY_OWNER_DATABASE_URL=$(U owner ownerpw) OPENDUTY_DATABASE_URL=$(U app apppw) OPENDUTY_CLAIM_DATABASE_URL=$(U claim claimpw) \
 OPENDUTY_GRPC_LISTEN=127.0.0.1:$((PORT + 100)) OPENDUTY_LISTEN=127.0.0.1:$PORT OPENDUTY_BASE_URL=http://127.0.0.1:$PORT \
-OPENDUTY_SIGNING_SECRET=e2e-signing OPENDUTY_ADMIN_EMAIL=admin@e2e.test OPENDUTY_ADMIN_PASSWORD=e2e-password-123 \
+OPENDUTY_SIGNING_SECRET=e2e-signing OPENDUTY_TELEGRAM_WEBHOOK_SECRET=e2e-tg-secret OPENDUTY_TELEGRAM_BOT_USERNAME=e2e_duty_bot OPENDUTY_ADMIN_EMAIL=admin@e2e.test OPENDUTY_ADMIN_PASSWORD=e2e-password-123 \
   "$W/openduty" >"$W/log" 2>&1 &
 SP=$!
 # Wait for the server (migrations run at start), then add one member per role to the default organization.
@@ -47,8 +47,8 @@ done
 HASH='$argon2id$v=19$m=19456,t=2,p=1$MQ0H18Gq2TZ6Wv3Yk5M0ng$z/OETmMoF9IOf96FDqAON5CA2Yc1zZmLWmkabMohj9A' # e2e-password-123
 {
   printf '\\c %s\n' "$DB"
-  for role in viewer responder admin target-chromium target-firefox target-webkit twofa-chromium twofa-firefox twofa-webkit; do
-    level=$role; case $role in target-*|twofa-*) level=viewer ;; esac
+  for role in viewer responder admin target-chromium target-firefox target-webkit twofa-chromium twofa-firefox twofa-webkit tg-chromium tg-firefox tg-webkit; do
+    level=$role; case $role in target-*|twofa-*|tg-*) level=viewer ;; esac
     printf "WITH u AS (INSERT INTO app_user (email, name, timezone) VALUES ('%s-member@e2e.test', 'E2E %s', 'UTC') RETURNING id), c AS (INSERT INTO app_user_credential (user_id, password_hash) SELECT id, '%s' FROM u) INSERT INTO membership (user_id, org_id, role) SELECT u.id, (SELECT id FROM org WHERE slug = 'default'), '%s' FROM u;\n" "$role" "$role" "$HASH" "$level"
   done
 } | $ADMIN >/dev/null
