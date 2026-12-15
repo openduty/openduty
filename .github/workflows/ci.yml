@@ -101,8 +101,7 @@ jobs:
           retention-days: 7
 
   terraform-provider:
-    # The provider is its own Go module and talks to the REST API only. This runs the acceptance tests with a real
-    # terraform against a server built from this commit, on a database created just for the run.
+    # Test the pinned external provider against this server commit.
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -115,6 +114,12 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: openduty/terraform-provider-openduty
+          ref: af21e5a04d307c3b02125446076eef4139c545a8
+          path: terraform-provider-openduty
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -133,6 +138,7 @@ jobs:
           OWNER_PW: ownerpw
           APP_PW: apppw
           CLAIM_PW: claimpw
+          OPENDUTY_SOURCE: ${{ github.workspace }}
         run: terraform-provider-openduty/scripts/acceptance.sh
 
   packages:
