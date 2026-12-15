@@ -43,6 +43,7 @@ async function enrol(project: string) {
 /** Types the password and arrives at the code step. */
 async function toCodeStep(page: Page, email: string) {
   await page.goto("/app/login/");
+  await expect(page.getByLabel("Email")).toBeFocused();
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill(ADMIN.password);
   await page.getByRole("button", { name: "Sign in" }).click();

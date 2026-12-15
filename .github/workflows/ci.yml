@@ -135,6 +135,9 @@ jobs:
       - run: cd terraform-provider-openduty && go vet ./... && go test -count=1 ./...
       - name: Acceptance tests
         env:
+          # Repeated provider configuration signs in with one disposable account.
+          OPENDUTY_LOGIN_ACCOUNT_PER_MINUTE: "1000"
+          OPENDUTY_LOGIN_CLIENT_PER_MINUTE: "1000"
           PG_ADMIN_CMD: env PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1
           PG_HOST_PORT: 127.0.0.1:5432
           OWNER_PW: ownerpw
