@@ -58,7 +58,7 @@ var exportSets = []exportSet{
 	{Name: "organization", Table: "org", Cols: cols("id name slug created_at fallback_service_id evidence_retention_days change_retention_days custom_kinds_enabled"), Where: "id = $1::uuid", Order: "id"},
 	{Name: "members", Cols: cols("id email name timezone role"),
 		SQL: `SELECT u.id::text AS id, u.email, u.name, u.timezone, m.role FROM membership m JOIN app_user u ON u.id = m.user_id ORDER BY u.email`},
-	{Name: "services", Table: "service", Cols: cols("id name slug escalation_policy_id auto_resolve auto_resolve_seconds hold_max_seconds runbook_url incident_room incident_room_urgency archived_at created_at"), Order: "created_at, id"},
+	{Name: "services", Table: "service", Cols: cols("id name slug escalation_policy_id auto_resolve auto_resolve_seconds hold_max_seconds runbook_url incident_room incident_room_urgency archived_at created_at"), Withheld: cols("email_address_hash"), Order: "created_at, id"},
 	{Name: "service_dependencies", Table: "service_dependency", Cols: cols("service_id upstream_id created_at"), Order: "service_id, upstream_id"},
 	{Name: "escalation_policies", Table: "escalation_policy", Cols: cols("id name repeat_count"), Order: "name, id"},
 	{Name: "escalation_steps", Table: "escalation_step", Cols: cols("policy_id step_index delay_seconds target_kind target_id additional_targets routing assignment_count"), Order: "policy_id, step_index"},

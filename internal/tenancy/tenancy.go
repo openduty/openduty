@@ -148,6 +148,11 @@ func (s *Store) ResolveIngestToken(ctx context.Context, tokenHash []byte) (orgID
 	return orgID, serviceID, err == nil, err
 }
 
+func (s *Store) ResolveEmailAddress(ctx context.Context, hash []byte) (org, service string, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT org_id::text, service_id::text FROM resolve_email_address($1)`, hash).Scan(&org, &service)
+	return
+}
+
 // IncidentOrg returns the org owning an incident (for callbacks that verified
 // an HMAC over the incident id but carry no org).
 func (s *Store) IncidentOrg(ctx context.Context, incidentID string) (string, error) {

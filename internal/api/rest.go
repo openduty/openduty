@@ -164,6 +164,8 @@ func (s *Server) restRoutes(mux *routeMux) {
 	mux.HandleFunc("PATCH /api/v1/services/{id}", s.with(tenancy.ActionManage, s.updateService))
 	mux.HandleFunc("GET /api/v1/incidents/{id}/review", s.with(tenancy.ActionRead, s.getReview))
 	mux.HandleFunc("PUT /api/v1/incidents/{id}/review", s.with(tenancy.ActionRespond, s.putReview))
+	mux.HandleFunc("POST /api/v1/services/{id}/email-address", s.with(tenancy.ActionManage, s.serviceEmailAddress))
+	mux.HandleFunc("DELETE /api/v1/services/{id}/email-address", s.with(tenancy.ActionManage, s.serviceEmailAddress))
 	mux.HandleFunc("GET /api/v1/services/{id}/tokens", s.with(tenancy.ActionManage, s.listServiceTokens))
 	mux.HandleFunc("DELETE /api/v1/services/{id}/tokens/{token_id}", s.with(tenancy.ActionManage, s.revokeServiceToken))
 	mux.HandleFunc("POST /api/v1/services/{id}/tokens", s.with(tenancy.ActionManage, s.rotateServiceToken))
