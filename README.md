@@ -24,7 +24,6 @@ The public status page, rendered on the server with no script, and its 90-day hi
 | Project | Choose it when… | Example |
 |---|---|---|
 | [Uptime Kuma](https://github.com/louislam/uptime-kuma#features) | You want to set up uptime checks and notifications in a web dashboard. | Watch a website and a Docker container and publish a status page. |
-| [Healthchecks](https://healthchecks.io/docs/) | Your jobs can ping a URL and you need to know when a run is late. | Alert if a nightly backup misses its grace period. |
 | [Gatus](https://github.com/TwiN/gatus) | You want to keep endpoint conditions and alerts in YAML alongside a status page. | Require an HTTP 200 and a specific value in the response body. |
 | OpenDuty | You need to decide who gets paged, track acknowledgement and escalate unanswered alerts. | Have two agents confirm an outage, page the current on-call engineer and escalate to a backup. |
 
