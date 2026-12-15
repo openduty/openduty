@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,15 +19,23 @@ import (
 // fakeDNS answers on one UDP and one TCP port with whatever handler builds. A nil answer drops the query.
 func fakeDNS(t *testing.T, handler func(q dnsmessage.Message, tcp bool) []byte) string {
 	t.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := pc.LocalAddr().String()
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
+	var pc net.PacketConn
+	var ln net.Listener
+	for attempt := 1; ; attempt++ {
+		var err error
+		pc, err = net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A free UDP port can already be in use by TCP.
+		ln, err = net.Listen("tcp", pc.LocalAddr().String())
+		if err == nil {
+			break
+		}
 		pc.Close()
-		t.Fatal(err)
+		if attempt >= 10 || !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() { pc.Close(); ln.Close() })
 	parse := func(b []byte) (dnsmessage.Message, bool) {
@@ -74,7 +83,7 @@ func fakeDNS(t *testing.T, handler func(q dnsmessage.Message, tcp bool) []byte) 
 			}()
 		}
 	}()
-	return addr
+	return pc.LocalAddr().String()
 }
 
 func reply(q dnsmessage.Message, rcode dnsmessage.RCode, answers ...dnsmessage.Resource) []byte {
