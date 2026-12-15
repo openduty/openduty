@@ -25,7 +25,16 @@ for p in openduty-agent openduty-agent-bin; do "$root/deploy/arch/make-aur.sh" "
 cp "$w/openduty-agent-$ver.tar.gz" "$w/openduty-agent/" && cp "$w/in/LICENSE" "$w/openduty-agent-bin/LICENSE"
 cp "$root/deploy/systemd/openduty-agent.service" "$w/unit.orig"
 
-docker run -d --name "$name" -v "$w:/w" archlinux:latest sleep 3600 >/dev/null
+# Point each PKGBUILD's remote sources at the local files (a name before :: is the local file name).
+for p in openduty-agent openduty-agent-bin; do
+	sed -i.orig -E "s/^pkgver=.*/pkgver=$ver/; s/::[^\"']+//g" "$w/$p/PKGBUILD"
+done
+# The -bin package asks for aarch64 sources too: makepkg only reads the arrays of the architecture it runs on.
+
+# Keep the builder's ownership changes inside the container. A bind mount
+# also changes the runner's temp directory, preventing reads and cleanup.
+docker run -d --name "$name" archlinux:latest sleep 3600 >/dev/null
+docker cp "$w" "$name:/w"
 d() { docker exec "$name" bash -c "$1"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -38,12 +47,6 @@ d "chown -R builder /w"
 
 echo "== the -bin package: a binary compiled the way the release compiles it"
 d "cd /w/openduty-$ver && CGO_ENABLED=0 go build -trimpath -ldflags '-s -w -X github.com/openduty/openduty/internal/version.Version=v$ver' -o /w/openduty-agent-bin/openduty-agent-$ver-x86_64 ./cmd/openduty-agent && chown builder /w/openduty-agent-bin/*"
-
-# Point each PKGBUILD's remote sources at the local files (a name before :: is the local file name).
-for p in openduty-agent openduty-agent-bin; do
-	sed -i.orig -E "s/^pkgver=.*/pkgver=$ver/; s/::[^\"']+//g" "$w/$p/PKGBUILD"
-done
-# The -bin package asks for aarch64 sources too: makepkg only reads the arrays of the architecture it runs on.
 
 for p in openduty-agent openduty-agent-bin; do
 	echo "== makepkg $p"
