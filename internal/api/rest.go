@@ -230,25 +230,28 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 // ---- incidents ----
 
 type incidentJSON struct {
-	ID          string     `json:"id"`
-	ServiceID   string     `json:"service_id"`
-	Title       string     `json:"title"`
-	State       string     `json:"state"`
-	Urgency     string     `json:"urgency"`
-	Severity    string     `json:"severity"`
-	RunbookURL  string     `json:"runbook_url,omitempty"`
-	Source      string     `json:"source"`
-	TriggeredAt time.Time  `json:"triggered_at"`
-	AckedAt     *time.Time `json:"acked_at,omitempty"`
-	ResolvedAt  *time.Time `json:"resolved_at,omitempty"`
-	Note        *string    `json:"resolution_note,omitempty"`
+	Priority     string     `json:"priority,omitempty"`
+	CommanderID  string     `json:"commander_id,omitempty"`
+	ResponderIDs []string   `json:"responder_ids,omitempty"`
+	ID           string     `json:"id"`
+	ServiceID    string     `json:"service_id"`
+	Title        string     `json:"title"`
+	State        string     `json:"state"`
+	Urgency      string     `json:"urgency"`
+	Severity     string     `json:"severity"`
+	RunbookURL   string     `json:"runbook_url,omitempty"`
+	Source       string     `json:"source"`
+	TriggeredAt  time.Time  `json:"triggered_at"`
+	AckedAt      *time.Time `json:"acked_at,omitempty"`
+	ResolvedAt   *time.Time `json:"resolved_at,omitempty"`
+	Note         *string    `json:"resolution_note,omitempty"`
 }
 
-const incidentCols = `id::text, service_id::text, title, state, urgency, severity, source, triggered_at, acked_at, resolved_at, resolution_note,
+const incidentCols = `coalesce(priority,''), coalesce(commander_id::text,''), responder_ids::text[], id::text, service_id::text, title, state, urgency, severity, source, triggered_at, acked_at, resolved_at, resolution_note,
 	coalesce((SELECT s.runbook_url FROM service s WHERE s.id = incident.service_id), '')`
 
 func scanIncident(row pgx.Row) (i incidentJSON, err error) {
-	err = row.Scan(&i.ID, &i.ServiceID, &i.Title, &i.State, &i.Urgency, &i.Severity, &i.Source, &i.TriggeredAt, &i.AckedAt, &i.ResolvedAt, &i.Note, &i.RunbookURL)
+	err = row.Scan(&i.Priority, &i.CommanderID, &i.ResponderIDs, &i.ID, &i.ServiceID, &i.Title, &i.State, &i.Urgency, &i.Severity, &i.Source, &i.TriggeredAt, &i.AckedAt, &i.ResolvedAt, &i.Note, &i.RunbookURL)
 	return
 }
 

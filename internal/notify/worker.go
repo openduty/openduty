@@ -192,7 +192,7 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 		if err := tx.QueryRow(ctx, `SELECT title, state FROM incident WHERE id = $1::uuid`, n.IncidentID).Scan(&title, &incState); err != nil {
 			return err
 		}
-		if incState != "triggered" { // belt and braces: never page for a handled incident
+		if incState != "triggered" && !(incState == "acknowledged" && n.StepIndex == tenancy.AdditionalResponderStep) {
 			_, err := tx.Exec(ctx, `UPDATE notification SET state = 'cancelled' WHERE id = $1::uuid`, n.ID)
 			p.skip = true
 			return err

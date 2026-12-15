@@ -83,7 +83,7 @@ var exportSets = []exportSet{
 	{Name: "status_posts", Table: "status_post", Cols: cols("id page_id title body state started_at resolved_at components"),
 		Withheld: cols("delivery_batch"), Order: "started_at, id"},
 	{Name: "custom_domains", Table: "custom_domain", Cols: cols("hostname page_id cert_state"), Order: "hostname"},
-	{Name: "incidents", Table: "incident", Cols: cols("id service_id title source severity state urgency triggered_at acked_at acked_by ack_expires_at resolved_at resolved_by resolution_note escalation_policy_id current_step repeat_remaining held_by held_until"),
+	{Name: "incidents", Table: "incident", Cols: cols("id service_id title source severity state urgency priority commander_id responder_ids triggered_at acked_at acked_by ack_expires_at resolved_at resolved_by resolution_note escalation_policy_id current_step repeat_remaining held_by held_until"),
 		Withheld: cols("fingerprint"), Order: "triggered_at, id"},
 	{Name: "incident_events", Table: "incident_event", Cols: cols("id incident_id ts kind actor detail_json"), Order: "ts, id"},
 	{Name: "incident_links", Table: "incident_link", Cols: cols("a_id b_id state reasons decided_by decided_at"), Order: "a_id, b_id"},

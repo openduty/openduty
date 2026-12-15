@@ -101,9 +101,28 @@ This clears acknowledgements and replaces pending pages and escalation timers.
 A delivery already in progress may still arrive. Merged children must be
 unmerged before routing independently.
 
-From **Incidents**, select open incidents to acknowledge or resolve together.
+## Coordinating the response
+
+**Manage response** uses the same endpoint and request IDs. These actions
+preserve the current policy step, timers, acknowledgement and pending pages.
+
+| `kind` | Additional field | Effect |
+|---|---|---|
+| `responder` | `target_id` | Add a responder by UUID and page them using their notification plan, even when the incident is acknowledged. A fresh request ID pages them again. |
+| `commander` | `target_id` | Assign command to a responder by UUID without paging them. Send an empty string to clear the assignment. |
+| `priority` | `priority` | Set P1 through P5 independently of paging urgency. Send an empty string to clear priority. |
+
+Incident detail includes `responder_ids`, `commander_id` and `priority` when set.
+
+## Bulk acknowledgement and resolution
+
+From **Incidents**, select individual incidents or all open incidents on the
+current filtered page.
 `POST /api/v1/incidents/bulk` accepts `{"action":"ack","ids":["…","…"]}` or
 `resolve` with up to 100 IDs. The `results` object maps IDs to `acknowledged`,
 `resolved`, `unchanged`, `not_found` or `invalid`. Repeating an acknowledgement
-leaves its original expiry intact. Unexpected database failures roll back the
+leaves its original expiry intact. Include a UUID as `request_id` and reuse it
+on retries to protect against intervening changes such as reassignment.
+For the same actor and incident, a replay returns `unchanged` and reusing the
+ID for a different action returns `conflict`. Unexpected database failures roll back the
 batch. Each changed incident has its own audit and timeline entry.

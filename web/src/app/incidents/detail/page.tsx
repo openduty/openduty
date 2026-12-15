@@ -195,35 +195,57 @@ function Related({ incidentId, state, title }: { incidentId: string; state: stri
 }
 
 function RouteIncident({ id, refresh }: { id: string; refresh: () => void }) {
-  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<"route" | "manage" | null>(null);
   const [choice, setChoice] = useState("next");
   const [busy, setBusy] = useState(false);
   const [request, setRequest] = useState("");
   const toast = useToast();
-  const { data: members } = useSWR<{ members: Member[] }>(open ? "/members" : null, fetcher);
-  const { data: policies } = useSWR<{ escalation_policies: Policy[] }>(open ? "/escalation-policies" : null, fetcher);
+  const { data: members } = useSWR<{ members: Member[] }>(mode ? "/members" : null, fetcher);
+  const { data: policies } = useSWR<{ escalation_policies: Policy[] }>(mode === "route" ? "/escalation-policies" : null, fetcher);
   const [kind, target_id] = choice.split("/");
+  const saving = kind === "commander" || kind === "priority";
+  const responders = members?.members.filter(m => m.role !== "viewer");
   async function send() {
     setBusy(true);
     try {
-      await api("POST", `/incidents/${id}/route`, { kind, target_id, request_id: request });
-      setOpen(false);
-      toast("Paging queued");
+      await api("POST", `/incidents/${id}/route`, { kind, request_id: request, ...(kind === "priority" ? { priority: target_id } : { target_id }) });
+      setMode(null);
+      toast(saving ? "Incident updated" : "Paging queued");
       refresh();
     } catch (err) {
       toast(err instanceof Error ? err.message : "Routing failed", "err");
     } finally { setBusy(false); }
   }
   return <>
-    <Button size="sm" variant="secondary" onClick={() => { setRequest(crypto.randomUUID()); setOpen(true); }}>Escalate or reassign</Button>
-    <Modal title="Escalate or reassign" open={open} onClose={() => setOpen(false)}>
-      <Field label="Page now">{label => <Select id={label} value={choice} disabled={busy} onChange={e => { setChoice(e.target.value); setRequest(crypto.randomUUID()); }}>
-        <option value="next">Next policy step</option>
-        <optgroup label="Responders">{members?.members.filter(m => m.role !== "viewer").map(m => <option key={m.id} value={"user/" + m.id}>{m.name || m.email}</option>)}</optgroup>
-        <optgroup label="Policies">{policies?.escalation_policies.map(p => <option key={p.id} value={"policy/" + p.id}>{p.name}</option>)}</optgroup>
+    <Button size="sm" variant="secondary" onClick={() => { setChoice("next"); setRequest(crypto.randomUUID()); setMode("route"); }}>Escalate or reassign</Button>
+    <Button size="sm" variant="secondary" onClick={() => { setChoice(""); setRequest(crypto.randomUUID()); setMode("manage"); }}>Manage response</Button>
+    <Modal title={mode === "manage" ? "Manage response" : "Escalate or reassign"} open={!!mode} onClose={() => { if (!busy) setMode(null); }}>
+      <Field label={mode === "manage" ? "Action" : "Page now"}>{label => <Select id={label} value={choice} disabled={busy} onChange={e => { setChoice(e.target.value); setRequest(crypto.randomUUID()); }}>
+        {mode === "manage" ? <>
+          <option value="" disabled>Choose an action</option>
+          <optgroup label="Add and page a responder">{responders?.map(m => <option key={m.id} value={"responder/" + m.id}>{m.name || m.email}</option>)}</optgroup>
+          <optgroup label="Incident commander">
+            {responders?.map(m => <option key={m.id} value={"commander/" + m.id}>{m.name || m.email}</option>)}
+            <option value="commander/">Clear commander</option>
+          </optgroup>
+          <optgroup label="Priority">
+            {["P1", "P2", "P3", "P4", "P5"].map(p => <option key={p} value={"priority/" + p}>{p}</option>)}
+            <option value="priority/">Clear priority</option>
+          </optgroup>
+        </> : <>
+          <option value="next">Next policy step</option>
+          <optgroup label="Reassign to responder">{responders?.map(m => <option key={m.id} value={"user/" + m.id}>{m.name || m.email}</option>)}</optgroup>
+          <optgroup label="Policies">{policies?.escalation_policies.map(p => <option key={p.id} value={"policy/" + p.id}>{p.name}</option>)}</optgroup>
+        </>}
       </Select>}</Field>
-      <p className="my-4 text-sm">This clears the acknowledgement and replaces pending pages. {kind === "user" && "If nobody acknowledges within five minutes, the current policy starts again."}</p>
-      <Button loading={busy} onClick={send}>Confirm routing</Button>
+      <p className="my-4 text-sm">
+        {kind === "priority" ? "Priority does not change paging urgency." :
+          kind === "commander" ? "Assign incident command without paging." :
+          kind === "responder" ? "Page this responder without changing acknowledgement or escalation." :
+          kind && "This clears the acknowledgement and replaces pending pages."}
+        {kind === "user" && " If nobody acknowledges within five minutes, the current policy starts again."}
+      </p>
+      <Button disabled={!choice} loading={busy} onClick={send}>{saving ? "Save" : kind === "responder" ? "Add and page" : "Confirm routing"}</Button>
     </Modal>
   </>;
 }
@@ -233,6 +255,12 @@ function Detail() {
   const { me } = useAuth();
   const toast = useToast();
   const { data, error, mutate } = useSWR<IncidentDetail>(id ? `/incidents/${id}` : null, fetcher, { refreshInterval: 5000 });
+  const incTeam = data?.incident;
+  const { data: members } = useSWR<{ members: Member[] }>(incTeam?.commander_id || incTeam?.responder_ids?.length ? "/members" : null, fetcher);
+  function memberName(uid: string) {
+    const member = members?.members.find(m => m.id === uid);
+    return member?.name || member?.email || uid;
+  }
   const [snooze, setSnooze] = useState(false);
   const [minutes, setMinutes] = useState("60");
   const [busy, setBusy] = useState("");
@@ -268,6 +296,9 @@ function Detail() {
         description={
           <span className="flex flex-wrap items-center gap-2">
             <StateBadge state={inc.state} /> <UrgencyBadge urgency={inc.urgency} />
+            {inc.priority && <strong>{inc.priority}</strong>}
+            {inc.commander_id && <span>Commander · {memberName(inc.commander_id)}</span>}
+            {!!inc.responder_ids?.length && <span>Additional responders · {inc.responder_ids.map(memberName).join(", ")}</span>}
             <span>via {inc.source} · triggered {timeAgo(inc.triggered_at)}</span>
             {data.room?.url && (
               <a href={data.room.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-brand-700 hover:underline dark:text-brand-400">

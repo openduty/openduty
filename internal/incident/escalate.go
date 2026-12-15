@@ -118,8 +118,10 @@ func (e *Engine) runStep(ctx context.Context, tx tenancy.TenantTx, r incidentRow
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE incident SET current_step = $2 WHERE id = $1::uuid`, r.ID, st.Index); err != nil {
-		return err
+	if st.Index != tenancy.AdditionalResponderStep {
+		if _, err := tx.Exec(ctx, `UPDATE incident SET current_step = $2 WHERE id = $1::uuid`, r.ID, st.Index); err != nil {
+			return err
+		}
 	}
 	// Resolve and deduplicate schedules first. Only responders with a plan
 	// consume a turn. Cursor movement and notification insertion commit together.
@@ -142,6 +144,9 @@ func (e *Engine) runStep(ctx context.Context, tx tenancy.TenantTx, r incidentRow
 			use = plan
 		}
 		if len(use) == 0 {
+			if st.Index < 0 {
+				return fmt.Errorf("%w: responder has no notification plan", ErrInvalidState)
+			}
 			if err := addEvent(ctx, tx, r.ID, "no_notification_plan", "system", map[string]any{"user": u, "step": st.Index}); err != nil {
 				return err
 			}
@@ -182,6 +187,9 @@ func (e *Engine) runStep(ctx context.Context, tx tenancy.TenantTx, r incidentRow
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_notify('notification_due', '')`); err != nil {
 		return err
+	}
+	if st.Index == tenancy.AdditionalResponderStep {
+		return nil
 	}
 	return addEvent(ctx, tx, r.ID, "escalated", "system", map[string]any{"step": st.Index, "round": round, "users": eligible, "channels": channels})
 }

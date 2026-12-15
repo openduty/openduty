@@ -5,7 +5,7 @@ import clsx from "clsx";
 import { CheckCircle2 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { Button, Card, EmptyState, ErrorNote, PageHeader, Spinner, DataTable, Input, Select } from "@/components/ui";
 import { StateBadge, UrgencyBadge } from "@/components/status";
@@ -110,7 +110,7 @@ function IncidentList() {
   );
 }
 
-type Row = Pick<Incident, "id" | "title" | "state" | "service_id" | "urgency" | "triggered_at">;
+type Row = Pick<Incident, "id" | "title" | "state" | "service_id" | "urgency" | "priority" | "triggered_at">;
 
 function selectable(i: Row) {
   return i.state === "triggered" || i.state === "acknowledged";
@@ -127,15 +127,21 @@ function Results({ path, names, page, size, filtered }: {
   const [selected, select] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
-  const active = me.can.respond && !error ? visible.filter(i => selectable(i) && selected.includes(i.id)) : [];
+  const retry = useRef<{ key: string; id: string } | null>(null);
+  const eligible = me.can.respond && !error ? visible.filter(selectable) : [];
+  const active = eligible.filter(i => selected.includes(i.id));
   if (active.length !== selected.length) select(active.map(i => i.id));
 
   async function bulk(action: "ack" | "resolve") {
     if (!confirm(`${action === "ack" ? "Acknowledge" : "Resolve"} ${active.length} selected incidents?`)) return;
     setBusy(true);
     try {
-      const { results } = await api<{ results: Record<string, string> }>("POST", "/incidents/bulk", { action, ids: active.map(i => i.id) });
-      setResult(active.map(i => i.title + " · " + results[i.id]).join(" / "));
+      const ids = active.map(i => i.id);
+      const key = action + ids.toSorted().join();
+      if (retry.current?.key !== key) retry.current = { key, id: crypto.randomUUID() };
+      const { results } = await api<{ results: Record<string, string> }>("POST", "/incidents/bulk", { action, request_id: retry.current.id, ids });
+      retry.current = null;
+      setResult(active.map(i => `${i.title} · ${results[i.id]} (${i.id.slice(0, 8)})`).join("\n"));
       select([]);
       await mutate();
     } catch (err) {
@@ -144,12 +150,16 @@ function Results({ path, names, page, size, filtered }: {
   }
   return (
     <>
-      {active.length > 0 && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
-        {active.length} selected
-        <Button size="sm" disabled={busy} onClick={() => bulk("ack")}>Acknowledge selected</Button>
-        <Button size="sm" variant="secondary" disabled={busy} onClick={() => bulk("resolve")}>Resolve selected</Button>
+      {eligible.length > 0 && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+        <label><input type="checkbox" disabled={busy} checked={active.length === eligible.length}
+          onChange={e => select(e.target.checked ? eligible.map(i => i.id) : [])} /> Select all open on this page</label>
+        {active.length > 0 && <>
+          {active.length} selected
+          <Button size="sm" disabled={busy} onClick={() => bulk("ack")}>Acknowledge selected</Button>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => bulk("resolve")}>Resolve selected</Button>
+        </>}
       </div>}
-      {result && <p role="status" className="mb-3 max-h-32 overflow-auto text-sm">{result}</p>}
+      {result && <p role="status" className="mb-3 max-h-32 overflow-auto whitespace-pre-wrap text-sm">{result}</p>}
       <Card>
         {error ? (
           <div className="p-4"><ErrorNote error={error} /></div>
@@ -166,7 +176,7 @@ function Results({ path, names, page, size, filtered }: {
               {me.can.respond && selectable(i) &&
                 <input type="checkbox" className="mr-2" aria-label={`Select ${i.title}`} disabled={busy} checked={selected.includes(i.id)}
                   onChange={e => select(e.target.checked ? [...selected, i.id] : selected.filter(id => id !== i.id))} />}
-              <Link href={`/incidents/detail/?id=${i.id}`} className="font-medium hover:text-brand-600 hover:underline">{i.title}</Link></>
+              <Link href={`/incidents/detail/?id=${i.id}`} className="font-medium hover:text-brand-600 hover:underline">{i.title}</Link> {i.priority && <strong>{i.priority}</strong>}</>
             ) },
             { header: "Service", className: "text-slate-600 dark:text-slate-300", sort: (i) => names.get(i.service_id), cell: (i) => names.get(i.service_id) ?? "—" },
             { header: "State", sort: (i) => i.state, cell: (i) => <StateBadge state={i.state} /> },
