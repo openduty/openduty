@@ -25,9 +25,14 @@ import (
 
 const timeout = 8 * time.Second
 
+// Record and Resolver are only for the dns tool and only ever added: a request without them is the original
+// address lookup through the machine's resolver, exactly as before. With either one the probe asks a named public
+// recursive resolver for one record type (A when only the resolver is given, cloudflare when only the record is).
 type job struct {
-	Site string `json:"site"`
-	Tool string `json:"tool"`
+	Site     string `json:"site"`
+	Tool     string `json:"tool"`
+	Record   string `json:"record,omitempty"`
+	Resolver string `json:"resolver,omitempty"`
 }
 
 type server struct {
@@ -64,7 +69,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	send := func(code int, v any) { w.WriteHeader(code); _ = json.NewEncoder(w).Encode(v) }
-	fail := func(code int, msg string) { send(code, map[string]string{"error": msg}) }
+	// Every refusal has a stable machine-readable code next to the sentence.
+	fail := func(code int, msg string) { send(code, map[string]string{"error": msg, "code": errorCode(code)}) }
 	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.token)) != 1 {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		fail(401, "unauthorized")
@@ -76,7 +82,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(405, "GET required")
 			return
 		}
-		send(200, map[string]any{"location": s.location, "version": version.Version, "tools": []string{"http", "tls", "dns"}})
+		send(200, map[string]any{"location": s.location, "version": version.Version, "tools": []string{"http", "tls", "dns"}, "features": features()})
 	case "/v1/check":
 		if r.Method != "POST" {
 			fail(405, "POST required")
@@ -85,8 +91,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var j job
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&j) != nil || dec.Decode(&struct{}{}) != io.EOF || !j.normalize() {
-			fail(400, "expected a public domain and tool http, tls or dns")
+		if dec.Decode(&j) != nil || dec.Decode(&struct{}{}) != io.EOF {
+			fail(400, "expected a JSON object with site, tool and, for dns, optionally record and resolver")
+			return
+		}
+		if msg := j.problem(); msg != "" {
+			fail(400, msg)
 			return
 		}
 		if !s.acquire(j.Site) {

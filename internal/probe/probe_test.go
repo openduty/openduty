@@ -576,8 +576,8 @@ func TestTLSCertificatePinnedInDNS(t *testing.T) {
 	if r := check(map[string][]string{"pin.svc.test": {base64.StdEncoding.EncodeToString(sum[:16])}}, "pin.svc.test"); r.OK {
 		t.Fatalf("half a hash passed: %+v", r)
 	}
-	// Without the option nothing changes, and nothing is looked up.
-	if r := run("tls", addr, 3*time.Second, map[string]any{"server_name": "svc.test", "ca_pem": pemCert}); !r.OK || r.Detail["sha256"] != nil {
+	// Without the option nothing is pinned or looked up; the live fingerprint is shown anyway.
+	if r := run("tls", addr, 3*time.Second, map[string]any{"server_name": "svc.test", "ca_pem": pemCert}); !r.OK || r.Detail["sha256"] != hexSum {
 		t.Fatalf("%+v", r)
 	}
 	// The ordinary checks still apply when the pin is right.

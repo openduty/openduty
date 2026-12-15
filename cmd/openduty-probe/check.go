@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http/httptrace"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -17,9 +18,104 @@ import (
 
 var domain = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 
-func (j *job) normalize() bool {
+// features says what this version of the probe can do beyond the original three tools, so a coordinator talking to
+// a mix of versions can ask each one only for what it supports. A probe that predates this list has no "features"
+// key in its health response, and refuses the fields it does not know.
+func features() map[string]any {
+	resolvers := make([]string, 0, len(probe.DNSResolvers))
+	for name := range probe.DNSResolvers {
+		resolvers = append(resolvers, name)
+	}
+	sort.Strings(resolvers)
+	return map[string]any{
+		"tls_details":   true,
+		"dns_records":   probe.DNSRecords,
+		"dns_resolvers": resolvers,
+	}
+}
+
+func errorCode(status int) string {
+	switch status {
+	case 400:
+		return "invalid_request"
+	case 401:
+		return "unauthorized"
+	case 404:
+		return "unknown_route"
+	case 405:
+		return "method_not_allowed"
+	case 429:
+		return "busy"
+	}
+	return "error"
+}
+
+// problem normalizes the job and reports what is wrong with it, or "".
+func (j *job) problem() string {
 	j.Site = strings.ToLower(strings.TrimSpace(j.Site))
-	return (j.Tool == "http" || j.Tool == "tls" || j.Tool == "dns") && len(j.Site) <= 253 && domain.MatchString(j.Site) && publicnet.LiteralProblem(j.Site) == ""
+	j.Record = strings.ToUpper(strings.TrimSpace(j.Record))
+	j.Resolver = strings.ToLower(strings.TrimSpace(j.Resolver))
+	if j.Tool != "http" && j.Tool != "tls" && j.Tool != "dns" {
+		return "tool must be http, tls or dns"
+	}
+	if len(j.Site) > 253 || !domain.MatchString(j.Site) || publicnet.LiteralProblem(j.Site) != "" {
+		return "site must be a public domain name"
+	}
+	if j.Record != "" || j.Resolver != "" {
+		if j.Tool != "dns" {
+			return "record and resolver are only for the dns tool"
+		}
+		if j.Record == "" {
+			j.Record = "A"
+		}
+		if j.Resolver == "" {
+			j.Resolver = "cloudflare"
+		}
+		if !slices.Contains(probe.DNSRecords, j.Record) {
+			return "record must be one of " + strings.Join(probe.DNSRecords, ", ")
+		}
+		if _, ok := probe.DNSResolvers[j.Resolver]; !ok {
+			return "resolver must be cloudflare or google: custom nameservers are not available"
+		}
+	}
+	return ""
+}
+
+// dnsDialer only connects to public addresses. A test replaces it to reach a local fake resolver.
+var dnsDialer = func() *net.Dialer { return probe.PublicDialer(timeout) }
+
+func (j job) typedDNS() bool { return j.Tool == "dns" && j.Record != "" }
+
+// typedDNS asks the chosen public recursive resolver and reports what it said. A missing answer, a refusal or a
+// resolver that cannot be reached is the measurement, and each has its own error code.
+func typedDNS(ctx context.Context, j job) outcome {
+	start := time.Now()
+	res, err := probe.QueryDNS(ctx, dnsDialer(), probe.DNSResolvers[j.Resolver], j.Site, j.Record)
+	out := outcome{Total: time.Since(start).Milliseconds()}
+	if err != nil {
+		out.Error = "resolver_unreachable"
+		if ctx.Err() == context.DeadlineExceeded {
+			out.Error = "timeout"
+		}
+		out.Details = map[string]any{"resolver": j.Resolver, "resolver_kind": "recursive", "record": j.Record}
+		return out
+	}
+	out.Details = map[string]any{
+		"resolver": res.Resolver, "resolver_kind": res.ResolverKind, "resolver_address": res.ResolverAddress,
+		"record": res.Record, "rcode": res.RCode, "authoritative": res.Authoritative,
+		"recursion_available": res.RecursionAvailable, "answers": res.Answers, "elapsed_ms": res.ElapsedMS,
+	}
+	switch {
+	case res.RCode == "NXDOMAIN":
+		out.Error = "nxdomain"
+	case res.RCode != "NOERROR":
+		out.Error = "resolver_" + strings.ToLower(res.RCode)
+	case len(res.Answers) == 0:
+		out.Error = "no_answer"
+	default:
+		out.OK = true
+	}
+	return out
 }
 
 type outcome struct {
@@ -32,6 +128,9 @@ type outcome struct {
 func measure(ctx context.Context, j job) outcome {
 	start := time.Now()
 	var result outcome
+	if j.typedDNS() {
+		return typedDNS(ctx, j)
+	}
 	if j.Tool == "dns" {
 		ips, err := net.DefaultResolver.LookupIPAddr(ctx, j.Site+".")
 		if err == nil && len(ips) > 0 {

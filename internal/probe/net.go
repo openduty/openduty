@@ -36,16 +36,28 @@ func runTLS(ctx context.Context, s Spec) Result {
 	}
 	name := cfgString(s.Config, "server_name", host)
 	start := time.Now()
-	d := tls.Dialer{NetDialer: dialerFor(s), Config: &tls.Config{ServerName: name, InsecureSkipVerify: true}}
-	conn, err := d.DialContext(ctx, "tcp", s.Target)
+	// Connect and handshake separately so the handshake can be timed on its own. The certificate is read without
+	// verifying it, so that a certificate that is presented but not trusted can still be shown; it is verified below,
+	// and trust is only ever taken from that verification.
+	raw, err := dialerFor(s).DialContext(ctx, "tcp", s.Target)
 	if err != nil {
 		return Result{Error: oneLine(err.Error())}
 	}
-	defer conn.Close()
-	st := conn.(*tls.Conn).ConnectionState()
+	defer raw.Close()
+	endpoint := ""
+	if ta, ok := raw.RemoteAddr().(*net.TCPAddr); ok {
+		endpoint = ta.IP.String()
+	}
+	conn := tls.Client(raw, &tls.Config{ServerName: name, InsecureSkipVerify: true})
+	hsStart := time.Now()
+	if err := conn.HandshakeContext(ctx); err != nil {
+		return Result{Error: oneLine(err.Error()), Detail: map[string]any{"endpoint_ip": endpoint}}
+	}
+	handshake := time.Since(hsStart)
+	st := conn.ConnectionState()
 	lat := int(time.Since(start) / time.Millisecond)
 	if len(st.PeerCertificates) == 0 {
-		return Result{LatencyMS: lat, Error: "no certificate presented"}
+		return Result{LatencyMS: lat, Error: "no certificate presented", Detail: map[string]any{"endpoint_ip": endpoint}}
 	}
 	leaf := st.PeerCertificates[0]
 	inter := x509.NewCertPool()
@@ -60,13 +72,35 @@ func runTLS(ctx context.Context, s Spec) Result {
 		}
 	}
 	_, verr := leaf.Verify(opts)
+	// The chain and the name are judged separately, so "the chain is fine but the name is wrong" is visible.
+	chainOpts := opts
+	chainOpts.DNSName = ""
+	_, chainErr := leaf.Verify(chainOpts)
+	hostErr := leaf.VerifyHostname(name)
 	days := time.Until(leaf.NotAfter).Hours() / 24
+	fp := sha256.Sum256(leaf.Raw)
 	detail := map[string]any{
 		"not_before": leaf.NotBefore.UTC().Format(time.RFC3339),
 		"not_after":  leaf.NotAfter.UTC().Format(time.RFC3339), "days_left": int(days), "issuer": leaf.Issuer.CommonName,
 		"subject": leaf.Subject.CommonName, "san": leaf.DNSNames,
 		"self_signed": leaf.Issuer.String() == leaf.Subject.String() && leaf.CheckSignatureFrom(leaf) == nil,
 		"chain_len":   len(st.PeerCertificates), "tls_version": tlsVersion(st.Version),
+		// Added for regional comparisons; every field is additive.
+		"endpoint_ip":      endpoint,
+		"handshake_ms":     handshake.Milliseconds(),
+		"subject_dn":       oneLine(leaf.Subject.String()),
+		"issuer_dn":        oneLine(leaf.Issuer.String()),
+		"san_ips":          ipStrings(leaf.IPAddresses),
+		"sha256":           hex.EncodeToString(fp[:]),
+		"expires_in_secs":  int64(time.Until(leaf.NotAfter).Seconds()),
+		"expired":          time.Now().After(leaf.NotAfter),
+		"hostname_ok":      hostErr == nil,
+		"chain_ok":         chainErr == nil,
+		"trusted":          verr == nil, // the only source of trust: a successful connection proves nothing
+		"server_name_used": name,
+	}
+	if verr != nil {
+		detail["verify_error"] = oneLine(verr.Error())
 	}
 	r := Result{LatencyMS: lat, Detail: detail}
 	// A stapled OCSP response saying "revoked" fails the check. (We do not fetch
@@ -82,7 +116,6 @@ func runTLS(ctx context.Context, s Spec) Result {
 	}
 	if name := cfgString(s.Config, "pin_txt", ""); name != "" {
 		sum := sha256.Sum256(leaf.Raw)
-		detail["sha256"] = hex.EncodeToString(sum[:])
 		txts, err := newResolver(cfgStrings(s.Config, "resolvers")).LookupTXT(ctx, name)
 		if err != nil {
 			r.Error = oneLine("could not read the pin record " + name + ": " + err.Error())
@@ -239,4 +272,12 @@ func decodePin(w string) []byte {
 		}
 	}
 	return nil
+}
+
+func ipStrings(ips []net.IP) []string {
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		out = append(out, ip.String())
+	}
+	return out
 }
