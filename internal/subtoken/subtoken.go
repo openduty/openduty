@@ -13,8 +13,11 @@ import (
 const (
 	Confirm     = "confirm"
 	Unsubscribe = "unsub"
-	macBytes    = 16
-	uuidLen     = 36
+	// VerifyAccount confirms the email address of an account that registered itself. It is a purpose of its own, so a
+	// subscription link can never confirm an account and the reverse.
+	VerifyAccount = "acctverify"
+	macBytes      = 16
+	uuidLen       = 36
 )
 
 func mac(secret []byte, purpose, id string) string {

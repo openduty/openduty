@@ -25,3 +25,18 @@ export function watchErrors(page: Page) {
   page.on("console", (m) => m.type() === "error" && !/favicon|401|Failed to load resource/.test(m.text()) && errs.push("console: " + m.text()));
   return () => expect(errs, errs.join("\n")).toEqual([]);
 }
+
+export type Role = "viewer" | "responder" | "admin";
+
+/** Opens a page signed in as the seeded member with that role (see serve.sh). */
+export async function signedInAs(page: Page, role: Role, path: string) {
+  const r = await fetch(`${process.env.E2E_BASE ?? `http://127.0.0.1:${process.env.E2E_PORT ?? "18900"}`}/api/v1/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: `${role}-member@e2e.test`, password: ADMIN.password }),
+  });
+  if (!r.ok) throw new Error(`login as ${role}: ${r.status} ${await r.text()}`);
+  const { token } = (await r.json()) as { token: string };
+  await page.addInitScript((t) => window.sessionStorage.setItem("od.token", t), token);
+  await page.goto(path);
+}

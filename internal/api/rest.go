@@ -77,18 +77,8 @@ func (s *Server) with(need tenancy.Action, fn handler) http.HandlerFunc {
 // already written the response and ok is false.
 func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (userID, orgID string, ok bool) {
 	ctx := r.Context()
-	tok := bearer(r)
-	if tok == "" {
-		httpErr(w, http.StatusUnauthorized, "missing session token")
-		return "", "", false
-	}
-	userID, err := s.Store.ResolveSession(ctx, tok)
-	if err != nil {
-		httpErr(w, http.StatusInternalServerError, "internal error")
-		return "", "", false
-	}
-	if userID == "" {
-		httpErr(w, http.StatusUnauthorized, "invalid or expired session")
+	userID, ok = s.authenticateUser(w, r)
+	if !ok {
 		return "", "", false
 	}
 	orgID = r.Header.Get("X-OpenDuty-Org")
@@ -107,12 +97,34 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (userID, o
 	return userID, orgID, true
 }
 
+// authenticateUser resolves only the session, for routes about the installation or the person, which belong to no
+// organization (and so must not demand one). On failure it has already written the response.
+func (s *Server) authenticateUser(w http.ResponseWriter, r *http.Request) (userID string, ok bool) {
+	tok := bearer(r)
+	if tok == "" {
+		httpErr(w, http.StatusUnauthorized, "missing session token")
+		return "", false
+	}
+	userID, err := s.Store.ResolveSession(r.Context(), tok)
+	if err != nil {
+		httpErr(w, http.StatusInternalServerError, "internal error")
+		return "", false
+	}
+	if userID == "" {
+		httpErr(w, http.StatusUnauthorized, "invalid or expired session")
+		return "", false
+	}
+	return userID, true
+}
+
 // writeError turns an error from a tenant transaction into the response.
 func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var ae apiError
 	switch {
 	case errors.As(err, &ae):
 		httpErr(w, ae.Code, ae.Msg)
+	case errors.Is(err, tenancy.ErrQuotaExceeded):
+		httpErrCode(w, http.StatusForbidden, "quota_exceeded", err.Error()+"; ask the person who runs this installation to raise it")
 	case errors.Is(err, incident.ErrNotFound):
 		httpErr(w, http.StatusNotFound, "not found")
 	case errors.Is(err, incident.ErrInvalidState):
@@ -170,6 +182,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	res, err := s.Store.LoginStep(r.Context(), in.Email, in.Password, s.sessionTTL())
 	if errors.Is(err, tenancy.ErrInvalidCredentials) {
 		httpErr(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+	if errors.Is(err, tenancy.ErrEmailUnverified) {
+		httpErrCode(w, http.StatusForbidden, "email_unverified", "confirm your email address first: open the link we sent you, or ask for it again")
 		return
 	}
 	if err != nil {
@@ -454,6 +470,9 @@ func (s *Server) createService(ctx context.Context, tx tenancy.TenantTx, _ strin
 	var id string
 	if err := tx.QueryRow(ctx, `INSERT INTO service (org_id, name, slug, escalation_policy_id, auto_resolve, runbook_url)
 	                            VALUES ($1::uuid,$2,$3,$4::uuid,$5,$6) RETURNING id::text`, tx.OrgID(), in.Name, in.Slug, in.EscalationPolicyID, auto, nilIfEmpty(in.RunbookURL)).Scan(&id); err != nil {
+		if q, ok := tenancy.AsQuotaError(err); ok {
+			return nil, 0, q
+		}
 		return nil, 0, bad("could not create service (duplicate slug or unknown policy)")
 	}
 	tok, err := mintServiceToken(ctx, tx, id)

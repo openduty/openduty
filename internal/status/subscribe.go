@@ -5,13 +5,12 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/netip"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/openduty/openduty/internal/clientip"
 	"github.com/openduty/openduty/internal/subtoken"
 	"github.com/openduty/openduty/internal/tenancy"
 )
@@ -88,34 +87,8 @@ func back(slug string) string {
 	return "/status/" + slug
 }
 
-// clientIP is the address limits are counted against. Behind a reverse proxy the connection comes
-// from the proxy, so with TrustProxy the last X-Forwarded-For entry (the one the proxy itself added)
-// is used. IPv6 clients are counted by /64, since one person usually controls a whole /64.
-func (s *Server) clientIP(r *http.Request) string {
-	host := r.RemoteAddr
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	if s.TrustProxy {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			parts := strings.Split(xff, ",")
-			if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
-				host = last
-			}
-		}
-	}
-	a, err := netip.ParseAddr(host)
-	if err != nil {
-		return host
-	}
-	a = a.Unmap()
-	if a.Is6() {
-		if p, err := a.Prefix(64); err == nil {
-			return p.String()
-		}
-	}
-	return a.String()
-}
+// clientIP is the address limits are counted against; see clientip.Of.
+func (s *Server) clientIP(r *http.Request) string { return clientip.Of(r, s.TrustProxy) }
 
 func normalizeAddress(channel, in string) string {
 	in = strings.TrimSpace(in)

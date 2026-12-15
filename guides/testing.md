@@ -26,11 +26,15 @@ What it covers today:
 | Incident list, open, acknowledge, resolve, snooze form, link then merge and undo, filter tabs | `incidents.spec.ts` |
 | Dropdown styling and keyboard use | `dropdowns.spec.ts` |
 | Registration: closed by default, switched on and off in settings, a visitor gets an isolated organization, taken email refused (Chromium only: it flips an installation-wide switch) | `register.spec.ts` |
+| Roles: a viewer and a responder are not offered administration, an admin is, a viewer cannot act on an incident, a responder can, an admin changes a member's role | `roles.spec.ts` |
 | Accessibility (axe, WCAG 2 A/AA and 2.1 AA) on the sign-in screen and eleven pages, light and dark | `a11y.spec.ts` |
 | No sideways scrolling at phone width, acknowledging from a phone | `phone.spec.ts` |
 
-What it does not cover yet: roles (viewer, responder, admin; there is no API to create members, so this needs a seeding
-step), schedules and overrides, status pages, checks and agents, settings and notification channels, keyboard-only
+Members for the role tests (one each of viewer, responder, admin, plus a target per browser whose role the tests change)
+are inserted by `e2e/serve.sh` straight into the database, because there is no API to create members; the harness
+waits for that before tests start.
+
+What it does not cover yet: schedules and overrides, status pages, checks and agents, settings and notification channels, keyboard-only
 paths through modals, zoom, and reduced motion. Retries are off on purpose: a test that sometimes fails is a bug.
 
 ## Server tests

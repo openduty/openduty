@@ -312,6 +312,9 @@ func (s *Server) createCheckFrom(ctx context.Context, tx tenancy.TenantTx, in ch
 	if err := tx.QueryRow(ctx, `INSERT INTO check_def (org_id, service_id, name, kind, target, interval_seconds, timeout_seconds, config_json, agent_selector_json,
 	      confirm_quorum, confirm_window_seconds, recovery_quorum, recovery_window_seconds) VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13) RETURNING id::text`,
 		tx.OrgID(), in.ServiceID, in.Name, in.Kind, in.Target, in.IntervalSeconds, in.TimeoutSeconds, cfg, sel, cq, in.ConfirmWindowSeconds, rq, in.RecoveryWindowSeconds).Scan(&id); err != nil {
+		if q, ok := tenancy.AsQuotaError(err); ok {
+			return nil, 0, q
+		}
 		return nil, 0, bad("could not create check (duplicate name, unknown service, timeout must be below the interval, or a value out of range)")
 	}
 	if in.Secrets != nil && !in.Secrets.Empty() {

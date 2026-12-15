@@ -273,6 +273,21 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		apiSrv.HostedLimits = lim
 		apiSrv.RCA = rcaLLM
 		apiSrv.RegistrationOpen = os.Getenv("OPENDUTY_REGISTRATION") == "open"
+		apiSrv.RegistrationVerifyEmail = os.Getenv("OPENDUTY_REGISTRATION_VERIFY_EMAIL") == "true"
+		apiSrv.RegistrationBlockedDomains = splitList(os.Getenv("OPENDUTY_REGISTRATION_BLOCKED_DOMAINS"))
+		// Behind a reverse proxy the connection comes from the proxy; sign-up and subscription limits then count
+		// the address the proxy reports. Only set it when a proxy you control sets X-Forwarded-For.
+		apiSrv.TrustProxy = os.Getenv("OPENDUTY_TRUST_PROXY_HEADERS") == "true"
+		if v := os.Getenv("OPENDUTY_REGISTRATION_CAPTCHA_VERIFY_URL"); v != "" {
+			if err := api.ValidateCaptchaURL(v); err != nil {
+				return err
+			}
+			secret := os.Getenv("OPENDUTY_REGISTRATION_CAPTCHA_SECRET")
+			if secret == "" {
+				return fmt.Errorf("OPENDUTY_REGISTRATION_CAPTCHA_SECRET is required with OPENDUTY_REGISTRATION_CAPTCHA_VERIFY_URL")
+			}
+			apiSrv.Captcha = &api.Captcha{VerifyURL: v, Secret: secret, SiteKey: os.Getenv("OPENDUTY_REGISTRATION_CAPTCHA_SITE_KEY")}
+		}
 		apiSrv.HostedVerify = os.Getenv("OPENDUTY_HOSTED_VERIFY_DOMAINS") != "false"
 		sso, err := ssoFromEnv(ctx, log, store, apiSrv.BaseURL, os.Getenv("OPENDUTY_MULTI_TENANT") == "true")
 		if err != nil {
@@ -301,6 +316,11 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			mux.Handle(ui.Prefix+"/", ui.Handler())
 			(&web.Server{Store: store, Engine: engine, BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"),
 				DisablePasswordLogin: !sso.passwordLogin, SSOLabel: ssoLabel(sso.sso),
+				RegistrationOpen: func() bool {
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancel()
+					return apiSrv.RegistrationIsOpen(ctx)
+				},
 				// The styled app is the entry. The plain pages serve only when asked for, or when this binary has no front-end.
 				Classic: os.Getenv("OPENDUTY_CLASSIC_UI") == "true" || !ui.Available()}).Routes(mux)
 		}
@@ -477,4 +497,9 @@ func secretsBox(log *slog.Logger) *checks.Box {
 		log.Warn("check credentials are disabled: set OPENDUTY_SECRETS_KEY or OPENDUTY_SIGNING_SECRET")
 	}
 	return b
+}
+
+// splitList splits a setting that is a list written with commas, spaces or new lines.
+func splitList(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' })
 }

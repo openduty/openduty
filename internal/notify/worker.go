@@ -141,6 +141,8 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 			return w.prepareStatus(ctx, tx, n, &p)
 		case PurposeReliabilityReport:
 			return w.prepareReport(ctx, tx, n, &p)
+		case PurposeAccountVerify:
+			return w.prepareAccountVerify(ctx, tx, n, &p)
 		}
 		if err := tx.QueryRow(ctx, `SELECT title, state FROM incident WHERE id = $1::uuid`, n.IncidentID).Scan(&title, &incState); err != nil {
 			return err
@@ -290,6 +292,34 @@ func (w *Worker) prepareReport(ctx context.Context, tx tenancy.TenantTx, n Notif
 	}
 	p.d = Delivery{Notification: n, Address: addr, Message: Message{Title: n.Subject, Subject: n.Subject, Body: n.Message, Urgency: "low",
 		ViewURL: strings.TrimRight(w.Cfg.BaseURL, "/") + "/app/reports/"}}
+	return nil
+}
+
+// PurposeAccountVerify marks the message that asks someone who just registered to confirm their email address.
+const PurposeAccountVerify = "account_verify"
+
+// prepareAccountVerify builds the verification message. The address is read now, from the account, and only while the
+// account is still waiting, so a message for someone who has since confirmed (or whose account is gone) is cancelled
+// instead of sent. The link is signed now and opens a page with a button: opening it does not confirm by itself, so a
+// mail scanner that fetches links cannot confirm anyone.
+func (w *Worker) prepareAccountVerify(ctx context.Context, tx tenancy.TenantTx, n Notification, p *prepared) error {
+	var addr *string
+	if err := tx.QueryRow(ctx, `SELECT account_verify_address($1::uuid)`, n.UserID).Scan(&addr); err != nil {
+		return err
+	}
+	if addr == nil {
+		p.skip = true
+		_, err := tx.Exec(ctx, `UPDATE notification SET state = 'cancelled' WHERE id = $1::uuid`, n.ID)
+		return err
+	}
+	secret := w.Cfg.Signer.Secret
+	if len(secret) == 0 {
+		p.failed = "OPENDUTY_SIGNING_SECRET is not set, so the verification link cannot be signed"
+		return nil
+	}
+	link := strings.TrimRight(w.Cfg.BaseURL, "/") + "/app/verify/?token=" + subtoken.Sign(secret, subtoken.VerifyAccount, n.UserID)
+	p.d = Delivery{Notification: n, Address: *addr, Message: Message{Title: n.Subject, Subject: n.Subject, Urgency: "low",
+		Body: n.Message + "\n\nConfirm your address: " + link, ViewURL: link}}
 	return nil
 }
 

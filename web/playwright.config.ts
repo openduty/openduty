@@ -15,7 +15,7 @@ export default defineConfig({
   use: { baseURL: base, trace: "retain-on-failure", screenshot: "only-on-failure", video: "retain-on-failure" },
   webServer: {
     command: "bash e2e/serve.sh",
-    url: `${base}/healthz`,
+    wait: { stdout: /E2E READY/ }, // printed once the server is up and the role members are seeded
     reuseExistingServer: !process.env.CI,
     timeout: 240_000,
     stdout: "pipe",

@@ -32,7 +32,6 @@ import (
 type Server struct {
 	spec    []byte // the OpenAPI description, built with the route table
 	agentRL agentLimiter
-	regRL   agentLimiter // sign-up attempts per address
 	streams streamCounter
 	settle  atomic.Int64 // event release delay in nanoseconds; zero means the default
 
@@ -72,6 +71,18 @@ type Server struct {
 	// RegistrationOpen is the startup default for whether visitors may create accounts. An administrator can change
 	// it in the app; the stored choice then wins. Off unless the operator asks for it.
 	RegistrationOpen bool
+	// RegistrationVerifyEmail is the startup default for whether a person who registers must confirm their email
+	// address before they can sign in. An administrator can change it in the app; the stored choice then wins. It needs
+	// a signing secret and working email delivery, which is why it is off unless the operator asks for it.
+	RegistrationVerifyEmail bool
+	// RegistrationBlockedDomains are email domains that cannot register (disposable-mail services, for example),
+	// in addition to any the administrator adds in the app. A domain also blocks its subdomains.
+	RegistrationBlockedDomains []string
+	// Captcha, when set, makes sign-up require a token the service accepts (see Captcha).
+	Captcha *Captcha
+	// TrustProxy makes limits use the last X-Forwarded-For entry (the one a reverse proxy added) as the client address.
+	// Set it only behind a proxy you control that sets that header; otherwise anyone could choose their own address.
+	TrustProxy bool
 
 	BaseURL     string
 	SessionTTL  time.Duration   // default 7 days

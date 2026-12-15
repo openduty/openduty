@@ -107,6 +107,7 @@ var registry = map[string]probe{
 var exempt = map[string]string{
 	"schema_migration": "migration bookkeeping, owner-only",
 	"instance_setting": "installation-wide settings, not tenant data; the app role has no grant and reaches it only through definer functions",
+	"signup_attempt":   "installation-wide sign-up rate limit counters keyed by a hash, not tenant data; the app role has no grant and reaches it only through signup_allow",
 }
 
 type accessPath struct {

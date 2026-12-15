@@ -53,6 +53,13 @@ func (s *Server) ssoOn() bool { return s.SSO.Provider != nil }
 func (s *Server) authConfig(w http.ResponseWriter, r *http.Request) {
 	open, _ := s.registrationOpen(r.Context())
 	out := map[string]any{"password": !s.DisablePasswordLogin, "registration": open && !s.DisablePasswordLogin, "two_factor": s.Store.TwoFactorAvailable(), "sso": map[string]any{"enabled": false}}
+	if open && !s.DisablePasswordLogin {
+		verify, _ := s.verifyRequired(r.Context())
+		out["registration_requires_verification"] = verify
+		if s.Captcha != nil {
+			out["captcha"] = map[string]any{"enabled": true, "site_key": s.Captcha.SiteKey}
+		}
+	}
 	if s.ssoOn() {
 		out["sso"] = map[string]any{"enabled": true, "label": s.SSO.Provider.Label(), "start_url": "/api/v1/auth/oidc/start"}
 	}
@@ -90,6 +97,8 @@ func (s *Server) secondFactorErr(w http.ResponseWriter, err error) bool {
 		return false
 	case errors.Is(err, tenancy.ErrInvalidChallenge):
 		httpErrCode(w, http.StatusUnauthorized, "challenge_expired", "that sign-in has expired; enter your password again")
+	case errors.Is(err, tenancy.ErrEmailUnverified):
+		httpErrCode(w, http.StatusForbidden, "email_unverified", "confirm your email address first: open the link we sent you, or ask for it again")
 	case errors.Is(err, tenancy.ErrInvalidCode):
 		httpErrCode(w, http.StatusUnauthorized, "invalid_code", "that code is not right")
 	case errors.As(err, &locked):
@@ -217,6 +226,10 @@ func (s *Server) oidcExchange(w http.ResponseWriter, r *http.Request) {
 	tok, uid, err := s.Store.RedeemSSOTicket(r.Context(), c.Value, s.sessionTTL())
 	if errors.Is(err, tenancy.ErrInvalidChallenge) {
 		httpErrCode(w, http.StatusUnauthorized, "ticket_expired", "that sign-in has expired; start again")
+		return
+	}
+	if errors.Is(err, tenancy.ErrEmailUnverified) {
+		httpErrCode(w, http.StatusForbidden, "email_unverified", "confirm your email address first: open the link we sent you, or ask for it again")
 		return
 	}
 	if err != nil {

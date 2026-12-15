@@ -194,7 +194,7 @@ func TestQuotaDefaultsToUnlimited(t *testing.T) {
 		if _, ok, err := tx.Quota(ctx, "services"); err != nil || ok {
 			t.Errorf("unset quota should be unlimited: ok=%v err=%v", ok, err)
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO org_quota (org_id, key, limit_value) VALUES ($1,'services',5)`, f.orgA); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT set_org_quota($1::uuid,'services',5)`, f.orgA); err != nil {
 			return err
 		}
 		if l, ok, err := tx.Quota(ctx, "services"); err != nil || !ok || l != 5 {

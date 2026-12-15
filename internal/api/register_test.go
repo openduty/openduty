@@ -14,12 +14,24 @@ import (
 func (e *env) resetRegistration() {
 	e.t.Helper()
 	clear := func() {
-		e.ownerExec(func(c *pgx.Conn) { _, _ = c.Exec(context.Background(), `DELETE FROM instance_setting`) })
+		e.ownerExec(func(c *pgx.Conn) {
+			_, _ = c.Exec(context.Background(), `DELETE FROM instance_setting`)
+			_, _ = c.Exec(context.Background(), `DELETE FROM signup_attempt`)
+		})
 	}
 	clear()
 	e.t.Cleanup(clear)
 	e.s.RegistrationOpen = false
-	e.s.regRL = agentLimiter{}
+	e.s.RegistrationVerifyEmail = false
+	e.s.RegistrationBlockedDomains = nil
+	e.s.Captcha = nil
+	e.s.TrustProxy = false
+}
+
+// resetSignupLimits forgets every counted sign-up attempt, for a test that makes more than the limit allows.
+func (e *env) resetSignupLimits() {
+	e.t.Helper()
+	e.ownerExec(func(c *pgx.Conn) { _, _ = c.Exec(context.Background(), `DELETE FROM signup_attempt`) })
 }
 
 type regIn = map[string]any
@@ -37,16 +49,14 @@ func (e *env) instanceAdminToken() string {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	// An administrator is named explicitly; owning the default organization no longer makes anyone one.
 	e.ownerExec(func(c *pgx.Conn) {
-		if _, err := c.Exec(ctx, `INSERT INTO org (name, slug) VALUES ('Default','default') ON CONFLICT DO NOTHING`); err != nil {
-			e.t.Fatal(err)
-		}
-		if _, err := c.Exec(ctx, `INSERT INTO membership (user_id, org_id, role) SELECT $1, id, 'owner' FROM org WHERE slug = 'default'`, uid); err != nil {
+		if _, err := c.Exec(ctx, `UPDATE app_user SET instance_admin = true WHERE id = $1`, uid); err != nil {
 			e.t.Fatal(err)
 		}
 	})
 	e.t.Cleanup(func() {
-		e.ownerExec(func(c *pgx.Conn) { _, _ = c.Exec(ctx, `DELETE FROM membership WHERE user_id = $1`, uid) })
+		e.ownerExec(func(c *pgx.Conn) { _, _ = c.Exec(ctx, `UPDATE app_user SET instance_admin = false WHERE id = $1`, uid) })
 	})
 	var l struct{ Token string }
 	e.call("POST", "/api/v1/auth/login", "", map[string]any{"email": email, "password": "correct-horse-1"}, 200, &l)
@@ -170,16 +180,16 @@ func TestRegistrationRefusesDuplicatesAndBadInput(t *testing.T) {
 		"control chars":  {"name": "A\x00B", "email": uniq("k") + "@x.test", "password": "correct-horse-1"},
 		"long password":  {"name": "A", "email": uniq("w") + "@x.test", "password": strings.Repeat("p", 201)},
 	} {
-		e.s.regRL = agentLimiter{}
+		e.resetSignupLimits()
 		t.Run(name, func(t *testing.T) { e.call("POST", "/api/v1/auth/register", "", in, 400, nil) })
 	}
 }
 
-func TestRegistrationIsRateLimitedPerAddress(t *testing.T) {
+func TestRegistrationIsRateLimitedPerClient(t *testing.T) {
 	e := newEnv(t)
 	e.resetRegistration()
 	e.s.RegistrationOpen = true
-	for i := 0; i < regLimit; i++ {
+	for i := 0; i < signupPerClientMinute; i++ {
 		e.call("POST", "/api/v1/auth/register", "", reg("R", uniq("r")+"@x.test"), 200, nil)
 	}
 	e.call("POST", "/api/v1/auth/register", "", reg("R", uniq("r")+"@x.test"), 429, nil)

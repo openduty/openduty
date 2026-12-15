@@ -137,6 +137,9 @@ func (s *Server) createExternalCheck(ctx context.Context, tx tenancy.TenantTx, i
 	if err := tx.QueryRow(ctx, `INSERT INTO check_def (org_id, service_id, name, kind, target, interval_seconds, timeout_seconds, result_token_hash)
 	    VALUES ($1::uuid,$2::uuid,$3,'external',$4,$5,10,$6) RETURNING id::text`,
 		tx.OrgID(), in.ServiceID, in.Name, in.Target, in.IntervalSeconds, hashToken(tok)).Scan(&id); err != nil {
+		if q, ok := tenancy.AsQuotaError(err); ok {
+			return nil, 0, q
+		}
 		return nil, 0, bad("could not create check (duplicate name or unknown service)")
 	}
 	if err := checks.EnsureExternalJob(ctx, tx); err != nil {

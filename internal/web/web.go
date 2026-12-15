@@ -40,6 +40,9 @@ type Server struct {
 	Classic bool
 	// SSOLabel, when set, offers single sign-on on the login page with this text.
 	SSOLabel string
+	// RegistrationOpen, when set and true, adds a "Create an account" pointer to the login page. Sign-up itself is a
+	// form in the styled app, so the plain page links to it instead of carrying a second copy of the form.
+	RegistrationOpen func() bool
 }
 
 func (s *Server) ttl() int {
@@ -154,7 +157,8 @@ var ssoErrors = map[string]string{
 }
 
 func (s *Server) loginData(extra map[string]any) map[string]any {
-	d := map[string]any{"Password": !s.DisablePasswordLogin, "SSOLabel": s.SSOLabel}
+	d := map[string]any{"Password": !s.DisablePasswordLogin, "SSOLabel": s.SSOLabel,
+		"Register": !s.DisablePasswordLogin && s.RegistrationOpen != nil && s.RegistrationOpen()}
 	for k, v := range extra {
 		d[k] = v
 	}
@@ -198,6 +202,10 @@ func (s *Server) loginPost(w http.ResponseWriter, r *http.Request) {
 	res, err := s.Store.LoginStep(r.Context(), r.PostForm.Get("email"), r.PostForm.Get("password"), s.ttl())
 	if errors.Is(err, tenancy.ErrInvalidCredentials) {
 		render(w, http.StatusUnauthorized, "login", s.loginData(map[string]any{"Error": "Wrong email or password."}))
+		return
+	}
+	if errors.Is(err, tenancy.ErrEmailUnverified) {
+		render(w, http.StatusForbidden, "login", s.loginData(map[string]any{"Error": "Confirm your email address first: open the link we sent you. You can ask for it again in the app."}))
 		return
 	}
 	if err != nil {
@@ -501,7 +509,8 @@ button{font:inherit;padding:.6rem 1rem;margin:.2rem .2rem .2rem 0}input,select{f
 <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}<button>Sign in</button></form>
 {{else if .Error}}<p class="err">{{.Error}}</p>{{end}}
-{{if .SSOLabel}}<p><a href="/api/v1/auth/oidc/start?client=web">{{.SSOLabel}}</a></p>{{end}}</body></html>{{end}}
+{{if .SSOLabel}}<p><a href="/api/v1/auth/oidc/start?client=web">{{.SSOLabel}}</a></p>{{end}}
+{{if .Register}}<p>New here? <a href="/app/register/">Create an account</a></p>{{end}}</body></html>{{end}}
 {{define "login2fa"}}{{template "head"}}<h1>OpenDuty</h1><p>Enter the code from your authenticator app, or one of your recovery codes.</p>
 <form method="post" action="/login/2fa"><input type="hidden" name="challenge" value="{{.Challenge}}">
 <label>Code<input name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="characters" required autofocus></label>
