@@ -16,9 +16,9 @@ const opLabel = Object.fromEntries(ops) as Record<string, string>;
 
 type Form = {
   name: string; service: string; position: string; action: "suppress" | "apply"; conditions: RuleCondition[];
-  route: string; urgency: string; severity: string; group: string; expires: string;
+  route: string; urgency: string; severity: string; group: string; window: string; expires: string;
 };
-const blank = (service: string): Form => ({ name: "", service, position: "", action: "suppress", conditions: [{ field: "severity", op: "eq", value: "" }], route: "", urgency: "", severity: "", group: "", expires: "" });
+const blank = (service: string): Form => ({ name: "", service, position: "", action: "suppress", conditions: [{ field: "severity", op: "eq", value: "" }], route: "", urgency: "", severity: "", group: "", window: "", expires: "" });
 
 const toLocal = (iso: string | null) => {
   if (!iso) return "";
@@ -44,7 +44,7 @@ export default function AlertRules() {
     setEditing(r);
     setF(r === "new" ? blank(services[0]?.id ?? "") : {
       name: r.name, service: r.service_id, position: String(r.position), action: r.action, conditions: r.conditions.length ? r.conditions : [],
-      route: r.route_service_id, urgency: r.set_urgency, severity: r.set_severity, group: r.group_by.join(", "), expires: toLocal(r.expires_at),
+      route: r.route_service_id, urgency: r.set_urgency, severity: r.set_severity, group: r.group_by.join(", "), window: String(r.group_window_seconds || ""), expires: toLocal(r.expires_at),
     });
   }
   const setCond = (i: number, c: Partial<RuleCondition>) => setF({ ...f, conditions: f.conditions.map((x, j) => (j === i ? { ...x, ...c } : x)) });
@@ -57,6 +57,7 @@ export default function AlertRules() {
       Object.assign(body, {
         route_service_id: f.route, set_urgency: f.urgency, set_severity: f.severity,
         group_by: f.group.split(",").map((x) => x.trim()).filter(Boolean),
+        group_window_seconds: f.group.trim() ? Number(f.window) : 0,
       });
     } else {
       Object.assign(body, { route_service_id: "", set_urgency: "", set_severity: "", group_by: [] });
@@ -77,7 +78,7 @@ export default function AlertRules() {
     if (r.route_service_id) out.push(`route to ${name(r.route_service_id)}`);
     if (r.set_urgency) out.push(`urgency ${r.set_urgency}`);
     if (r.set_severity) out.push(`severity ${r.set_severity}`);
-    if (r.group_by.length) out.push(`group by ${r.group_by.join(", ")}`);
+    if (r.group_by.length) out.push(`group by ${r.group_by.join(", ")} ${r.group_window_seconds ? `in ${r.group_window_seconds}s windows` : "until resolved"}`);
     return <span className="text-slate-500">{out.join("; ")}</span>;
   };
 
@@ -155,6 +156,7 @@ export default function AlertRules() {
                 <Field label="Set severity">{(id) => <Select id={id} value={f.severity} onChange={(e) => setF({ ...f, severity: e.target.value })}><option value="">Leave as is</option><option value="critical">Critical</option><option value="error">Error</option><option value="warning">Warning</option><option value="info">Info</option></Select>}</Field>
               </div>
               <Field label="Group alerts that share (optional)" hint="Comma-separated fields, e.g. $.labels.cluster. Matching alerts join one incident. A grouped incident closes only when a person resolves it.">{(id) => <Input id={id} value={f.group} onChange={(e) => setF({ ...f, group: e.target.value })} placeholder="$.labels.cluster, $.labels.alertname" />}</Field>
+              {f.group.trim() && <Field label="Grouping window (seconds)" hint="Fixed UTC intervals by arrival time, up to 7 days. A new interval starts a separate incident. Leave blank to group until resolved.">{(id) => <Input id={id} type="number" min={1} max={604800} placeholder="Until resolved" value={f.window} onChange={(e) => setF({ ...f, window: e.target.value })} />}</Field>}
             </div>
           )}
           <Field label="Stops applying at (optional)" hint="Good for a temporary silence. Leave empty to keep the rule until you remove it.">{(id) => <Input id={id} type="datetime-local" value={f.expires} onChange={(e) => setF({ ...f, expires: e.target.value })} />}</Field>

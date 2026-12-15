@@ -48,18 +48,19 @@ type Condition struct {
 
 // Rule is one stored rule.
 type Rule struct {
-	ID             string      `json:"id"`
-	ServiceID      string      `json:"service_id"`
-	Name           string      `json:"name"`
-	Position       int         `json:"position"`
-	Enabled        bool        `json:"enabled"`
-	Conditions     []Condition `json:"conditions"`
-	Action         string      `json:"action"`
-	RouteServiceID string      `json:"route_service_id,omitempty"`
-	SetUrgency     string      `json:"set_urgency,omitempty"`
-	SetSeverity    string      `json:"set_severity,omitempty"`
-	GroupBy        []string    `json:"group_by,omitempty"`
-	ExpiresAt      *time.Time  `json:"expires_at,omitempty"`
+	ID                 string      `json:"id"`
+	ServiceID          string      `json:"service_id"`
+	Name               string      `json:"name"`
+	Position           int         `json:"position"`
+	Enabled            bool        `json:"enabled"`
+	Conditions         []Condition `json:"conditions"`
+	Action             string      `json:"action"`
+	RouteServiceID     string      `json:"route_service_id,omitempty"`
+	SetUrgency         string      `json:"set_urgency,omitempty"`
+	SetSeverity        string      `json:"set_severity,omitempty"`
+	GroupWindowSeconds int         `json:"group_window_seconds,omitempty"`
+	GroupBy            []string    `json:"group_by,omitempty"`
+	ExpiresAt          *time.Time  `json:"expires_at,omitempty"`
 }
 
 // Alert is the view of an inbound alert that rules can see.
@@ -114,6 +115,12 @@ func (r Rule) Validate() error {
 				return fmt.Errorf("condition %d: not a valid pattern: %v", i+1, err)
 			}
 		}
+	}
+	if r.GroupWindowSeconds < 0 || r.GroupWindowSeconds > 604800 {
+		return fmt.Errorf("group_window_seconds must be between 0 and 604800")
+	}
+	if r.GroupWindowSeconds != 0 && len(r.GroupBy) == 0 {
+		return fmt.Errorf("group_window_seconds requires group_by")
 	}
 	switch r.Action {
 	case ActionSuppress:
