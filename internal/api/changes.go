@@ -301,35 +301,36 @@ func (s *Server) deleteChange(ctx context.Context, tx tenancy.TenantTx, userID s
 	return map[string]any{"deleted": true}, http.StatusOK, tx.Audit(ctx, "user:"+userID, "change.delete", id, map[string]any{"title": title, "service_id": svc, "kind": kind})
 }
 
-// How long records are kept. Only these two are adjustable; the rest are fixed by design.
 func (s *Server) getRetention(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
-	var change, evidence int
-	if err := tx.QueryRow(ctx, `SELECT change_retention_days, evidence_retention_days FROM org WHERE id = $1::uuid`, tx.OrgID()).Scan(&change, &evidence); err != nil {
+	var change, evidence, delivery int
+	if err := tx.QueryRow(ctx, `SELECT change_retention_days, evidence_retention_days, delivery_retention_days FROM org WHERE id = $1::uuid`, tx.OrgID()).Scan(&change, &evidence, &delivery); err != nil {
 		return nil, 0, err
 	}
-	return map[string]any{"change_retention_days": change, "evidence_retention_days": evidence}, http.StatusOK, nil
+	return map[string]any{"change_retention_days": change, "evidence_retention_days": evidence, "delivery_retention_days": delivery}, http.StatusOK, nil
 }
 
 func (s *Server) setRetention(ctx context.Context, tx tenancy.TenantTx, userID string, r *http.Request) (any, int, error) {
 	var in struct {
 		ChangeDays   *int `json:"change_retention_days"`
+		DeliveryDays *int `json:"delivery_retention_days"`
 		EvidenceDays *int `json:"evidence_retention_days"`
 	}
-	if err := decodeBody(r, &in); err != nil || (in.ChangeDays == nil && in.EvidenceDays == nil) {
-		return nil, 0, bad("give change_retention_days and/or evidence_retention_days")
+	if err := decodeBody(r, &in); err != nil || (in.ChangeDays == nil && in.EvidenceDays == nil && in.DeliveryDays == nil) {
+		return nil, 0, bad("give change_retention_days, evidence_retention_days or delivery_retention_days")
 	}
-	for _, v := range []*int{in.ChangeDays, in.EvidenceDays} {
+	for _, v := range []*int{in.ChangeDays, in.EvidenceDays, in.DeliveryDays} {
 		if v != nil && (*v < 1 || *v > 3650) {
 			return nil, 0, bad("retention must be from 1 to 3650 days")
 		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE org SET change_retention_days = coalesce($2, change_retention_days),
-	      evidence_retention_days = coalesce($3, evidence_retention_days) WHERE id = $1::uuid`, tx.OrgID(), in.ChangeDays, in.EvidenceDays); err != nil {
+	      evidence_retention_days = coalesce($3, evidence_retention_days),
+	      delivery_retention_days = coalesce($4, delivery_retention_days) WHERE id = $1::uuid`, tx.OrgID(), in.ChangeDays, in.EvidenceDays, in.DeliveryDays); err != nil {
 		return nil, 0, err
 	}
 	out, _, err := s.getRetention(ctx, tx, userID, r)
 	if err != nil {
 		return nil, 0, err
 	}
-	return out, http.StatusOK, tx.Audit(ctx, "user:"+userID, "retention.change", tx.OrgID(), map[string]any{"change_retention_days": in.ChangeDays, "evidence_retention_days": in.EvidenceDays})
+	return out, http.StatusOK, tx.Audit(ctx, "user:"+userID, "retention.change", tx.OrgID(), map[string]any{"change_retention_days": in.ChangeDays, "evidence_retention_days": in.EvidenceDays, "delivery_retention_days": in.DeliveryDays})
 }

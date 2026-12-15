@@ -22,6 +22,26 @@ Everything else is rebuilt: check agents re-enrol (or keep their own state direc
 the push relay keeps its own small state file. **The [export](export.md) is not a backup**: it leaves out credentials,
 sessions and queues on purpose, and there is no importer for it.
 
+## Authentication and delivery retention
+
+Hourly maintenance removes expired sessions and member invites and clears expired password reset digests
+without deleting credentials. Accepting an invite or using a reset already consumes it. Email verification
+links are signed, so there is no token table to prune. Unverified accounts remain pending.
+
+Read the organization's settings with `GET /api/v1/org/retention`. An administrator can send
+`{"delivery_retention_days":180}` to `PATCH /api/v1/org/retention` without changing the other settings.
+The default is 90 days and the range is 1–3650. Take a backup before shortening the window. Deleted history
+also disappears from delivery reports, and existing backups retain their copies.
+
+Notifications include outbound webhooks. Sent, failed and cancelled rows age from the latest of creation,
+scheduled send, delivery and lease expiry. Pending rows (including stranded final attempts), pages for
+unresolved incidents, invite deliveries with an existing invite, failures retryable from a current status
+post and sent or failed lifecycle deliveries replayable through an existing hook are kept.
+
+Each hourly run skips locked rows and processes up to 500 records per authentication category and ten
+batches of 500 deliveries across all organizations. Large backlogs may take several runs. Allow time for
+migration 0083 to build indexes during upgrade, as writes can wait during the build.
+
 ## Take a backup
 
 ```sh
