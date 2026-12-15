@@ -44,7 +44,7 @@ Members for the role tests (one each of viewer, responder, admin, plus a target 
 are inserted by `e2e/serve.sh` straight into the database, because there is no API to create members; the harness
 waits for that before tests start.
 
-What it does not cover yet: agents' own screens beyond the enrol dialog, the audit log contents, and drag or touch gestures. Retries are off on purpose: a test that sometimes fails is a bug.
+What it does not cover yet: agents' own screens beyond the enrol dialog, and drag or touch gestures. Retries are off on purpose: a test that sometimes fails is a bug.
 
 **Flake record.** The whole browser suite (273 tests: three engines, a phone, and the seeded roles) was run 20 times
 in a row on a developer machine. The first 20 runs had two failures, both the same test: the two-factor test clicked
