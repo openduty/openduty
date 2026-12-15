@@ -36,4 +36,24 @@ paths through modals, zoom, and reduced motion. Retries are off on purpose: a te
 ## Server tests
 
 `go test -race -count=1 -p 1 ./...` against a real Postgres (see `.github/workflows/ci.yml` for the environment
-variables). The web helpers have unit tests: `npm --prefix web test`.
+variables). The web helpers and the REST client have unit tests: `npm --prefix web test`.
+
+**Authorization matrix** (`internal/api/authz_matrix_test.go`). It walks the route table the server really registers.
+Every operation is called with no credentials and must be refused; the few that are open on purpose (sign-in,
+registration, heartbeat pings, event intake, single sign-on, push renewal, sign-out) are listed in the test with the
+reason, and a stale entry fails too. Then every write is sent as a viewer and must never succeed. Routes under `/me`
+act on the caller's own account and are excluded. A new route that forgets its check fails this test.
+
+**Coverage.** CI measures statements across every package from every test (`-coverpkg`, so the incident engine is
+credited for what the API tests exercise) and fails below the floors in the workflow. See where it is thin:
+
+    go test -p 1 -coverpkg=./internal/...,./cmd/... -coverprofile=cover.out ./...
+    python3 scripts/coverage.py cover.out --all
+
+Overall coverage is about 81%. The program entry points under `cmd/` and the generated protocol code show as
+near zero; the real binary is exercised end to end by the browser tests and the packaging tests instead.
+
+**Fuzzing.** Parsers that read input from outside (payload paths, alert labels, inbound text replies, `/proc`
+files, import files, check configuration, role lists, the hosted catalog) have Go fuzz tests whose seeds run in every
+`go test`. `scripts/fuzz.sh [seconds]` fuzzes all of them; CI runs it for ten seconds each. A crash leaves its input
+under `testdata/fuzz`, which then runs forever as a regression test. So far no input has made any of them panic.

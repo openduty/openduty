@@ -39,7 +39,14 @@ jobs:
           OPENDUTY_TEST_OWNER_URL: postgres://openduty_owner:ownerpw@127.0.0.1:5432/openduty
           OPENDUTY_TEST_APP_URL: postgres://openduty_app:apppw@127.0.0.1:5432/openduty
           OPENDUTY_TEST_CLAIM_URL: postgres://openduty_claim:claimpw@127.0.0.1:5432/openduty
-        run: go test -race -count=1 -p 1 ./...
+        run: go test -race -count=1 -p 1 -coverpkg=./internal/...,./cmd/... -coverprofile=cover.out ./...
+      - name: Coverage floors
+        run: |
+          python3 scripts/coverage.py cover.out --floor 78 \
+            --package-floor internal/api=80 --package-floor internal/tenancy=80 \
+            --package-floor internal/incident=75 --package-floor internal/notify=78
+      - name: Fuzz the parsers briefly
+        run: scripts/fuzz.sh 10
       - uses: actions/setup-node@v4
         with:
           node-version: 24 # runs TypeScript sources directly, as the UI image's Node does

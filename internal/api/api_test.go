@@ -167,6 +167,26 @@ func (e *env) call(method, path, bearerTok string, body any, wantStatus int, out
 	return b
 }
 
+// makeMember creates a user with the given role in the env's org and returns a session token for them.
+func (e *env) makeMember(role string) string {
+	e.t.Helper()
+	ctx := context.Background()
+	email := uniq(role) + "@x.test"
+	uid, err := e.store.Register(ctx, "", email, role, "correct-horse-1")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO membership (user_id, org_id, role) VALUES ($1,$2,$3)`, uid, e.org, role)
+		return err
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+	var l struct{ Token string }
+	e.call("POST", "/api/v1/auth/login", "", map[string]any{"email": email, "password": "correct-horse-1"}, 200, &l)
+	return l.Token
+}
+
 func (e *env) incidentState(id string) (st string) {
 	e.t.Helper()
 	var r struct {
