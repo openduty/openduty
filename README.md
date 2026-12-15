@@ -72,7 +72,7 @@ The [wiki](https://github.com/openduty/openduty/wiki) is the map; these are the 
 - [Runbook links and post-incident reviews](guides/runbooks-and-reviews.md)
 - [Analytics: response times, alert volume and on-call load](guides/analytics.md)
 - [On-call: overrides, shift swaps, calendar feed and shift reminders](guides/oncall.md)
-- [Status page subscribers: email and SMS updates for your customers](guides/status-subscribers.md)
+- [Status page subscribers: RSS, email, SMS, Slack and webhooks](guides/status-subscribers.md)
 - [Private status pages: readable only by signed-in members of your organization](guides/private-status-pages.md)
 - [Weekly reliability report: where pages came from, what repeats, which budgets burn; emailed weekly, no AI](guides/weekly-reliability-report.md)
 - [Possibly related incidents: suggestions a person confirms, linking and merging by a person, never automatic](guides/related-incidents.md)

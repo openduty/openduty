@@ -34,6 +34,24 @@ test("a status page is a draft until published, then shows its components to any
   expect(res?.status()).toBe(200);
   await expect(visitor.getByText(title)).toBeVisible();
   await expect(visitor.getByText("Checkout")).toBeVisible();
+  await expect(visitor.getByRole("link", { name: "RSS for Checkout" })).toHaveAttribute("href", /rss\?component=/);
+  for (const label of ["HTTPS webhook", "Slack incoming webhook"]) {
+    const option = card.getByLabel(`Let customers subscribe by ${label}`);
+    await option.click();
+    await expect(option).toBeChecked();
+  }
+  const updates = card.getByRole("region", { name: "Updates" });
+  await updates.getByLabel("Checkout", { exact: true }).check();
+  await updates.getByLabel("Update title").fill("Payments delayed");
+  await updates.getByRole("button", { name: "Post update" }).click();
+  await expect(updates.getByText("Payments delayed", { exact: true })).toBeVisible();
+  await visitor.reload();
+  await expect(visitor.getByText("Payments delayed", { exact: false })).toBeVisible();
+  await visitor.getByLabel("Tell me by").selectOption("slack");
+  await visitor.getByLabel("Checkout", { exact: true }).check();
+  await visitor.getByLabel("Destination").fill("https://hooks.slack.com/services/TEAM/ROOM/ExampleToken");
+  await visitor.getByRole("button", { name: "Subscribe" }).click();
+  await expect(visitor.getByRole("heading", { name: "Check your Slack channel" })).toBeVisible();
   await visitor.context().close();
   done();
 });

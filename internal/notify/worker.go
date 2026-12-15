@@ -190,6 +190,11 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 		w.finish(ctx, n, "", Permanent{errors.New(p.failed)})
 		return
 	}
+	if (n.Purpose == PurposeStatusConfirm || n.Purpose == PurposeStatusUpdate) && (n.Kind == "slack" || n.Kind == "webhook") {
+		ref, err := sendStatusHook(ctx, p.d, subscriberClient)
+		w.finish(ctx, n, ref, err)
+		return
+	}
 	nf, ok := w.Notifiers[n.Kind]
 	if !ok {
 		w.finish(ctx, n, "", Permanent{fmt.Errorf("no adapter for contact kind %q", n.Kind)})
@@ -363,13 +368,14 @@ func (w *Worker) prepareStatus(ctx context.Context, tx tenancy.TenantTx, n Notif
 		return err
 	}
 	var channel, addr, slug string
+	var endpoint []byte
 	var confirmed, published bool
 	var audience string
 	var domain *string
-	err := tx.QueryRow(ctx, `SELECT s.channel, s.address, s.confirmed_at IS NOT NULL, sp.published, sp.audience, sp.slug,
+	err := tx.QueryRow(ctx, `SELECT s.channel, s.address, s.endpoint, s.confirmed_at IS NOT NULL, sp.published, sp.audience, sp.slug,
 	        (SELECT d.hostname FROM custom_domain d WHERE d.page_id = sp.id AND d.org_id = sp.org_id AND d.cert_state = 'issued' ORDER BY d.hostname LIMIT 1)
 	   FROM status_subscriber s JOIN status_page sp ON sp.id = s.page_id AND sp.org_id = s.org_id
-	  WHERE s.id = $1::uuid`, n.SubscriberID).Scan(&channel, &addr, &confirmed, &published, &audience, &slug, &domain)
+	  WHERE s.id = $1::uuid`, n.SubscriberID).Scan(&channel, &addr, &endpoint, &confirmed, &published, &audience, &slug, &domain)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cancel() // unsubscribed
 	}
@@ -394,6 +400,13 @@ func (w *Worker) prepareStatus(ctx context.Context, tx tenancy.TenantTx, n Notif
 		p.failed = "OPENDUTY_SIGNING_SECRET is not set, so subscriber links cannot be signed"
 		return nil
 	}
+	if channel == "slack" || channel == "webhook" {
+		addr, err = subtoken.OpenEndpoint(secret, channel, addr, endpoint)
+		if err != nil {
+			p.failed = "could not open subscription endpoint"
+			return nil
+		}
+	}
 	var base string
 	switch {
 	case domain != nil:
@@ -408,6 +421,7 @@ func (w *Worker) prepareStatus(ctx context.Context, tx tenancy.TenantTx, n Notif
 	link := func(purpose, path string) string { return base + path + subtoken.Sign(secret, purpose, n.SubscriberID) }
 	if n.Purpose == PurposeStatusConfirm {
 		c := link(subtoken.Confirm, "/confirm/")
+		m.ConfirmURL = c
 		if channel == "sms" {
 			m.Body = n.Message + " " + c
 		} else {
@@ -426,7 +440,7 @@ func (w *Worker) prepareStatus(ctx context.Context, tx tenancy.TenantTx, n Notif
 	return nil
 }
 
-var statusKinds = map[string]bool{"email": true, "sms": true}
+var statusKinds = map[string]bool{"email": true, "sms": true, "slack": true, "webhook": true}
 
 func event(ctx context.Context, tx tenancy.TenantTx, n Notification, kind string, detail any) error {
 	b, _ := json.Marshal(detail)

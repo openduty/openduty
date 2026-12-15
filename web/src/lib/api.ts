@@ -365,13 +365,13 @@ export interface CheckHistory {
 export type StatusPage = {
   id: string; slug: string; title: string; published: boolean;
   audience: "public" | "members"; audience_count: number;
-  components: { service_id: string; display_name: string; position: number }[];
+  components: { key: string; service_id: string; display_name: string; position: number }[];
   domains: { hostname: string; cert_state: "pending" | "issued" | "failed" }[];
-  posts: { id: string; title: string; body: string; state: "investigating" | "identified" | "monitoring" | "resolved"; started_at: string; resolved_at: string | null }[];
-  subscriptions: { email: boolean; sms: boolean; confirmed: number; pending: number };
+  posts: { id: string; components: string[]; failed: number; title: string; body: string; state: "investigating" | "identified" | "monitoring" | "resolved"; started_at: string; resolved_at: string | null }[];
+  subscriptions: { email: boolean; sms: boolean; webhook: boolean; slack: boolean; confirmed: number; pending: number };
 };
 
-export type StatusSubscriber = { id: string; channel: "email" | "sms"; address: string; confirmed_at: string | null; created_at: string };
+export type StatusSubscriber = { id: string; components: string[]; channel: "email" | "sms" | "slack" | "webhook"; address: string; confirmed_at: string | null; created_at: string };
 
 export interface SloStatus {
   sli: number | null;

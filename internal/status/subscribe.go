@@ -15,7 +15,7 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
-// Subscriptions: a visitor asks for email or SMS updates, is sent a confirmation link, and every
+// Subscriptions: a visitor asks for updates, is sent a confirmation link, and every
 // update afterwards carries an unsubscribe link. Confirm and unsubscribe links show a button first
 // and act only on POST, so a mail scanner that opens links cannot confirm or cancel anyone. Limits
 // against abuse (clients, addresses, pages, spend) live in the database functions.
@@ -92,6 +92,9 @@ func (s *Server) clientIP(r *http.Request) string { return clientip.Of(r, s.Trus
 
 func normalizeAddress(channel, in string) string {
 	in = strings.TrimSpace(in)
+	if channel == "webhook" || channel == "slack" {
+		return in
+	}
 	if channel == "sms" {
 		return strings.NewReplacer(" ", "", "-", "", ".", "", "(", "", ")", "").Replace(in)
 	}
@@ -109,11 +112,11 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, slug, host st
 		return
 	}
 	channel := r.PostForm.Get("channel")
-	if channel != "email" && channel != "sms" {
-		s.message(w, http.StatusBadRequest, msgPage{Title: "Choose email or SMS", Text: "Please go back and pick how you want to be told.", Back: back(slug)})
+	if channel != "email" && channel != "sms" && channel != "webhook" && channel != "slack" {
+		s.message(w, http.StatusBadRequest, msgPage{Title: "Choose a subscription method", Text: "Please go back and pick how you want to be told.", Back: back(slug)})
 		return
 	}
-	sent := msgPage{Title: "Check your " + map[string]string{"email": "inbox", "sms": "phone"}[channel],
+	sent := msgPage{Title: "Check your " + map[string]string{"email": "inbox", "sms": "phone", "webhook": "webhook receiver", "slack": "Slack channel"}[channel],
 		Text: "If that address can be subscribed, we have sent a message with a link to confirm. Nothing is sent to you until you confirm.", Back: back(slug)}
 	// A hidden field that people never see and bots fill in. They get the same answer, and nothing happens.
 	if r.PostForm.Get("website") != "" {
@@ -121,9 +124,25 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, slug, host st
 		return
 	}
 	addr := normalizeAddress(channel, r.PostForm.Get("address"))
+	addrHash := subtoken.Hash(s.Secret, "addr", channel+"|"+addr)
+	var endpoint []byte
+	if channel == "webhook" || channel == "slack" {
+		if !subtoken.ValidEndpoint(channel, addr) {
+			// Count invalid attempts against the same rate limit without passing the URL to SQL.
+			addr = ""
+		} else {
+			var err error
+			addr, endpoint, err = subtoken.SealEndpoint(s.Secret, channel, addr)
+			if err != nil {
+				http.Error(w, "unavailable", 503)
+				return
+			}
+		}
+	}
+	components := append([]string{}, r.PostForm["component"]...)
 	var outcome, orgID, subID, title *string
-	err := s.Pool.QueryRow(r.Context(), `SELECT outcome, subscriber_id::text, org_id::text, page_title FROM status_subscribe($1,$2,$3,$4,$5,$6)`,
-		slug, host, channel, addr, subtoken.Hash(s.Secret, "ip", s.clientIP(r)), subtoken.Hash(s.Secret, "addr", channel+"|"+addr)).
+	err := s.Pool.QueryRow(r.Context(), `SELECT outcome, subscriber_id::text, org_id::text, page_title FROM status_subscribe($1,$2,$3,$4,$5,$6,$7,$8)`,
+		slug, host, channel, addr, subtoken.Hash(s.Secret, "ip", s.clientIP(r)), addrHash, components, endpoint).
 		Scan(&outcome, &subID, &orgID, &title)
 	if err != nil || outcome == nil {
 		slog.Error("status subscribe", "err", err)
@@ -134,6 +153,10 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, slug, host st
 	case "unavailable":
 		s.message(w, http.StatusNotFound, msgPage{Title: "Subscriptions are not available", Text: "This status page does not offer that way of subscribing."})
 	case "invalid":
+		if len(components) > 0 || channel == "webhook" || channel == "slack" {
+			s.message(w, http.StatusBadRequest, msgPage{Title: "Check your subscription", Text: "Check the address and choose components from this page.", Back: back(slug)})
+			return
+		}
 		what := "an email address"
 		if channel == "sms" {
 			what = "a mobile number with its country code, such as +15551234567"
