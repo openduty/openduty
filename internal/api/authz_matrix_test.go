@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -152,5 +154,49 @@ func TestAViewerCannotChangeAnythingOnAnyRoute(t *testing.T) {
 	}
 	if tried < 80 {
 		t.Fatalf("only %d write routes were tried", tried)
+	}
+}
+
+// TestAResponderCannotUseAnAdminRoute reads the route registrations themselves, picks out every one that demands
+// the manage (admin) action, and calls each as a responder. Responders may act on incidents, never configure the
+// organization.
+func TestAResponderCannotUseAnAdminRoute(t *testing.T) {
+	e := newEnv(t)
+	responder := e.makeMember("responder")
+	files, _ := filepath.Glob("*.go")
+	re := regexp.MustCompile(`HandleFunc\("([A-Z]+ [^"]+)",\s*s\.with\(tenancy\.Action(Manage|ManageOwners)\b`)
+	var routes []string
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, _ := os.ReadFile(f)
+		for _, m := range re.FindAllStringSubmatch(string(b), -1) {
+			routes = append(routes, m[1])
+		}
+	}
+	if len(routes) < 40 {
+		t.Fatalf("found only %d admin routes in the source", len(routes))
+	}
+	for _, r := range routes {
+		method, path, _ := strings.Cut(r, " ")
+		url := e.srv.URL + pathParam.ReplaceAllString(path, "00000000-0000-0000-0000-000000000000")
+		var body io.Reader
+		if method != "GET" && method != "DELETE" {
+			body = strings.NewReader("{}")
+		}
+		req, _ := http.NewRequest(method, url, body)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+responder)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Errorf("%s: %v", r, err)
+			continue
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("a responder got %d (want 403) from %s: %s", resp.StatusCode, r, b)
+		}
 	}
 }

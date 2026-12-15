@@ -42,7 +42,7 @@ variables). The web helpers and the REST client have unit tests: `npm --prefix w
 Every operation is called with no credentials and must be refused; the few that are open on purpose (sign-in,
 registration, heartbeat pings, event intake, single sign-on, push renewal, sign-out) are listed in the test with the
 reason, and a stale entry fails too. Then every write is sent as a viewer and must never succeed. Routes under `/me`
-act on the caller's own account and are excluded. A new route that forgets its check fails this test.
+act on the caller's own account and are excluded. A third test picks out every route registered as admin-only and calls it as a responder: each must answer 403. A new route that forgets its check fails this test.
 
 **Coverage.** CI measures statements across every package from every test (`-coverpkg`, so the incident engine is
 credited for what the API tests exercise) and fails below the floors in the workflow. See where it is thin:
