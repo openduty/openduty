@@ -4,7 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import useSWR, { mutate } from "swr";
-import { api, fetcher, session, setUnauthorizedHandler } from "@/lib/api";
+import { api, session, setUnauthorizedHandler } from "@/lib/api";
 import type { Me } from "@/lib/api";
 import { loginUrl } from "@/lib/signin";
 import { Spinner } from "@/components/ui";
@@ -22,22 +22,22 @@ export function useAuth(): AuthCtx {
   return c;
 }
 
-async function startSession(token: string) {
-  session.token = token;
+async function startSession() {
+  session.org = null;
   await mutate(() => true, undefined, { revalidate: false });
 }
 
 /** Returns a challenge when the account needs a second step, otherwise signs in. */
 export async function signIn(email: string, password: string): Promise<{ challenge: string } | null> {
-  const r = await api<{ token?: string; two_factor_required?: boolean; challenge?: string }>("POST", "/auth/login", { email, password });
+  const r = await api<{ two_factor_required?: boolean; challenge?: string }>("POST", "/auth/login", { email, password });
   if (r.two_factor_required && r.challenge) return { challenge: r.challenge };
-  await startSession(r.token ?? "");
+  await startSession();
   return null;
 }
 
 export async function signInSecondStep(challenge: string, code: string) {
-  const r = await api<{ token: string }>("POST", "/auth/login/2fa", { challenge, code });
-  await startSession(r.token);
+  await api("POST", "/auth/login/2fa", { challenge, code });
+  await startSession();
 }
 
 /**
@@ -45,9 +45,9 @@ export async function signInSecondStep(challenge: string, code: string) {
  * confirmed first: then nothing is signed in and the address the link was sent to comes back.
  */
 export async function register(v: { name: string; email: string; password: string; organization: string }): Promise<{ confirmEmail: string } | null> {
-  const r = await api<{ token?: string; verification_required?: boolean; email?: string }>("POST", "/auth/register", v);
+  const r = await api<{ verification_required?: boolean; email?: string }>("POST", "/auth/register", v);
   if (r.verification_required) return { confirmEmail: r.email ?? v.email };
-  await startSession(r.token ?? "");
+  await startSession();
   return null;
 }
 
@@ -65,35 +65,31 @@ export function confirmEmail(token: string) {
 let exchanging: Promise<void> | null = null;
 export function exchangeSso(): Promise<void> {
   // One attempt only: the ticket is single use, so a repeated call (React strict mode) must share the first.
-  exchanging ??= api<{ token: string }>("POST", "/auth/oidc/exchange", {}).then((r) => startSession(r.token));
+  exchanging ??= api("POST", "/auth/oidc/exchange", {}).then(() => startSession());
   return exchanging;
 }
 
 export function RequireAuth({ children }: { children: ReactNode }) {
   const router = useRouter();
   const path = usePathname();
-  // The token lives in sessionStorage, which the server render cannot see.
   const ready = useSyncExternalStore(() => () => {}, () => true, () => false);
-  const token = useSyncExternalStore(() => () => {}, () => session.token, () => null);
-
   useEffect(() => {
-    // The query is part of the address: an incident link is /incidents/detail/?id=..., and losing the id strands the person.
-    if (!session.token) router.replace(loginUrl(path, window.location.search));
-    setUnauthorizedHandler(() => {
-      session.token = null;
-      router.replace(loginUrl(path, window.location.search));
-    });
+    setUnauthorizedHandler(() => router.replace(loginUrl(path, window.location.search)));
+    return () => setUnauthorizedHandler(() => {});
   }, [router, path]);
 
-  const { data: me, error } = useSWR<Me>(token ? "/me" : null, fetcher, { shouldRetryOnError: false });
-
+  const { data: me, error } = useSWR<Me>(ready ? "/me" : null, async () => {
+    const current = await api<Me>("GET", "/me");
+    session.org = current.org_id;
+    return current;
+  }, { shouldRetryOnError: false });
   const logout = useCallback(async () => {
     try {
       await api("POST", "/auth/logout");
     } catch {
-      /* the token is dropped locally regardless */
+      window.alert("Sign out failed. Check your connection and try again.");
+      return;
     }
-    session.token = null;
     session.org = null;
     await mutate(() => true, undefined, { revalidate: false });
     router.replace("/login/");
@@ -104,7 +100,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
     window.location.reload();
   }, []);
 
-  if (!ready || !token) return <Spinner />;
+  if (!ready) return <Spinner />;
   if (error && !me) {
     return (
       <div className="p-10 text-center text-sm">

@@ -1,8 +1,8 @@
 # Install and releases
 
-Four artifacts, each its own binary and OCI image: `openduty` (API, web UI,
+Five release binaries. Four also ship as OCI images, `openduty` (API, web UI,
 timers), `openduty-notify` (delivery workers), `openduty-agent` (checks from a
-vantage point) and `openduty-relay` (optional push relay). Only core and notify
+vantage point) and `openduty-relay` (optional push relay). The fifth, `openduty-probe`, runs regional website checks. Only core and notify
 touch Postgres.
 
 ## Pick a path
@@ -126,7 +126,7 @@ client that has only the old key refuses repositories signed by another.
 
 ```sh
 cosign verify-blob --bundle openduty-agent_1.0.0_amd64.deb.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/<owner>/<repo>/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-identity "$IDENTITY" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com openduty-agent_1.0.0_amd64.deb
 sudo apt install ./openduty-agent_1.0.0_amd64.deb      # or: sudo dnf install ./openduty-agent-1.0.0-1.x86_64.rpm
 ```
@@ -174,12 +174,15 @@ git clone https://aur.archlinux.org/openduty-agent-bin.git && cd openduty-agent-
 
 ### Nix and NixOS
 
+The examples below target the planned `v0.1.0` release. Until the tag exists,
+pin a commit containing the flake instead.
+
 The repository is a flake. It builds the agent from source (Nix does not use the signed release binaries; the source is
 pinned by the flake lock, and every Go dependency by `deploy/nix/vendor-hash`) and ships a NixOS module.
 
 ```nix
 # flake.nix of your system
-inputs.openduty.url = "github:openduty/openduty/v1.0.0";   # a tag, so the source is pinned
+inputs.openduty.url = "github:openduty/openduty/v0.1.0";   # a tag, so the source is pinned
 # in the NixOS configuration:
 imports = [ inputs.openduty.nixosModules.default ];
 services.openduty-agent = {
@@ -214,10 +217,12 @@ keyless [cosign](https://docs.sigstore.dev) (the signing identity is the release
 workflow). Each binary ships with a `.sigstore.json` bundle and a `SHA256SUMS` file.
 
 ```sh
-cosign verify-blob --bundle openduty_v1.0.0_linux_amd64.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/<owner>/<repo>/\.github/workflows/release\.yml@refs/tags/v' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com openduty_v1.0.0_linux_amd64
-cosign verify ghcr.io/<owner>/openduty:v1.0.0 --certificate-identity-regexp "$IDENTITY" --certificate-oidc-issuer https://token.actions.githubusercontent.com
+TAG=v0.1.0
+IDENTITY="https://github.com/openduty/openduty/.github/workflows/release.yml@refs/tags/$TAG"
+cosign verify-blob --bundle "openduty_${TAG}_linux_amd64.sigstore.json" \
+  --certificate-identity "$IDENTITY" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com "openduty_${TAG}_linux_amd64"
+cosign verify "ghcr.io/openduty/openduty:$TAG" --certificate-identity "$IDENTITY" --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 Images are multi-arch (amd64, arm64), distroless, non-root, and carry a

@@ -87,7 +87,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (userID, o
 			httpErr(w, http.StatusInternalServerError, "internal error")
 			return "", "", false
 		}
-		if len(orgs) != 1 {
+		if len(orgs) != 1 && !(browserRequest(r) && len(orgs) > 0 && r.Method == "GET" && r.URL.Path == "/api/v1/me") {
 			httpErr(w, http.StatusBadRequest, "X-OpenDuty-Org header is required")
 			return "", "", false
 		}
@@ -206,6 +206,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if browserRequest(r) {
+		s.sessionCookie(w, r, "", -1)
+	}
 	if tok := bearer(r); tok != "" {
 		_ = s.Store.Logout(r.Context(), tok)
 	}

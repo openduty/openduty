@@ -20,6 +20,44 @@ serve them at `/login` and `/`. A binary built without the front-end (a plain `g
 them automatically, since there is no app to send people to. They are the older screens: they do not follow the app in
 every detail, so use them only if you need that.
 
+## Inviting a teammate
+
+Owners and administrators can open **Team**, enter an email address, select
+viewer, responder or admin, and choose **Create invite link**. Share it privately
+with the intended recipient. It works with registration closed and without SMTP.
+A link works once for 48 hours. Issuing another for the same address in this
+organization replaces it. The issuer must still be an owner or admin at redemption.
+
+New users enter their name and password. Existing users sign in as the invited
+address, reopen the link and select **Use my signed-in account**. Their existing
+password, second factor and other memberships are unchanged. An invitation
+cannot promote an existing member. Use the role selector for that.
+
+## Sessions and password recovery
+
+The styled app and installed PWA use a persistent HttpOnly, SameSite=Lax
+cookie with the server session lifetime (seven days by default). Serve over
+HTTPS. Secure is relaxed only for local HTTP loopback development. Browser
+requests send `X-OpenDuty-Web: 1` and the API checks cross-origin requests.
+Programmatic clients should continue to omit that header and use bearer tokens.
+After upgrading from tab storage, sign in once to establish the new cookie.
+
+**My settings → Change password** requires the current password. **Forgot your
+password?** on the login screen queues a link through the notify worker. Set
+`OPENDUTY_BASE_URL` on both services and configure [email](notifications.md).
+The response is the same for unknown addresses. Links expire 30 minutes after
+issue and a later delivery replaces the earlier link. Changing or resetting a
+password revokes sessions and outstanding password challenges. Two-factor
+authentication stays enabled.
+
+For a local password account without email delivery, run the following with
+the app database URL set. Read the new password from a private file or pipe.
+The command reads the first line from standard input.
+
+```sh
+openduty auth reset-password engineer@example.com < /secure/new-password
+```
+
 ## Registration (letting people sign themselves up)
 
 By default nobody can create an account on their own: an administrator adds people, or they arrive through single

@@ -23,13 +23,13 @@ beforeEach(() => {
   api.setUnauthorizedHandler(() => signedOut++);
 });
 
-test("the token and organisation go in headers, never in the URL", async () => {
-  api.session.token = "tok-123";
+test("browser requests use a CSRF header and organization without a bearer token", async () => {
   api.session.org = "org-1";
   reply(200, { ok: true });
   await api.api("GET", "/incidents");
   assert.equal(last.url, "/api/v1/incidents");
-  assert.equal(last.init.headers.Authorization, "Bearer tok-123");
+  assert.equal(last.init.headers.Authorization, undefined);
+  assert.equal(last.init.headers["X-OpenDuty-Web"], "1");
   assert.equal(last.init.headers["X-OpenDuty-Org"], "org-1");
   assert.doesNotMatch(last.url, /tok-123/);
 });
@@ -85,7 +85,7 @@ test("a 401 signs the person out, except on the sign-in endpoints", async () => 
 });
 
 test("clearing the session removes it", () => {
-  api.session.token = "a";
-  api.session.token = null;
-  assert.equal(api.session.token, null);
+  api.session.org = "a";
+  api.session.org = null;
+  assert.equal(api.session.org, null);
 });

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"log/slog"
@@ -55,7 +56,7 @@ func ssoFromEnv(ctx context.Context, log *slog.Logger, store *tenancy.Store, bas
 
 // runAuth implements `openduty auth ...`, the operator's way in when someone is locked out.
 func runAuth(args []string) int {
-	if len(args) == 2 && args[0] == "reset-2fa" {
+	if len(args) == 2 && (args[0] == "reset-2fa" || args[0] == "reset-password") {
 		url := os.Getenv("OPENDUTY_DATABASE_URL")
 		if url == "" {
 			fmt.Fprintln(os.Stderr, "openduty auth: OPENDUTY_DATABASE_URL is required")
@@ -69,6 +70,23 @@ func runAuth(args []string) int {
 			return 1
 		}
 		defer pool.Close()
+		if args[0] == "reset-password" {
+			if info, err := os.Stdin.Stat(); err != nil || info.Mode()&os.ModeCharDevice != 0 {
+				fmt.Fprintln(os.Stderr, "pipe the new password on stdin to avoid displaying it in the terminal")
+				return 2
+			}
+			input := bufio.NewScanner(os.Stdin)
+			if !input.Scan() {
+				fmt.Fprintln(os.Stderr, "pipe the new password on stdin")
+				return 2
+			}
+			if err := tenancy.NewStore(pool).OperatorResetPassword(ctx, args[1], input.Text()); err != nil {
+				fmt.Fprintln(os.Stderr, "openduty auth:", err)
+				return 1
+			}
+			fmt.Println("Password changed. Existing sessions revoked.")
+			return 0
+		}
 		ok, err := tenancy.NewStore(pool).TwoFactorResetByEmail(ctx, args[1])
 		switch {
 		case err != nil:
@@ -81,6 +99,6 @@ func runAuth(args []string) int {
 		fmt.Printf("two-factor is off for %s; they can sign in with their password and set it up again\n", args[1])
 		return 0
 	}
-	fmt.Fprintln(os.Stderr, "usage: openduty auth reset-2fa EMAIL")
+	fmt.Fprintln(os.Stderr, "usage: openduty auth reset-2fa EMAIL | reset-password EMAIL < password-file")
 	return 2
 }

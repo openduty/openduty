@@ -6,6 +6,20 @@ Contact methods and notification rules are per person: `POST /api/v1/me/contact-
 Addresses are validated per kind and are never returned in full. A push rule
 cannot exist without a non-push rule in the same plan.
 
+## Test a contact
+
+Select **Send test** beside your own contact method in **My settings**.
+This sends one real notification through `openduty-notify`, including a real
+call or text for phone contacts. Provider charges may apply. It creates no
+incident. A sent result means the adapter accepted the message. Check the
+device for receipt. A queued result means the worker has yet to finish.
+Webhook tests use the `contact.test` event with a `message` field and no
+incident or action links.
+
+`POST /api/v1/me/contact-methods/{id}/test` returns HTTP 202 and a delivery
+`id`. Poll `GET /api/v1/me/contact-methods/{id}/test/{delivery}` for the
+state and any redacted adapter error. Tests are limited to ten per user per hour.
+
 ## SMS and voice (Twilio-compatible providers, bring your own credentials)
 
 Set on `openduty`, `openduty-notify`:

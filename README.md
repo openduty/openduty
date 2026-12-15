@@ -31,6 +31,8 @@ OpenDuty can run its own [checks](guides/agents.md) or receive alerts from
 existing monitors. Manage policies, services and checks with
 [`openduty apply -f`](guides/apply.md) or [Terraform](guides/terraform.md).
 
+See the [architecture overview](ARCHITECTURE.md) for all release binaries and the delivery path.
+
 ## Try it
 
 For a local trial without a checkout, download [compose.release.yaml](compose.release.yaml)

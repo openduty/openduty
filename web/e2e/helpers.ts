@@ -17,7 +17,7 @@ export async function signIn(page: Page, next?: string) {
  */
 export async function signedIn(page: Page, path = "/app/incidents/") {
   const token = await admin();
-  await page.addInitScript((t) => window.sessionStorage.setItem("od.token", t), token);
+  await page.context().addCookies([{ name: "od_web", value: token, url: new URL("/api/v1/", process.env.E2E_BASE ?? `http://127.0.0.1:${process.env.E2E_PORT ?? "18900"}`).href, httpOnly: true, sameSite: "Lax" }]);
   await page.goto(path);
 }
 
@@ -40,6 +40,6 @@ export async function signedInAs(page: Page, role: Role, path: string) {
   });
   if (!r.ok) throw new Error(`login as ${role}: ${r.status} ${await r.text()}`);
   const { token } = (await r.json()) as { token: string };
-  await page.addInitScript((t) => window.sessionStorage.setItem("od.token", t), token);
+  await page.context().addCookies([{ name: "od_web", value: token, url: new URL("/api/v1/", process.env.E2E_BASE ?? `http://127.0.0.1:${process.env.E2E_PORT ?? "18900"}`).href, httpOnly: true, sameSite: "Lax" }]);
   await page.goto(path);
 }

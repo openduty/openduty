@@ -52,6 +52,27 @@ func TestBuildMessageLinksVerify(t *testing.T) {
 	}
 }
 
+func TestContactWebhookIsNotAnIncident(t *testing.T) {
+	received := make(chan map[string]any, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		received <- body
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	cfg := testCfg(srv)
+	d := Delivery{Notification: Notification{ID: "test-1", Purpose: "contact_test"}, Address: srv.URL, Message: Message{Body: "OpenDuty test"}}
+	if _, err := (Webhook{Cfg: cfg}).Send(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	if body := <-received; body["event"] != "contact.test" || body["message"] != d.Message.Body || body["incident"] != nil || body["actions"] != nil {
+		t.Fatalf("unexpected test webhook: %v", body)
+	}
+}
+
 func TestWebhookSignatureAndStatusClassification(t *testing.T) {
 	var gotSig, gotTS, gotDelivery string
 	var raw []byte

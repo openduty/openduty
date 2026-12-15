@@ -12,6 +12,17 @@ Entries that need you to do something are marked **Action**.
 
 ## Unreleased
 
+The target for the next self-hosted release is `v0.1.0`. Keep using the source
+build for these features until the release is published. The release workflow
+pins the standalone Compose download to the tag.
+
+- Single-use team invitations, password change and recovery, and a local
+  `openduty auth reset-password EMAIL` command. See [authentication](guides/authentication.md).
+- Persistent web and PWA sessions. Sign in once after upgrading. Use HTTPS
+  outside local development.
+- **Send test** in contact settings uses the delivery worker and shows its result.
+- [Schedule windows](guides/oncall.md) restrict rotation layers by local day and time.
+
 ### Upgrading from v0.0.1
 
 - **Action:** none are needed for the database: migrations 0032 onwards apply at start.

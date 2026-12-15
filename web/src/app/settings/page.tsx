@@ -48,6 +48,7 @@ export default function Settings() {
               {methods.map((m) => (
                 <li key={m.id} className="flex items-center justify-between px-4 py-2.5 text-sm">
                   <span><Badge>{m.kind}</Badge> <span className="ml-2 font-mono text-xs">{m.address}</span></span>
+                  <TestContact id={m.id} />
                   <button aria-label={`Remove ${m.kind}`} onClick={() => remove(`/me/contact-methods/${m.id}`, mcm)} className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-red-600 dark:hover:bg-slate-800"><Trash2 className="h-4 w-4" /></button>
                 </li>
               ))}
@@ -96,6 +97,7 @@ export default function Settings() {
         </Card>
         <ReminderCard methods={methods} />
         <CalendarCard />
+        <PasswordCard />
         <TwoFactorCard />
         {me.instance_admin && <RegistrationCard />}
         {me.instance_admin && <AdministratorsCard />}
@@ -186,6 +188,49 @@ function CalendarCard() {
       </div>
     </Card>
   );
+}
+
+function TestContact({ id }: { id: string }) {
+  const [delivery, setDelivery] = useState("");
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const path = `/me/contact-methods/${id}/test`;
+  const { data, error } = useSWR<{ state: string; error: string }>(delivery ? `${path}/${delivery}` : null, fetcher, {
+    refreshInterval: result => result?.state === "pending" ? 2000 : 0,
+  });
+  const pending = delivery && !error && (!data || data.state === "pending");
+  return <div className="ml-auto space-y-1 px-2 text-right">
+    <Button size="sm" variant="secondary" disabled={busy || !!pending} onClick={async () => {
+      setBusy(true);
+      try {
+        const result = await api<{ id: string }>("POST", path);
+        setDelivery(result.id);
+      } catch (x) { toast(x instanceof Error ? x.message : "Could not queue test", "err"); }
+      finally { setBusy(false); }
+    }}>Send test</Button>
+    <p role="status" className="max-w-56 break-words text-xs">{error ? "Cannot check delivery" : pending ? "Queued for delivery" : data?.error || data?.state}</p>
+  </div>;
+}
+
+function PasswordCard() {
+  const { data } = useSWR<{ password: boolean }>("/auth/config", fetcher);
+  const [error, setError] = useState<unknown>(null);
+  if (!data?.password) return null;
+  return <Card>
+    <CardHeader title="Change password" subtitle="Changing your password signs you out on all devices." />
+    <form method="post" className="space-y-3 p-4" onSubmit={async e => {
+      e.preventDefault();
+      try {
+        await api("POST", "/me/password", Object.fromEntries(new FormData(e.currentTarget)));
+        window.location.replace("/app/login/");
+      } catch (x) { setError(x); }
+    }}>
+      <Field label="Current password">{id => <Input id={id} type="password" autoComplete="current-password" name="current" required />}</Field>
+      <Field label="New password">{id => <Input id={id} type="password" autoComplete="new-password" name="password" minLength={8} maxLength={200} required />}</Field>
+      {error !== null && <ErrorNote error={error} />}
+      <Button type="submit">Change password</Button>
+    </form>
+  </Card>;
 }
 
 function TwoFactorCard() {

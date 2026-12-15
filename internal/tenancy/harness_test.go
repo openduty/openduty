@@ -23,9 +23,10 @@ type probe struct {
 }
 
 var registry = map[string]probe{
-	"org":        {`id = $1`, func(f fixture) string { return f.orgB }},
-	"membership": {`org_id = $1`, func(f fixture) string { return f.orgB }},
-	"org_quota":  {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"org":           {`id = $1`, func(f fixture) string { return f.orgB }},
+	"member_invite": {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"membership":    {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"org_quota":     {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	// Secrets: RLS deny-all; only reachable through SECURITY DEFINER functions.
 	"app_user_credential":      {`user_id = $1`, func(f fixture) string { return f.userB }},
 	"session":                  {`user_id = $1`, func(f fixture) string { return f.userB }},

@@ -125,6 +125,7 @@ var exportExempt = map[string]string{
 	"shift":                    "derived from schedules",
 	"shift_reminder_pref":      "per-person preference",
 	"status_subscribe_attempt": "rate-limit bookkeeping",
+	"member_invite":            "temporary invitations contain credentials and personal addresses",
 	"status_subscriber":        "other people's contact details, held for the status page; not the organization's data to hand over",
 	"swap_request":             "transient",
 	"timer":                    "scheduler queue",
