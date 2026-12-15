@@ -200,3 +200,51 @@ func TestAResponderCannotUseAnAdminRoute(t *testing.T) {
 		}
 	}
 }
+
+// TestAnAutomationTokenReachesOnlyItsListedRoutes gives a token the most it can be given (responder role, every
+// scope) and calls every route that is not on the automation list. All must refuse it: a machine principal never
+// configures the organization, whatever its scopes say.
+func TestAnAutomationTokenReachesOnlyItsListedRoutes(t *testing.T) {
+	e := newEnv(t)
+	tok := e.newAgent(uniq("matrix"), "responder", agentScopes...).Token
+	var spec struct {
+		Paths map[string]map[string]any
+	}
+	if err := json.Unmarshal(e.s.spec, &spec); err != nil {
+		t.Fatal(err)
+	}
+	tried := 0
+	for p, ops := range spec.Paths {
+		for m := range ops {
+			r := strings.ToUpper(m) + " " + p
+			if _, ok := agentRoutes[r]; ok {
+				continue
+			}
+			if _, ok := openRoutes[r]; ok || p == "/mcp" || p == "/v2/enqueue" || strings.HasPrefix(p, "/api/v1/ingest") {
+				continue // these take their own credentials and never look at a bearer session
+			}
+			method := strings.ToUpper(m)
+			var body io.Reader
+			if method != "GET" && method != "HEAD" && method != "DELETE" {
+				body = strings.NewReader("{}")
+			}
+			req, _ := http.NewRequest(method, e.srv.URL+pathParam.ReplaceAllString(p, "00000000-0000-0000-0000-000000000000"), body)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+tok)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Errorf("%s: %v", r, err)
+				continue
+			}
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			tried++
+			if resp.StatusCode < 400 || resp.StatusCode >= 500 {
+				t.Errorf("automation token got %d from %s: %s", resp.StatusCode, r, b)
+			}
+		}
+	}
+	if tried < 100 {
+		t.Fatalf("only %d routes tried", tried)
+	}
+}
