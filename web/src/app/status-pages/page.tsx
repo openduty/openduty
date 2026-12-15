@@ -94,9 +94,9 @@ function PageCard({ p, services, singleOrg, subsAvailable, canManage, run }: { p
     <Card>
       <CardHeader
         title={<span className="flex items-center gap-2">{p.title}<Badge tone={p.published ? "green" : "slate"}>{p.published ? "Published" : "Draft"}</Badge>{members && <Badge tone="blue"><Lock className="mr-1 inline h-3 w-3" aria-hidden />Members only</Badge>}</span>}
-        subtitle={members ? <Link className="inline-flex items-center gap-1 text-brand-600 hover:underline" href={`/status-pages/view/?id=${p.id}`}>Open the members view</Link> : url ? <a className="inline-flex items-center gap-1 text-brand-600 hover:underline" href={url} target="_blank" rel="noreferrer">{url}<ExternalLink className="h-3 w-3" aria-hidden /></a> : "Add a custom domain to get a public address."}
+        subtitle={members ? <Link className="inline-flex items-center gap-1 text-brand-700 hover:underline dark:text-brand-400" href={`/status-pages/view/?id=${p.id}`}>Open the members view</Link> : url ? <a className="inline-flex items-center gap-1 text-brand-700 hover:underline dark:text-brand-400" href={url} target="_blank" rel="noreferrer">{url}<ExternalLink className="h-3 w-3" aria-hidden /></a> : "Add a custom domain to get a public address."}
         action={canManage && (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Select aria-label="Who can read this page" value={p.audience} onChange={(e) => setAudience(e.target.value as "public" | "members")}>
               <option value="public">Public</option>
               <option value="members">Members only</option>

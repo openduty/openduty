@@ -35,7 +35,15 @@ OPENDUTY_SIGNING_SECRET=e2e-signing OPENDUTY_ADMIN_EMAIL=admin@e2e.test OPENDUTY
 SP=$!
 # Wait for the server (migrations run at start), then add one member per role to the default organization.
 # There is no API to create members, so this is seeded directly; the password is the same for all of them (the target-* ones, one per browser, are the ones whose role tests change).
-for _ in $(seq 100); do curl -fs "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break; kill -0 $SP 2>/dev/null || { cat "$W/log"; exit 1; }; sleep 0.3; done
+# /healthz answers before the migrations and the first-boot admin are finished, so wait for the admin's membership.
+ready=
+for _ in $(seq 200); do
+  kill -0 $SP 2>/dev/null || { cat "$W/log"; exit 1; }
+  n=$(printf '\\c %s\nSELECT count(*) FROM membership;\n' "$DB" | $ADMIN -tA 2>/dev/null | tail -1 || true)
+  [ "${n:-0}" -ge 1 ] 2>/dev/null && ready=1 && break
+  sleep 0.3
+done
+[ -n "$ready" ] || { echo "the server never finished starting"; cat "$W/log"; exit 1; }
 HASH='$argon2id$v=19$m=19456,t=2,p=1$MQ0H18Gq2TZ6Wv3Yk5M0ng$z/OETmMoF9IOf96FDqAON5CA2Yc1zZmLWmkabMohj9A' # e2e-password-123
 {
   printf '\\c %s\n' "$DB"

@@ -71,3 +71,17 @@ select:hover:not(:disabled) { border-color: var(--color-slate-500); }
 select:disabled { cursor: not-allowed; opacity: 0.6; }
 select[multiple] { background-image: none; padding-right: 0.75rem; }
 .dark select option { background-color: var(--color-slate-950); color: var(--color-slate-100); }
+
+/* People who ask their system for less motion get none: no transitions, no scrolling animation, and the loading
+   spinner turns slowly instead of whirling. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .animate-spin {
+    animation-duration: 3s !important;
+  }
+}

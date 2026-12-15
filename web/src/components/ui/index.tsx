@@ -70,10 +70,10 @@ export function Card({ children, className }: { children: ReactNode; className?:
 
 export function CardHeader({ title, action, subtitle }: { title: ReactNode; action?: ReactNode; subtitle?: ReactNode }) {
   return (
-    <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-      <div>
+    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+      <div className="min-w-0">
         <h2 className="font-mono text-sm font-semibold">{title}</h2>
-        {subtitle && <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>}
+        {subtitle && <p className="mt-0.5 break-words text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>}
       </div>
       {action}
     </div>
@@ -232,7 +232,7 @@ export function DataTable<T>({
             {pageSizes.map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="mr-2" aria-live="polite">Page {cur + 1} of {pages}</span>
           <button className={nav} onClick={() => setPage(0)} disabled={cur === 0}>First</button>
           <button className={nav} onClick={() => setPage(cur - 1)} disabled={cur === 0}>Prev</button>
@@ -263,15 +263,21 @@ export const Textarea = (p: TextareaHTMLAttributes<HTMLTextAreaElement>) => <tex
 // ---- Modal ----
 export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) d.showModal();
+    if (open && !d.open) {
+      d.showModal();
+      // Start on the first field, so typing works straight away; a dialog with no fields keeps the browser's choice.
+      d.querySelector<HTMLElement>("input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled])")?.focus();
+    }
     if (!open && d.open) d.close();
   }, [open]);
   return (
     <dialog
       ref={ref}
+      aria-labelledby={titleId}
       onClose={onClose}
       onClick={(e) => e.target === ref.current && onClose()}
       className="m-auto max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-md border border-slate-200 bg-white p-0 text-slate-900 backdrop:bg-black/70 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100"
@@ -279,7 +285,7 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
       {open && (
         <div>
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3 dark:border-slate-800">
-            <h2 className="font-mono font-semibold">{title}</h2>
+            <h2 id={titleId} className="font-mono font-semibold">{title}</h2>
             <button onClick={onClose} aria-label="Close" className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">
               <X className="h-4 w-4" />
             </button>

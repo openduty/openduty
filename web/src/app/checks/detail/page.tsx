@@ -57,7 +57,7 @@ function Detail() {
           return (
             <Card key={r} className="p-4">
               <p className="text-xs uppercase tracking-wide text-slate-500">Uptime, {r}</p>
-              <p className={clsx("mt-1 text-2xl font-semibold tabular-nums", u.percent !== null && u.percent < 99 && "text-amber-600", u.percent !== null && u.percent < 90 && "text-red-600")}>
+              <p className={clsx("mt-1 text-2xl font-semibold tabular-nums", u.percent !== null && u.percent < 99 && "text-amber-800 dark:text-amber-400", u.percent !== null && u.percent < 90 && "text-red-600")}>
                 {u.percent === null ? "No data" : `${u.percent.toFixed(u.percent >= 99.995 ? 0 : 2)}%`}
               </p>
               <p className="mt-1 text-xs text-slate-500">

@@ -19,7 +19,7 @@ function WhoIsOnCall({ s }: { s: Schedule }) {
         <p className="font-medium">{s.name}</p>
         <p className="text-xs text-slate-500">{s.timezone}</p>
       </div>
-      <p className="text-sm">{!data ? "…" : data.user ? <><span className="font-medium">{data.user.name || data.user.email}</span> <span className="text-slate-500">is on call</span></> : <span className="text-amber-600">Nobody on call</span>}</p>
+      <p className="text-sm">{!data ? "…" : data.user ? <><span className="font-medium">{data.user.name || data.user.email}</span> <span className="text-slate-500">is on call</span></> : <span className="text-amber-800 dark:text-amber-400">Nobody on call</span>}</p>
     </div>
   );
 }
@@ -257,7 +257,7 @@ function AddLayer({ schedule, onClose }: { schedule: Schedule | null; onClose: (
         e.preventDefault(); setErr(null);
         try {
           await api("POST", `/schedules/${schedule!.id}/layers`, { rotation_kind: kind, handoff_at: new Date(handoff).toISOString(), users, ...(kind === "custom" ? { shift_length_seconds: 12 * 3600 } : {}) });
-          toast("Rotation added"); setUsers([]); onClose();
+          toast("Rotation added"); setUsers([]); mutate(`/schedules/${schedule!.id}/shifts`); mutate(`/oncall?schedule=${schedule!.id}`); onClose();
         } catch (x) { setErr(x); }
       }}>
         {err !== null && <ErrorNote error={err} />}

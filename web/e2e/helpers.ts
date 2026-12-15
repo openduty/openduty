@@ -26,7 +26,7 @@ export function watchErrors(page: Page) {
   return () => expect(errs, errs.join("\n")).toEqual([]);
 }
 
-export type Role = "viewer" | "responder" | "admin";
+export type Role = "viewer" | "responder" | "admin" | `target-${string}`;
 
 /** Opens a page signed in as the seeded member with that role (see serve.sh). */
 export async function signedInAs(page: Page, role: Role, path: string) {

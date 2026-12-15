@@ -367,7 +367,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
             {existing && hasCreds && !replaceCreds ? (
               <div className="space-y-2 text-sm">
                 <p>Variables are set{(existing.secrets?.var_names?.length ?? 0) > 0 && <>: <span className="font-mono">{existing.secrets!.var_names!.join(", ")}</span></>}. They are stored encrypted and cannot be shown again.</p>
-                {clearCreds ? <p className="text-amber-600">They will be removed when you save.</p> : (
+                {clearCreds ? <p className="text-amber-800 dark:text-amber-400">They will be removed when you save.</p> : (
                   <div className="flex gap-2">
                     <Button type="button" variant="secondary" size="sm" onClick={() => setReplaceCreds(true)}>Replace…</Button>
                     <Button type="button" variant="ghost" size="sm" onClick={() => setClearCreds(true)}>Remove</Button>
@@ -437,7 +437,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
               <div className="space-y-2 text-sm">
                 <p>Credentials are set{existing.secrets?.basic_auth ? " (basic auth)" : existing.secrets?.bearer_token ? " (bearer token)" : ""}
                   {(existing.secrets?.header_names?.length ?? 0) > 0 && <> and headers <span className="font-mono">{existing.secrets!.header_names!.join(", ")}</span></>}. They are stored encrypted and cannot be shown again.</p>
-                {clearCreds ? <p className="text-amber-600">They will be removed when you save.</p> : (
+                {clearCreds ? <p className="text-amber-800 dark:text-amber-400">They will be removed when you save.</p> : (
                   <div className="flex gap-2">
                     <Button type="button" variant="secondary" size="sm" onClick={() => setReplaceCreds(true)}>Replace…</Button>
                     <Button type="button" variant="ghost" size="sm" onClick={() => setClearCreds(true)}>Remove</Button>

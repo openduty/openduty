@@ -28,6 +28,13 @@ What it covers today:
 | Registration: closed by default, switched on and off in settings, a visitor gets an isolated organization, taken email refused; with email confirmation on, "check your email", the refused sign-in with a resend, the confirmation page and a bad link; the blocklist, default limits and administrators settings (Chromium only: it flips installation-wide switches) | `register.spec.ts` |
 | Roles: a viewer and a responder are not offered administration, an admin is, a viewer cannot act on an incident, a responder can, an admin changes a member's role | `roles.spec.ts` |
 | Sign-in polish (#118): the form fits at 360 and 320 px (the width 200% zoom leaves), keyboard-only sign-in with focus on arrival and a visible focus ring, one fixed-text alert for a refusal, all seven single sign-on return notices and a hostile one echoing nothing, the "took too long" end of a failed return, contrast with each notice showing in both themes, no looping animation under reduced motion. In all three engines (Safari leaves buttons out of the Tab order, so there Enter is used) | `signin.spec.ts` |
+| Schedules: create, add a rotation, add an override, remove it, a backwards override is refused | `schedules.spec.ts` |
+| Status pages: a draft is invisible to visitors, publishing shows its components to anyone | `statuspages.spec.ts` |
+| Checks: create, pause, resume, delete, incomplete form refused; the enrol-agent dialog | `checks.spec.ts` |
+| Notification channels: contact methods, notification rules, a malformed address refused, two-factor setup refuses a wrong code | `settings.spec.ts` |
+| Keyboard only: a dialog opens, starts on its first field, names itself, keeps focus off the page behind, closes with Escape; links show a focus ring | `keyboard.spec.ts` |
+| Zoom: every main page reflows at 320px wide (400% zoom) with no sideways scrolling | `zoom.spec.ts` |
+| Reduced motion: transitions off, spinner slowed | `motion.spec.ts` |
 | Accessibility (axe, WCAG 2 A/AA and 2.1 AA) on the sign-in screen and eleven pages, light and dark | `a11y.spec.ts` |
 | No sideways scrolling at phone width, acknowledging from a phone | `phone.spec.ts` |
 
@@ -35,8 +42,7 @@ Members for the role tests (one each of viewer, responder, admin, plus a target 
 are inserted by `e2e/serve.sh` straight into the database, because there is no API to create members; the harness
 waits for that before tests start.
 
-What it does not cover yet: schedules and overrides, status pages, checks and agents, settings and notification channels, keyboard-only
-paths through modals, zoom, and reduced motion. Retries are off on purpose: a test that sometimes fails is a bug.
+What it does not cover yet: agents' own screens beyond the enrol dialog, the audit log contents, and drag or touch gestures. Retries are off on purpose: a test that sometimes fails is a bug.
 
 ## Server tests
 
