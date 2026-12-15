@@ -40,10 +40,12 @@ schedule generator in memory; nothing is written.
 
 ## 3. Read the warnings
 
-- A rotation whose shift covers only part of each period (for example 8 hours
-  of every day) or that is restricted to certain weekdays is imported as a
-  whole-period rotation. The diff shows the difference. Model it with layers
-  and overrides, or accept it.
+- Daily and weekly [rolling shifts](https://grafana.com/docs/grafana-cloud/observe-and-act/respond-to-incidents/on-call-schedules/schedules-as-code/)
+  with weekday filters or partial periods of up to 24 hours become local
+  [rotation windows](oncall.md#rotation-hours). The rotation continues on
+  excluded days. Compare multi-person schedules to the source timeline.
+  Unsupported restricted custom intervals and longer partial periods are skipped
+  with a warning. Review these before cutover.
 - Escalation step types with no equivalent are skipped and named.
 - A rotation slot with several simultaneous people is not supported.
 

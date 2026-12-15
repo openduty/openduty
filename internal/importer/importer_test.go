@@ -78,15 +78,15 @@ func TestDiffDetectsPartialCoverageAndWrongOrder(t *testing.T) {
 	first := time.Date(2026, 10, 12, 0, 0, 0, 0, berlin)
 	exp := weeklyExpected("a@x.test", "b@x.test", first, 4)
 
-	// Source only covers 8h of each day (duration < period): we warn, and the diff shows the gap.
-	m, _ := ParseGrafanaOnCall(grafanaBundle(t, "daily", 8*3600, nil))
-	if len(m.Warnings) == 0 || !strings.Contains(strings.Join(m.Warnings, "|"), "covers only") {
-		t.Fatalf("no partial-coverage warning: %v", m.Warnings)
+	// Restricted daily shifts must preserve the uncovered 16 hours.
+	m, err := ParseGrafanaOnCall(grafanaBundle(t, "daily", 8*3600, exp[:1]))
+	if err != nil {
+		t.Fatal(err)
 	}
-	m.Schedules[0].Expected = []Shift{{Email: "a@x.test", Start: exp[0].Start, End: exp[0].Start.Add(8 * time.Hour)}}
-	mm, _ := Diff(m, exp[0].Start, 1, 15*time.Minute)
-	if len(mm) == 0 || mm[0].Source != "a@x.test" && mm[len(mm)-1].Source != "" {
-		t.Fatalf("diff missed the uncovered 16h: %+v", mm)
+	m.Schedules[0].Expected[0].End = exp[0].Start.Add(8 * time.Hour)
+	mm, err := Diff(m, exp[0].Start, 1, 15*time.Minute)
+	if err != nil || len(mm) != 0 {
+		t.Fatal(mm, err)
 	}
 
 	// Wrong rotation order is caught: swap who is first.
@@ -140,7 +140,7 @@ func TestOpsgenieParse(t *testing.T) {
 		t.Fatalf("user ext id should be the lowercased username: %+v", m.Users[0])
 	}
 	l := m.Schedules[0].Layers
-	if len(l) != 2 || l[0].Kind != "custom" || l[0].ShiftLength != 14*24*time.Hour || len(l[0].Users) != 2 || l[1].ShiftLength != 12*time.Hour {
+	if len(l) != 1 || l[0].Kind != "custom" || l[0].ShiftLength != 14*24*time.Hour || len(l[0].Users) != 2 {
 		t.Fatalf("%+v", l)
 	}
 	p := m.Policies[0]
@@ -292,5 +292,69 @@ func TestApplyRefusesAPolicyThatWouldPageNobody(t *testing.T) {
 	})
 	if n != 0 {
 		t.Fatalf("policy kept after failed import: %d", n)
+	}
+}
+
+func TestOpsgenieRestrictedDiff(t *testing.T) {
+	m, err := ParseOpsgenie([]byte(`{"users":[{"username":"a@example.test"}],"schedules":[{"name":"Ops","timezone":"UTC","rotations":[{"name":"night","type":"daily","startDate":"2026-01-01T00:00:00Z","participants":[{"type":"user","username":"a@example.test"}],"timeRestriction":{"type":"weekday-and-time-of-day","restrictions":[{"startDay":"friday","startHour":22,"startMin":0,"endDay":"monday","endHour":9,"endMin":0}]}}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 1, 2, 22, 0, 0, 0, time.UTC)
+	m.Schedules[0].Expected = []Shift{{Email: "a@example.test", Start: start, End: start.Add(59 * time.Hour)}}
+	mm, err := Diff(m, start.Add(-time.Hour), 7, 15*time.Minute)
+	if err != nil || len(mm) != 0 {
+		t.Fatal(mm, err)
+	}
+}
+
+func TestGrafanaWeekdays(t *testing.T) {
+	raw := strings.Replace(string(grafanaBundle(t, "daily", 8*3600, nil)), `"frequency":"daily"`, `"frequency":"daily","by_day":["MO","WE"]`, 1)
+	m, err := ParseGrafanaOnCall([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 10, 12, 9, 0, 0, 0, berlin)
+	m.Schedules[0].Expected = []Shift{{Email: "a@x.test", Start: start, End: start.Add(8 * time.Hour)}}
+	mm, err := Diff(m, start, 2, 15*time.Minute)
+	if err != nil || len(mm) != 0 {
+		t.Fatal(mm, err)
+	}
+}
+
+func TestApplyPersistsRestrictedCoverage(t *testing.T) {
+	st, org := setup(t)
+	ctx := t.Context()
+	m := uniqueModel(t)
+	start := time.Now().UTC().Truncate(time.Minute).Add(2 * time.Hour)
+	layer := &m.Schedules[0].Layers[0]
+	layer.Anchor = start.Add(-time.Hour)
+	layer.Timezone = "UTC"
+	layer.Windows = []schedule.Window{{Days: week, Start: start.Format("15:04"), End: start.Add(time.Hour).Format("15:04")}}
+	if _, err := Apply(ctx, st, org, m, api.MintServiceToken); err != nil {
+		t.Fatal(err)
+	}
+	err := st.InTenant(ctx, org, "", func(tx tenancy.TenantTx) error {
+		var sid string
+		if err := tx.QueryRow(ctx, `SELECT id::text FROM schedule WHERE name=$1`, m.Schedules[0].Name).Scan(&sid); err != nil {
+			return err
+		}
+		for _, offset := range []time.Duration{-time.Second, 0, time.Hour} {
+			_, ok, err := schedule.OnCall(ctx, tx, sid, start.Add(offset))
+			if err != nil || ok != (offset == 0) {
+				return fmt.Errorf("offset %v, on call %v, err %v", offset, ok, err)
+			}
+		}
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM timer WHERE kind=$1`, schedule.RegenerateKind).Scan(&n); err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("expected one nightly job, got %d", n)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

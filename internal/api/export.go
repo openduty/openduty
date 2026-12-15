@@ -63,7 +63,7 @@ var exportSets = []exportSet{
 	{Name: "escalation_policies", Table: "escalation_policy", Cols: cols("id name repeat_count"), Order: "name, id"},
 	{Name: "escalation_steps", Table: "escalation_step", Cols: cols("policy_id step_index delay_seconds target_kind target_id"), Order: "policy_id, step_index"},
 	{Name: "schedules", Table: "schedule", Cols: cols("id name timezone"), Order: "name, id"},
-	{Name: "schedule_layers", Table: "schedule_layer", Cols: cols("id schedule_id layer_index rotation_kind shift_length_seconds handoff_at_utc users_json"), Order: "schedule_id, layer_index"},
+	{Name: "schedule_layers", Table: "schedule_layer", Cols: cols("id schedule_id layer_index rotation_kind shift_length_seconds handoff_at_utc users_json windows timezone"), Order: "schedule_id, layer_index"},
 	{Name: "schedule_overrides", Table: "override", Cols: cols("id schedule_id user_id starts_at_utc ends_at_utc"), Order: "starts_at_utc, id"},
 	{Name: "alert_rules", Table: "alert_rule", Cols: cols("id service_id name position enabled conditions_json action route_service_id set_urgency set_severity group_by_json expires_at created_by created_at"), Order: "position, id"},
 	{Name: "inbound_mappings", Table: "inbound_mapping", Cols: cols("id service_id name config_json created_at"), Order: "created_at, id"},

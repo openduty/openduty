@@ -164,6 +164,8 @@ func (s *Server) restRoutes(mux *routeMux) {
 
 	mux.HandleFunc("GET /api/v1/schedules", s.with(tenancy.ActionRead, s.listSchedules))
 	mux.HandleFunc("POST /api/v1/schedules", s.with(tenancy.ActionManage, s.createSchedule))
+	mux.HandleFunc("GET /api/v1/schedules/{id}/layers", s.with(tenancy.ActionRead, s.listLayers))
+	mux.HandleFunc("PUT /api/v1/schedules/{id}/layers/{index}/windows", s.with(tenancy.ActionManage, s.setWindows))
 	mux.HandleFunc("POST /api/v1/schedules/{id}/layers", s.with(tenancy.ActionManage, s.addLayer))
 	mux.HandleFunc("POST /api/v1/schedules/{id}/overrides", s.with(tenancy.ActionManage, s.addOverride))
 	mux.HandleFunc("GET /api/v1/audit", s.with(tenancy.ActionManage, s.listAudit))
@@ -606,8 +608,56 @@ func (s *Server) createSchedule(ctx context.Context, tx tenancy.TenantTx, _ stri
 	return map[string]any{"id": id}, http.StatusCreated, schedule.EnsureNightlyJob(ctx, tx)
 }
 
+type layerHours struct {
+	Windows  []schedule.Window `json:"windows"`
+	Timezone string            `json:"timezone"`
+}
+
+func (s *Server) listLayers(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	rows, err := tx.Query(ctx, `SELECT layer_index, rotation_kind, windows, timezone FROM schedule_layer WHERE schedule_id=$1 ORDER BY layer_index`, r.PathValue("id"))
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	type info struct {
+		layerHours
+		Index int    `json:"layer_index"`
+		Kind  string `json:"rotation_kind"`
+	}
+	layers := []info{}
+	for rows.Next() {
+		var l info
+		if err := rows.Scan(&l.Index, &l.Kind, &l.Windows, &l.Timezone); err != nil {
+			return nil, 0, err
+		}
+		layers = append(layers, l)
+	}
+	return map[string]any{"layers": layers}, 200, rows.Err()
+}
+
+func (s *Server) setWindows(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in layerHours
+	i, err := strconv.Atoi(r.PathValue("index"))
+	if err != nil || i < 0 || decodeBody(r, &in) != nil || in.Windows == nil {
+		return nil, 0, bad("provide a layer index and windows array")
+	}
+	id := r.PathValue("id")
+	tag, err := tx.Exec(ctx, `UPDATE schedule_layer SET windows=$3, timezone=$4 WHERE schedule_id=$1 AND layer_index=$2`, id, i, in.Windows, in.Timezone)
+	if err != nil {
+		return nil, 0, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, 0, notFound("layer not found")
+	}
+	if err := schedule.Regenerate(ctx, tx, id, time.Now()); err != nil {
+		return nil, 0, bad(err.Error())
+	}
+	return in, 200, nil
+}
+
 func (s *Server) addLayer(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
 	var in struct {
+		layerHours
 		RotationKind       string    `json:"rotation_kind"`
 		ShiftLengthSeconds int       `json:"shift_length_seconds"`
 		HandoffAt          time.Time `json:"handoff_at"`
@@ -621,17 +671,11 @@ func (s *Server) addLayer(ctx context.Context, tx tenancy.TenantTx, _ string, r 
 	if err := tx.QueryRow(ctx, `SELECT coalesce(max(layer_index) + 1, 0) FROM schedule_layer WHERE schedule_id = $1::uuid`, id).Scan(&next); err != nil {
 		return nil, 0, bad("invalid schedule id")
 	}
-	users := "["
-	for i, u := range in.Users {
-		if i > 0 {
-			users += ","
-		}
-		users += strconv.Quote(u)
+	if in.Windows == nil {
+		in.Windows = []schedule.Window{}
 	}
-	users += "]"
-	if _, err := tx.Exec(ctx, `INSERT INTO schedule_layer (org_id, schedule_id, layer_index, rotation_kind, shift_length_seconds, handoff_at_utc, users_json)
-	                            VALUES ($1::uuid,$2::uuid,$3,$4,nullif($5,0),$6,$7::jsonb)`,
-		tx.OrgID(), id, next, in.RotationKind, in.ShiftLengthSeconds, in.HandoffAt, users); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO schedule_layer (org_id,schedule_id,layer_index,rotation_kind,shift_length_seconds,handoff_at_utc,users_json,windows,timezone)
+ VALUES ($1,$2,$3,$4,nullif($5,0),$6,$7,$8,$9)`, tx.OrgID(), id, next, in.RotationKind, in.ShiftLengthSeconds, in.HandoffAt, in.Users, in.Windows, in.Timezone); err != nil {
 		return nil, 0, bad("invalid layer")
 	}
 	if err := schedule.Regenerate(ctx, tx, id, time.Now()); err != nil {

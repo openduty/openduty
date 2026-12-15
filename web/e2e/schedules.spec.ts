@@ -61,3 +61,33 @@ test("an override that ends before it starts is refused and says why", async ({ 
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(card.getByText("Override", { exact: true })).toHaveCount(0);
 });
+
+test("weekday hours can be changed to overnight coverage and cleared", async ({ page }) => {
+  const name = uniq("hours");
+  await signedIn(page, "/app/oncall/");
+  await page.getByRole("button", { name: "New schedule" }).click();
+  await page.getByLabel("Name").fill(name);
+  await page.getByRole("button", { name: "Create" }).click();
+  const card = page.getByRole("listitem").filter({ hasText: name });
+  await card.getByRole("button", { name: "Add rotation" }).click();
+  await page.getByRole("checkbox").first().check();
+  await page.getByRole("button", { name: "Add window" }).click();
+  await page.getByLabel("Rotation time zone").fill("Europe/Rome");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(card.getByText(/^Uncovered/).first()).toBeVisible();
+  const edit = card.getByRole("button", { name: /Edit hours/ });
+  await edit.click();
+  await expect(page.getByLabel("Rotation time zone")).toHaveValue("Europe/Rome");
+  await page.getByLabel("Starts", { exact: true }).fill("22:00");
+  await page.getByLabel("Ends", { exact: true }).fill("06:00");
+  await expect(page.getByText("Ends the following day.")).toBeVisible();
+  await page.getByRole("button", { name: "Save hours" }).click();
+  await expect(page.getByText("Rotation hours saved")).toBeVisible();
+  await page.reload();
+  await edit.click();
+  await expect(page.getByLabel("Ends", { exact: true })).toHaveValue("06:00");
+  await page.getByRole("button", { name: "Remove window" }).click();
+  await page.getByRole("button", { name: "Save hours" }).click();
+  await expect(page.getByText("Rotation hours saved")).toBeVisible();
+  await expect(card.getByText(/^Uncovered/)).toHaveCount(0);
+});

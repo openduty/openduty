@@ -86,6 +86,9 @@ func ParseGrafanaOnCall(data []byte) (*Model, error) {
 				m.warnf("schedule %q: shift %s is missing from the bundle", s.Name, id)
 				continue
 			}
+			if sh.TimeZone == "" {
+				sh.TimeZone = sc.TZ
+			}
 			l, warn := grafanaLayer(sh)
 			if warn != "" {
 				m.warnf("schedule %q shift %q: %s", s.Name, sh.Name, warn)
@@ -191,12 +194,5 @@ func grafanaLayer(sh gShift) (*Layer, string) {
 	if l.Kind == "" {
 		l.Kind, l.ShiftLength = "custom", period
 	}
-	warn := ""
-	if d := time.Duration(sh.Duration) * time.Second; d != 0 && d < period {
-		warn = fmt.Sprintf("covers only %s of each %s period; OpenDuty layers cover the whole period, so the dry-run diff will show the gap", d, period)
-	}
-	if len(sh.ByDay) > 0 {
-		warn = "weekday restrictions are not supported; the dry-run diff will show the difference"
-	}
-	return l, warn
+	return grafanaWindows(sh, l, period)
 }

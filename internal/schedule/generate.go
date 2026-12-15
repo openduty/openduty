@@ -13,6 +13,8 @@ import (
 // Layer is one rotation. Where layers overlap, the higher Index wins.
 type Layer struct {
 	Index       int
+	Windows     []Window
+	Timezone    string
 	Kind        string        // daily | weekly | custom
 	ShiftLength time.Duration // custom only
 	Anchor      time.Time     // start of the first shift
@@ -40,6 +42,13 @@ type interval struct {
 
 // layerShifts returns the layer's shifts overlapping [from, to).
 func layerShifts(l Layer, loc *time.Location, from, to time.Time) ([]interval, error) {
+	if l.Timezone != "" {
+		zone, err := time.LoadLocation(l.Timezone)
+		if err != nil || l.Timezone == "Local" {
+			return nil, fmt.Errorf("invalid layer timezone %q", l.Timezone)
+		}
+		loc = zone
+	}
 	if len(l.Users) == 0 {
 		return nil, nil
 	}
@@ -85,7 +94,7 @@ func layerShifts(l Layer, loc *time.Location, from, to time.Time) ([]interval, e
 			out = append(out, interval{user: l.Users[k%len(l.Users)], start: s.UTC(), end: e.UTC(), prio: l.Index})
 		}
 	}
-	return out, nil
+	return restrict(out, l.Windows, loc, from, to)
 }
 
 // Generate computes the shifts covering [from, to). Overrides take precedence

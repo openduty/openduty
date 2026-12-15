@@ -30,14 +30,14 @@ const RegenerateKind = "shift_regen"
 // it was) and the rest of the timeline is regenerated.
 func Regenerate(ctx context.Context, tx tenancy.TenantTx, scheduleID string, now time.Time) error {
 	var tz string
-	if err := tx.QueryRow(ctx, `SELECT timezone FROM schedule WHERE id = $1::uuid`, scheduleID).Scan(&tz); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT timezone FROM schedule WHERE id = $1::uuid FOR NO KEY UPDATE`, scheduleID).Scan(&tz); err != nil {
 		return err
 	}
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
 		return fmt.Errorf("schedule timezone %q: %w", tz, err)
 	}
-	rows, err := tx.Query(ctx, `SELECT layer_index, rotation_kind, coalesce(shift_length_seconds,0), handoff_at_utc, users_json
+	rows, err := tx.Query(ctx, `SELECT layer_index, rotation_kind, coalesce(shift_length_seconds,0), handoff_at_utc, users_json, windows, timezone
 	                              FROM schedule_layer WHERE schedule_id = $1::uuid ORDER BY layer_index`, scheduleID)
 	if err != nil {
 		return err
@@ -47,7 +47,7 @@ func Regenerate(ctx context.Context, tx tenancy.TenantTx, scheduleID string, now
 		var l Layer
 		var secs int
 		var users []byte
-		if err := rows.Scan(&l.Index, &l.Kind, &secs, &l.Anchor, &users); err != nil {
+		if err := rows.Scan(&l.Index, &l.Kind, &secs, &l.Anchor, &users, &l.Windows, &l.Timezone); err != nil {
 			rows.Close()
 			return err
 		}

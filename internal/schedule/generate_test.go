@@ -131,3 +131,44 @@ func TestSegmentsAreContiguousWithoutOverlap(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalCoverage(t *testing.T) {
+	l := Layer{Index: 1, Kind: "daily", Anchor: ts("2026-01-01T00:00:00Z"), Users: []string{"night"}, Timezone: "America/New_York", Windows: []Window{{Days: []int{5}, Start: "22:00", End: "06:00"}}}
+	from := ts("2026-01-10T02:00:00Z")
+	to := from.Add(12 * time.Hour)
+	base := Layer{Kind: "weekly", Anchor: from, Users: []string{"base"}}
+	got, err := Generate(time.UTC, []Layer{base, l}, []Override{{UserID: "cover", Start: from.Add(2 * time.Hour), End: from.Add(3 * time.Hour)}}, from, to)
+	if err != nil || len(got) != 5 {
+		t.Fatal(got, err)
+	}
+	for i, user := range []string{"base", "night", "cover", "night", "base"} {
+		if got[i].UserID != user || !got[i].Start.Equal(from.Add(time.Duration([]int{0, 1, 2, 3, 9}[i])*time.Hour)) {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestWindowDSTAndOverlaps(t *testing.T) {
+	for _, tc := range []struct {
+		day, start, end string
+		count           int
+		total           time.Duration
+	}{
+		{"2026-03-08", "01:00", "04:00", 1, 2 * time.Hour},
+		{"2026-03-08", "02:00", "02:30", 0, 0},
+		{"2026-11-01", "01:15", "01:45", 2, time.Hour},
+		{"2026-11-01", "00:00", "00:00", 1, 25 * time.Hour},
+	} {
+		from := ts(tc.day + "T00:00:00Z")
+		w := Window{Days: []int{7}, Start: tc.start, End: tc.end}
+		l := Layer{Kind: "weekly", Anchor: from, Users: []string{"a"}, Timezone: "America/New_York", Windows: []Window{w, w}}
+		got, err := Generate(time.UTC, []Layer{l}, nil, from, from.Add(36*time.Hour))
+		var total time.Duration
+		for _, g := range got {
+			total += g.End.Sub(g.Start)
+		}
+		if err != nil || len(got) != tc.count || total != tc.total {
+			t.Fatal(tc, got, err)
+		}
+	}
+}

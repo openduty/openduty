@@ -38,8 +38,10 @@ and `GET /v2/integrations` (add `escalation`: the escalation it routes to).
 | user / schedule recipient | user / schedule target |
 | integration | service with its own ingest token |
 
-Team recipients, time restrictions and other participant types are not
-supported: they produce a warning, and the on-call diff shows any effect.
+Daily and weekday-based [time restrictions](https://docs.opsgenie.com/docs/schedule-api)
+become [rotation windows](oncall.md#rotation-hours), including spans across midnight.
+The importer skips rotations with malformed restrictions and warns about unsupported
+participants such as teams. Review warnings and the timeline diff before cutover.
 
 ```sh
 openduty import --source opsgenie --file bundle.json --dry-run

@@ -78,9 +78,6 @@ func ParseOpsgenie(data []byte) (*Model, error) {
 			sc.Expected = append(sc.Expected, Shift{Email: t.User, Start: t.Start, End: t.End})
 		}
 		for _, r := range s.Rotations {
-			if r.TimeRestriction != nil && string(*r.TimeRestriction) != "null" {
-				m.warnf("schedule %q rotation %q has a time restriction; OpenDuty layers cover the whole period, so the dry-run diff will show the difference", s.Name, r.Name)
-			}
 			var users []string
 			for _, p := range r.Participants {
 				if p.Type != "user" {
@@ -110,6 +107,14 @@ func ParseOpsgenie(data []byte) (*Model, error) {
 			default:
 				m.warnf("schedule %q rotation %q: type %q is not supported", s.Name, r.Name, r.Type)
 				continue
+			}
+			if r.TimeRestriction != nil {
+				windows, err := opsWindows(*r.TimeRestriction)
+				if err != nil {
+					m.warnf("schedule %q rotation %q skipped due to invalid time restriction (%v)", s.Name, r.Name, err)
+					continue
+				}
+				l.Windows = windows
 			}
 			sc.Layers = append(sc.Layers, l)
 		}

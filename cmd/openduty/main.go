@@ -470,7 +470,7 @@ func handlers(engine *incident.Engine, store *tenancy.Store) map[string]timerq.H
 	if api := slackRoomAPI(); api != nil {
 		h[slackroom.TimerKind] = slackroom.Handler(slackroom.Config{API: api, BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080")})
 	}
-	for _, kind := range []string{checks.TimerMaintenance, github.TimerEvidence, incident.TimerEnrich, reliability.TimerKind, schedule.ReminderKind} {
+	for _, kind := range []string{checks.TimerMaintenance, schedule.RegenerateKind, github.TimerEvidence, incident.TimerEnrich, reliability.TimerKind, schedule.ReminderKind} {
 		if handler := h[kind]; handler != nil {
 			h[kind] = timerq.WithRenewal(handler, 10*time.Minute)
 		}

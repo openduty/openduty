@@ -1,7 +1,32 @@
 # On-call: overrides, shift swaps, calendar and reminders
 
 The **On-call** page shows, for every schedule, who is on call now and the next 14 days of shifts.
-Four tools build on it.
+
+## Rotation hours
+
+Choose **Add rotation** to create a layer or **Edit hours** to change an existing layer. Leave the hours empty for continuous coverage. **Add window** starts with weekdays from 09:00 to 17:00. Select the days on which the window starts. A Friday window from 22:00 to 06:00 includes Saturday morning. Equal times cover a full local day.
+
+The first handoff uses the time zone of your device. Each rotation can use an IANA zone such as `America/New_York` for subsequent daily or weekly handoffs and coverage windows. A blank zone inherits the schedule zone. During a clock change, skipped minutes have no coverage and repeated minutes are covered on both passes.
+
+The rotation keeps advancing even outside its windows. For example, a two-person daily rotation still changes hands on Saturday and Sunday when only weekdays are selected. Overlapping windows on a layer combine. Later layers win where they overlap earlier layers. Overrides take precedence over all layers.
+
+For follow-the-sun coverage, add one layer per region, each with its local time zone and hours. Review **Next 14 days** after saving. It marks gaps between shifts as uncovered. At those times the schedule has nobody to page. Include another escalation target for coverage gaps. Reminders use the resulting shifts.
+
+### API
+
+Send the following fields with a new layer, or replace its hours with `PUT /api/v1/schedules/{id}/layers/{index}/windows`. Read the zero-based indices and current hours with `GET /api/v1/schedules/{id}/layers`. Use an empty windows array to restore continuous coverage. An omitted or empty timezone on replacement resets the layer to the schedule zone.
+
+```json
+{
+  "timezone": "Europe/Rome",
+  "windows": [
+    {"days": [1, 2, 3, 4, 5], "start": "09:00", "end": "17:00"},
+    {"days": [6], "start": "10:00", "end": "12:00"}
+  ]
+}
+```
+
+Monday is 1 and Sunday is 7. A layer accepts up to 64 windows with minute precision. The start is inclusive and the end exclusive. Existing layers retain continuous coverage after migration 0066.
 
 ## Overrides (administrators)
 

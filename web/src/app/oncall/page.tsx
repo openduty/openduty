@@ -7,6 +7,7 @@ import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, M
 import { api, fetcher } from "@/lib/api";
 import type { Member, Override, Schedule, Shift, Swap } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { RotationHours, HoursFields, type Hours } from "./hours";
 import { fullTime } from "@/lib/format";
 
 interface OnCall { user: { id: string; name: string; email: string } | null }
@@ -46,6 +47,7 @@ export default function OnCall() {
                 <Upcoming s={s} />
                 <div className="flex flex-wrap gap-2 px-4 pb-3">
                   {me.can.manage && <Button variant="ghost" size="sm" onClick={() => setLayerFor(s)}>Add rotation</Button>}
+                  {me.can.manage && <RotationHours schedule={s} />}
                   {me.can.manage && <Button variant="ghost" size="sm" onClick={() => setOverrideFor(s)}>Add override</Button>}
                   {me.can.respond && <Button variant="ghost" size="sm" onClick={() => setSwapFor(s)}><ArrowLeftRight className="h-4 w-4" />Swap my shift</Button>}
                 </div>
@@ -55,7 +57,7 @@ export default function OnCall() {
         )}
       </Card>
       <NewSchedule open={open} onClose={() => setOpen(false)} onDone={() => { setOpen(false); mutate(); }} />
-      <AddLayer schedule={layerFor} onClose={() => setLayerFor(null)} />
+      <AddLayer key={layerFor?.id} schedule={layerFor} onClose={() => setLayerFor(null)} />
       <AddOverride schedule={overrideFor} onClose={() => setOverrideFor(null)} />
       <SwapShift schedule={swapFor} onClose={() => setSwapFor(null)} />
     </>
@@ -81,6 +83,9 @@ function Upcoming({ s }: { s: Schedule }) {
         <ul className="space-y-1 text-sm">
           {rows.map((r, i) => (
             <li key={i} className="flex flex-wrap items-center gap-2">
+              {i > 0 && Date.parse(rows[i - 1].ends_at) < Date.parse(r.starts_at) && (
+                <span className="w-full text-amber-800 dark:text-amber-300">Uncovered {range(rows[i - 1].ends_at, r.starts_at)}</span>
+              )}
               <span className={r.user_id === me.user.id ? "font-medium" : ""}>{r.user_name || "Unknown"}{r.user_id === me.user.id ? " (you)" : ""}</span>
               <span className="text-slate-500">{range(r.starts_at, r.ends_at)}</span>
               {r.source === "override" && <Badge tone="amber">Override</Badge>}
@@ -249,20 +254,22 @@ function AddLayer({ schedule, onClose }: { schedule: Schedule | null; onClose: (
   const toast = useToast();
   const [kind, setKind] = useState("weekly");
   const [users, setUsers] = useState<string[]>([]);
-  const [handoff, setHandoff] = useState(() => new Date().toISOString().slice(0, 16));
+  const [handoff, setHandoff] = useState(() => toLocalInput(new Date()));
+  const [hours, setHours] = useState<Hours>({ windows: [], timezone: "" });
   const [err, setErr] = useState<unknown>(null);
   return (
     <Modal open={!!schedule} onClose={onClose} title={`Add rotation to ${schedule?.name ?? ""}`}>
       <form className="space-y-4" onSubmit={async (e) => {
         e.preventDefault(); setErr(null);
         try {
-          await api("POST", `/schedules/${schedule!.id}/layers`, { rotation_kind: kind, handoff_at: new Date(handoff).toISOString(), users, ...(kind === "custom" ? { shift_length_seconds: 12 * 3600 } : {}) });
-          toast("Rotation added"); setUsers([]); mutate(`/schedules/${schedule!.id}/shifts`); mutate(`/oncall?schedule=${schedule!.id}`); onClose();
+          await api("POST", `/schedules/${schedule!.id}/layers`, { ...hours, rotation_kind: kind, handoff_at: new Date(handoff).toISOString(), users, ...(kind === "custom" ? { shift_length_seconds: 12 * 3600 } : {}) });
+          toast("Rotation added"); mutate(`/schedules/${schedule!.id}/layers`); setUsers([]); mutate(`/schedules/${schedule!.id}/shifts`); mutate(`/oncall?schedule=${schedule!.id}`); onClose();
         } catch (x) { setErr(x); }
       }}>
         {err !== null && <ErrorNote error={err} />}
         <Field label="Rotation">{(id) => <Select id={id} value={kind} onChange={(e) => setKind(e.target.value)}><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Every 12 hours</option></Select>}</Field>
-        <Field label="First handoff">{(id) => <Input id={id} type="datetime-local" required value={handoff} onChange={(e) => setHandoff(e.target.value)} />}</Field>
+        <Field label="First handoff (your local time)">{(id) => <Input id={id} type="datetime-local" required value={handoff} onChange={(e) => setHandoff(e.target.value)} />}</Field>
+        <HoursFields value={hours} change={setHours} zone={schedule?.timezone ?? "UTC"} />
         <fieldset>
           <legend className="mb-1 text-sm font-medium">People, in order</legend>
           <div className="space-y-1">
@@ -274,7 +281,7 @@ function AddLayer({ schedule, onClose }: { schedule: Schedule | null; onClose: (
             ))}
           </div>
         </fieldset>
-        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" disabled={users.length === 0}>Add</Button></div>
+        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" disabled={users.length === 0 || hours.windows.some(w => !w.days.length)}>Add</Button></div>
       </form>
     </Modal>
   );

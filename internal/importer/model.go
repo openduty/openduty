@@ -20,6 +20,8 @@ import (
 type User struct{ ExtID, Name, Email, TZ string }
 
 type Layer struct {
+	Windows     []schedule.Window
+	Timezone    string
 	Kind        string // daily | weekly | custom
 	ShiftLength time.Duration
 	Anchor      time.Time
@@ -149,6 +151,9 @@ func Apply(ctx context.Context, st *tenancy.Store, orgID string, m *Model, mintT
 			}
 			schedIDs[s.ExtID] = id
 			for i, l := range s.Layers {
+				if l.Windows == nil {
+					l.Windows = []schedule.Window{}
+				}
 				var us []string
 				for _, e := range l.Users {
 					if uid, ok := userIDs[e]; ok {
@@ -159,8 +164,8 @@ func Apply(ctx context.Context, st *tenancy.Store, orgID string, m *Model, mintT
 					sum.Skipped = append(sum.Skipped, fmt.Sprintf("schedule %s layer %d: no importable users", s.Name, i))
 					continue
 				}
-				if _, err := tx.Exec(ctx, `INSERT INTO schedule_layer (org_id, schedule_id, layer_index, rotation_kind, shift_length_seconds, handoff_at_utc, users_json)
-				    VALUES ($1::uuid,$2::uuid,$3,$4,nullif($5,0),$6,$7::jsonb)`, orgID, id, i, l.Kind, int(l.ShiftLength.Seconds()), l.Anchor.UTC(), jsonList(us)); err != nil {
+				if _, err := tx.Exec(ctx, `INSERT INTO schedule_layer (org_id, schedule_id, layer_index, rotation_kind, shift_length_seconds, handoff_at_utc, users_json, windows, timezone)
+				    VALUES ($1::uuid,$2::uuid,$3,$4,nullif($5,0),$6,$7::jsonb,$8::jsonb,$9)`, orgID, id, i, l.Kind, int(l.ShiftLength.Seconds()), l.Anchor.UTC(), jsonList(us), l.Windows, l.Timezone); err != nil {
 					return fmt.Errorf("schedule %q layer %d: %w", s.Name, i, err)
 				}
 			}
@@ -168,6 +173,11 @@ func Apply(ctx context.Context, st *tenancy.Store, orgID string, m *Model, mintT
 				return fmt.Errorf("schedule %q: %w", s.Name, err)
 			}
 			sum.Schedules++
+		}
+		if len(m.Schedules) > 0 {
+			if err := schedule.EnsureNightlyJob(ctx, tx); err != nil {
+				return err
+			}
 		}
 		polIDs := map[string]string{}
 		for _, p := range m.Policies {
@@ -289,7 +299,7 @@ func Diff(m *Model, from time.Time, days int, step time.Duration) ([]Mismatch, e
 		}
 		var layers []schedule.Layer
 		for i, l := range s.Layers {
-			layers = append(layers, schedule.Layer{Index: i, Kind: l.Kind, ShiftLength: l.ShiftLength, Anchor: l.Anchor, Users: l.Users})
+			layers = append(layers, schedule.Layer{Index: i, Kind: l.Kind, ShiftLength: l.ShiftLength, Anchor: l.Anchor, Users: l.Users, Windows: l.Windows, Timezone: l.Timezone})
 		}
 		segs, err := schedule.Generate(loc, layers, nil, from, to)
 		if err != nil {
