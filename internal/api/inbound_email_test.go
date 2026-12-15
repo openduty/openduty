@@ -12,7 +12,9 @@ func TestInboundEmail(t *testing.T) {
 	const secret = "0123456789abcdef0123456789abcdef"
 	a, b := newEnv(t), newEnv(t)
 	path := "/api/v1/services/" + a.svc + "/email-address"
-	a.call("POST", hook, "", nil, 503, nil)
+	a.call("POST", hook, "", nil, 401, nil)
+	a.s.EmailBridgeSecret = secret
+	a.call("POST", hook, secret, nil, 503, nil)
 	issue := func(e *env) string {
 		e.s.EmailDomain = "alerts.example.org"
 		e.s.EmailBridgeSecret = secret

@@ -17,18 +17,20 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
+const minBridgeSecretBytes = 32
+
 var emailDomain = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 var emailAlias = regexp.MustCompile(`(?i)odmail-[a-f0-9]{48}`)
 
-func (s *Server) emailEnabled() bool {
-	return len(s.EmailBridgeSecret) >= 32 && len(s.EmailDomain) <= 198 && emailDomain.MatchString(s.EmailDomain)
+func (s *Server) validEmailDomain() bool {
+	return len(s.EmailDomain) <= 198 && emailDomain.MatchString(s.EmailDomain)
 }
 
 func (s *Server) serviceEmailAddress(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
 	var hash []byte
 	var address string
 	if r.Method == http.MethodPost {
-		if !s.emailEnabled() {
+		if len(s.EmailBridgeSecret) < minBridgeSecretBytes || !s.validEmailDomain() {
 			return nil, 0, apiError{503, "inbound email disabled"}
 		}
 		address = newToken("odmail-") + "@" + s.EmailDomain
@@ -48,12 +50,12 @@ func (s *Server) serviceEmailAddress(ctx context.Context, tx tenancy.TenantTx, _
 }
 
 func (s *Server) handleInboundEmail(w http.ResponseWriter, r *http.Request) {
-	if !s.emailEnabled() {
-		httpErr(w, 503, "inbound email disabled")
+	if len(s.EmailBridgeSecret) < minBridgeSecretBytes || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.EmailBridgeSecret)) != 1 {
+		httpErr(w, 401, "invalid bridge credentials")
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.EmailBridgeSecret)) != 1 {
-		httpErr(w, 401, "invalid bridge credentials")
+	if !s.validEmailDomain() {
+		httpErr(w, 503, "inbound email disabled")
 		return
 	}
 	var msg struct {
