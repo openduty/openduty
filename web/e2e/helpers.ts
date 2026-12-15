@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { ADMIN } from "./api";
+import { ADMIN, admin } from "./api";
 
 export async function signIn(page: Page, next?: string) {
   await page.goto(next ? `/app/login/?next=${encodeURIComponent(next)}` : "/app/login/");
@@ -8,10 +8,13 @@ export async function signIn(page: Page, next?: string) {
   await page.getByRole("button", { name: "Sign in" }).click();
 }
 
+/**
+ * Opens a page already signed in. Only the sign-in specs drive the form: everywhere else the session comes from the
+ * API, so a click that lands before the page has hydrated cannot make an unrelated test fail.
+ */
 export async function signedIn(page: Page, path = "/app/incidents/") {
-  await signIn(page);
-  // Wait for the session to be stored: leaving the sign-in screen is what proves it (WebKit is slow to get there).
-  await page.waitForURL((u) => !u.pathname.includes("/login"), { timeout: 15_000 });
+  const token = await admin();
+  await page.addInitScript((t) => window.sessionStorage.setItem("od.token", t), token);
   await page.goto(path);
 }
 
