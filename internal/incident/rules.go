@@ -3,6 +3,7 @@ package incident
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/openduty/openduty/internal/alertrule"
@@ -19,7 +20,7 @@ const StatusFiltered = "filtered"
 // judged by the database clock, so an expired rule comes back disabled.
 func LoadRules(ctx context.Context, tx tenancy.TenantTx, serviceID string) ([]alertrule.Rule, error) {
 	rows, err := tx.Query(ctx, `SELECT id::text, service_id::text, name, position, enabled, conditions_json, action,
-	        coalesce(route_service_id::text,''), coalesce(set_urgency,''), coalesce(set_severity,''), group_by_json,
+	        coalesce(route_service_id::text,''), coalesce(set_urgency,''), coalesce(set_severity,''), group_by_json, group_window_seconds,
 	        CASE WHEN expires_at IS NOT NULL AND expires_at <= now() THEN false ELSE enabled END, expires_at
 	   FROM alert_rule WHERE service_id = $1::uuid ORDER BY position, created_at, id`, serviceID)
 	if err != nil {
@@ -32,7 +33,7 @@ func LoadRules(ctx context.Context, tx tenancy.TenantTx, serviceID string) ([]al
 		var cond, grp []byte
 		var live bool
 		if err := rows.Scan(&r.ID, &r.ServiceID, &r.Name, &r.Position, &r.Enabled, &cond, &r.Action,
-			&r.RouteServiceID, &r.SetUrgency, &r.SetSeverity, &grp, &live, &r.ExpiresAt); err != nil {
+			&r.RouteServiceID, &r.SetUrgency, &r.SetSeverity, &grp, &r.GroupWindowSeconds, &live, &r.ExpiresAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(cond, &r.Conditions)
@@ -89,16 +90,39 @@ func (e *Engine) Ingest(ctx context.Context, tx tenancy.TenantTx, serviceID stri
 		target = rule.RouteServiceID
 	}
 	var gfp []byte
+	var start time.Time
 	if len(rule.GroupBy) > 0 {
-		gfp = Fingerprint(target, "group:"+rule.ID, rule.GroupKey(view))
+		var now time.Time
+		if rule.GroupWindowSeconds > 0 {
+			if err := tx.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&now); err != nil {
+				return Result{}, err
+			}
+		}
+		gfp, start = groupFingerprint(target, rule, view, now)
 	}
 	res, err := e.ingest(ctx, tx, target, a, gfp != nil, gfp)
-	if err == nil && res.IncidentID != "" && res.Status == "triggered" {
-		err = addEvent(ctx, tx, res.IncidentID, "rule_applied", "system", map[string]any{
+	if err == nil && res.IncidentID != "" && (res.Status == "triggered" || res.Status == "held") {
+		detail := map[string]any{
 			"rule_id": rule.ID, "rule": rule.Name, "routed_from": routedFrom(serviceID, target),
-			"urgency": rule.SetUrgency, "severity": rule.SetSeverity, "grouped": gfp != nil})
+			"urgency": rule.SetUrgency, "severity": rule.SetSeverity, "grouped": gfp != nil}
+		if !start.IsZero() {
+			detail["group_window_seconds"] = rule.GroupWindowSeconds
+			detail["group_window_start"] = start
+			detail["group_window_end"] = start.Add(time.Duration(rule.GroupWindowSeconds) * time.Second)
+		}
+		err = addEvent(ctx, tx, res.IncidentID, "rule_applied", "system", detail)
 	}
 	return res, err
+}
+
+func groupFingerprint(target string, rule *alertrule.Rule, view alertrule.Alert, now time.Time) ([]byte, time.Time) {
+	scope := "group:" + rule.ID
+	var start time.Time
+	if seconds := int64(rule.GroupWindowSeconds); seconds > 0 {
+		start = time.Unix(now.Unix()/seconds*seconds, 0).UTC()
+		scope += fmt.Sprintf(":%d:%d", seconds, start.Unix())
+	}
+	return Fingerprint(target, scope, rule.GroupKey(view)), start
 }
 
 func routedFrom(from, to string) any {

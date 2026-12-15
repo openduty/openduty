@@ -117,7 +117,7 @@ export type MaintenanceWindow = {
 export type RuleCondition = { field: string; op: "eq" | "ne" | "contains" | "not_contains" | "regex" | "exists"; value?: string };
 export type AlertRule = {
   id: string; service_id: string; name: string; position: number; enabled: boolean; conditions: RuleCondition[];
-  action: "suppress" | "apply"; route_service_id: string; set_urgency: string; set_severity: string; group_by: string[];
+  action: "suppress" | "apply"; route_service_id: string; set_urgency: string; set_severity: string; group_by: string[]; group_window_seconds: number;
   expires_at: string | null; expired: boolean;
 };
 

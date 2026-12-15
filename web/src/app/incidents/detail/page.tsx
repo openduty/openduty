@@ -319,6 +319,11 @@ function Detail() {
                 <div className="min-w-0">
                   <p className="text-sm font-medium">{eventLabel[e.kind] ?? e.kind}{e.actor && <span className="font-normal text-slate-500"> · {e.actor}{e.actor.startsWith("agent:") && " (automation)"}</span>}</p>
                   <p className="text-xs text-slate-500" title={fullTime(e.ts)}>{timeAgo(e.ts)}</p>
+                  {e.kind === "rule_applied" && e.detail?.grouped === true && (
+                    <p className="mt-1 text-sm">Grouping window: {typeof e.detail.group_window_seconds === "number"
+                      ? `${e.detail.group_window_seconds}s · ${fullTime(String(e.detail.group_window_start))} to ${fullTime(String(e.detail.group_window_end))} (exclusive)`
+                      : "until resolved"}</p>
+                  )}
                   {e.kind === "changes_nearby" && Array.isArray((e.detail as { changes?: unknown }).changes) ? (
                     <ul className="mt-1 space-y-0.5 text-sm">
                       {((e.detail as { changes: { title: string; kind: string; minutes_before: number }[] }).changes).map((c, k) => (

@@ -53,6 +53,15 @@ When a rule changes an incident, its timeline gets a `rule_applied` event naming
 
 ### Grouping: what to know
 
+- Leave the window blank (API `group_window_seconds: 0`) to group until resolution.
+  Set 1–604800 whole seconds for fixed intervals counted from the Unix epoch in UTC.
+  With 300 seconds, arrivals from 12:00 up to but excluding 12:05 share a window.
+  Exactly 12:05 starts a new one, even if the previous incident remains open.
+  Late alerts use database receipt time regardless of payload timestamps.
+- Acknowledgements and member clears target only the current window and are ignored
+  if it has no open incident. Expiry of a window never closes an incident.
+  Changing the duration changes the group key. Clearing `group_by` resets the duration.
+
 - The incident is titled by the **first** alert; later ones appear in the timeline as appended alerts.
 - **A grouped incident never auto-resolves.** One member clearing says nothing about the others,
   so a resolve from a member is recorded and a person resolves the incident.

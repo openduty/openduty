@@ -20,22 +20,23 @@ func (s *Server) alertRuleRoutes(mux *routeMux) {
 }
 
 type ruleIn struct {
-	ServiceID      *string                `json:"service_id"`
-	Name           *string                `json:"name"`
-	Enabled        *bool                  `json:"enabled"`
-	Position       *int                   `json:"position"`
-	Conditions     *[]alertrule.Condition `json:"conditions"`
-	Action         *string                `json:"action"`
-	RouteServiceID *string                `json:"route_service_id"`
-	SetUrgency     *string                `json:"set_urgency"`
-	SetSeverity    *string                `json:"set_severity"`
-	GroupBy        *[]string              `json:"group_by"`
-	ExpiresAt      *time.Time             `json:"expires_at"`
-	NeverExpires   bool                   `json:"never_expires"` // PATCH: clear expires_at
+	ServiceID          *string                `json:"service_id"`
+	Name               *string                `json:"name"`
+	Enabled            *bool                  `json:"enabled"`
+	Position           *int                   `json:"position"`
+	Conditions         *[]alertrule.Condition `json:"conditions"`
+	Action             *string                `json:"action"`
+	RouteServiceID     *string                `json:"route_service_id"`
+	SetUrgency         *string                `json:"set_urgency"`
+	SetSeverity        *string                `json:"set_severity"`
+	GroupWindowSeconds *int                   `json:"group_window_seconds"`
+	GroupBy            *[]string              `json:"group_by"`
+	ExpiresAt          *time.Time             `json:"expires_at"`
+	NeverExpires       bool                   `json:"never_expires"` // PATCH: clear expires_at
 }
 
 const ruleCols = `id::text, service_id::text, name, position, enabled, conditions_json, action,
-	coalesce(route_service_id::text,''), coalesce(set_urgency,''), coalesce(set_severity,''), group_by_json, expires_at`
+	coalesce(route_service_id::text,''), coalesce(set_urgency,''), coalesce(set_severity,''), group_by_json, group_window_seconds, expires_at`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -43,7 +44,7 @@ func scanRule(row scanner) (alertrule.Rule, error) {
 	var r alertrule.Rule
 	var cond, grp []byte
 	if err := row.Scan(&r.ID, &r.ServiceID, &r.Name, &r.Position, &r.Enabled, &cond, &r.Action,
-		&r.RouteServiceID, &r.SetUrgency, &r.SetSeverity, &grp, &r.ExpiresAt); err != nil {
+		&r.RouteServiceID, &r.SetUrgency, &r.SetSeverity, &grp, &r.GroupWindowSeconds, &r.ExpiresAt); err != nil {
 		return r, err
 	}
 	_ = json.Unmarshal(cond, &r.Conditions)
@@ -72,7 +73,7 @@ func (s *Server) listAlertRules(ctx context.Context, tx tenancy.TenantTx, _ stri
 		var rl alertrule.Rule
 		var cond, grp []byte
 		if err := rows.Scan(&rl.ID, &rl.ServiceID, &rl.Name, &rl.Position, &rl.Enabled, &cond, &rl.Action,
-			&rl.RouteServiceID, &rl.SetUrgency, &rl.SetSeverity, &grp, &rl.ExpiresAt, &now); err != nil {
+			&rl.RouteServiceID, &rl.SetUrgency, &rl.SetSeverity, &grp, &rl.GroupWindowSeconds, &rl.ExpiresAt, &now); err != nil {
 			return nil, 0, err
 		}
 		_ = json.Unmarshal(cond, &rl.Conditions)
@@ -85,7 +86,7 @@ func (s *Server) listAlertRules(ctx context.Context, tx tenancy.TenantTx, _ stri
 		}
 		out = append(out, map[string]any{"id": rl.ID, "service_id": rl.ServiceID, "name": rl.Name, "position": rl.Position,
 			"enabled": rl.Enabled, "conditions": rl.Conditions, "action": rl.Action, "route_service_id": rl.RouteServiceID,
-			"set_urgency": rl.SetUrgency, "set_severity": rl.SetSeverity, "group_by": rl.GroupBy, "expires_at": rl.ExpiresAt,
+			"set_urgency": rl.SetUrgency, "set_severity": rl.SetSeverity, "group_by": rl.GroupBy, "group_window_seconds": rl.GroupWindowSeconds, "expires_at": rl.ExpiresAt,
 			"expired": rl.ExpiresAt != nil && !rl.ExpiresAt.After(now)})
 	}
 	return map[string]any{"alert_rules": out}, http.StatusOK, rows.Err()
@@ -148,6 +149,12 @@ func applyRuleIn(rule *alertrule.Rule, in ruleIn) {
 	}
 	if in.GroupBy != nil {
 		rule.GroupBy = *in.GroupBy
+		if len(rule.GroupBy) == 0 {
+			rule.GroupWindowSeconds = 0
+		}
+	}
+	if in.GroupWindowSeconds != nil {
+		rule.GroupWindowSeconds = *in.GroupWindowSeconds
 	}
 	if in.ExpiresAt != nil {
 		rule.ExpiresAt = in.ExpiresAt
@@ -169,10 +176,10 @@ func insertRule(ctx context.Context, tx tenancy.TenantTx, rl alertrule.Rule, use
 	grp, _ := json.Marshal(append([]string{}, rl.GroupBy...))
 	var id string
 	err := tx.QueryRow(ctx, `INSERT INTO alert_rule (org_id, service_id, name, position, enabled, conditions_json, action,
-	      route_service_id, set_urgency, set_severity, group_by_json, expires_at, created_by)
-	    VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6::jsonb,$7,$8::uuid,$9,$10,$11::jsonb,$12,$13::uuid) RETURNING id::text`,
+	      route_service_id, set_urgency, set_severity, group_by_json, expires_at, created_by, group_window_seconds)
+	    VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6::jsonb,$7,$8::uuid,$9,$10,$11::jsonb,$12,$13::uuid,$14) RETURNING id::text`,
 		tx.OrgID(), rl.ServiceID, rl.Name, rl.Position, rl.Enabled, cond, rl.Action,
-		nilIfEmpty(rl.RouteServiceID), nilIfEmpty(rl.SetUrgency), nilIfEmpty(rl.SetSeverity), grp, rl.ExpiresAt, nilIfEmpty(userID)).Scan(&id)
+		nilIfEmpty(rl.RouteServiceID), nilIfEmpty(rl.SetUrgency), nilIfEmpty(rl.SetSeverity), grp, rl.ExpiresAt, nilIfEmpty(userID), rl.GroupWindowSeconds).Scan(&id)
 	return id, err
 }
 
@@ -199,9 +206,9 @@ func (s *Server) updateAlertRule(ctx context.Context, tx tenancy.TenantTx, _ str
 	cond, _ := json.Marshal(cur.Conditions)
 	grp, _ := json.Marshal(append([]string{}, cur.GroupBy...))
 	if _, err := tx.Exec(ctx, `UPDATE alert_rule SET name=$2, position=$3, enabled=$4, conditions_json=$5::jsonb, action=$6,
-	      route_service_id=$7::uuid, set_urgency=$8, set_severity=$9, group_by_json=$10::jsonb, expires_at=$11 WHERE id = $1::uuid`,
+	      route_service_id=$7::uuid, set_urgency=$8, set_severity=$9, group_by_json=$10::jsonb, expires_at=$11, group_window_seconds=$12 WHERE id = $1::uuid`,
 		id, cur.Name, cur.Position, cur.Enabled, cond, cur.Action, nilIfEmpty(cur.RouteServiceID),
-		nilIfEmpty(cur.SetUrgency), nilIfEmpty(cur.SetSeverity), grp, cur.ExpiresAt); err != nil {
+		nilIfEmpty(cur.SetUrgency), nilIfEmpty(cur.SetSeverity), grp, cur.ExpiresAt, cur.GroupWindowSeconds); err != nil {
 		return nil, 0, bad("could not update the rule (unknown service)")
 	}
 	return map[string]any{"status": "updated"}, http.StatusOK, nil

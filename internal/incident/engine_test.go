@@ -1,7 +1,9 @@
 package incident
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"sync"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/openduty/openduty/internal/alertrule"
 	"github.com/openduty/openduty/internal/db"
 	"github.com/openduty/openduty/internal/schedule"
 	"github.com/openduty/openduty/internal/tenancy"
@@ -266,8 +269,56 @@ func TestTriggerDedupAndGeneratedKey(t *testing.T) {
 	})
 }
 
+func TestGroupWindowBoundary(t *testing.T) {
+	rule := &alertrule.Rule{ID: "rule", GroupBy: []string{"$.cluster"}, GroupWindowSeconds: 300}
+	view := alertrule.Alert{}
+	boundary := time.Unix(600, 0).UTC()
+	before, _ := groupFingerprint("svc", rule, view, boundary.Add(-time.Nanosecond))
+	at, start := groupFingerprint("svc", rule, view, boundary)
+	after, _ := groupFingerprint("svc", rule, view, boundary.Add(299*time.Second))
+	if !start.Equal(boundary) || bytes.Equal(before, at) || !bytes.Equal(at, after) {
+		t.Fatal("expected half-open windows")
+	}
+	rule.GroupWindowSeconds = 0
+	legacy, _ := groupFingerprint("svc", rule, view, boundary)
+	if !bytes.Equal(legacy, Fingerprint("svc", "group:rule", rule.GroupKey(view))) {
+		t.Fatal("legacy fingerprint changed")
+	}
+}
+
 func TestConcurrentTriggersMakeOneIncident(t *testing.T) {
+	testConcurrentTriggers(t, setup(t, 0), false)
+}
+
+func TestConcurrentWindowedTriggers(t *testing.T) {
 	e := setup(t, 0)
+	ctx := context.Background()
+	var prior Result
+	e.in(func(tx tenancy.TenantTx) error {
+		rule := alertrule.Rule{GroupBy: []string{"$.cluster"}, GroupWindowSeconds: 604800}
+		err := tx.QueryRow(ctx, `INSERT INTO alert_rule(org_id,service_id,name,action,group_by_json,group_window_seconds)
+			VALUES ($1,$2,'cluster','apply','["$.cluster"]',$3) RETURNING id::text`, e.org, e.svc, rule.GroupWindowSeconds).Scan(&rule.ID)
+		if err != nil {
+			return err
+		}
+		fp, _ := groupFingerprint(e.svc, &rule, alertrule.Alert{}, time.Unix(946684800, 0))
+		prior, err = e.eng.ingest(ctx, tx, e.svc, AlertIn{Action: "trigger", DedupKey: "0", Summary: "old"}, true, fp)
+		return err
+	})
+	if r := e.trigger(AlertIn{Action: "resolve", DedupKey: "0"}); r.Status != "ignored" || r.IncidentID != "" {
+		t.Fatalf("clear reached expired window: %+v", r)
+	}
+	current := testConcurrentTriggers(t, e, true)
+	if current == prior.IncidentID || e.state(prior.IncidentID) != "triggered" {
+		t.Fatal("expected separate open windows")
+	}
+	e.in(func(tx tenancy.TenantTx) error { return e.eng.Resolve(ctx, tx, current, "", "test", "") })
+	if r := e.trigger(AlertIn{Action: "trigger", DedupKey: "0", Summary: "again"}); r.Status != "triggered" || r.IncidentID == current {
+		t.Fatalf("after manual resolution: %+v", r)
+	}
+}
+
+func testConcurrentTriggers(t *testing.T, e *env, windowed bool) string {
 	var wg sync.WaitGroup
 	ids := make([]string, 8)
 	for i := range ids {
@@ -275,7 +326,14 @@ func TestConcurrentTriggersMakeOneIncident(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			err := e.store.InTenant(context.Background(), e.org, "", func(tx tenancy.TenantTx) error {
-				r, err := e.eng.Ingest(context.Background(), tx, e.svc, AlertIn{Action: "trigger", Source: "api", DedupKey: "same", Summary: "x"})
+				a := AlertIn{Action: "trigger", Source: "api", DedupKey: "same", Summary: "x"}
+				if windowed {
+					a.DedupKey = fmt.Sprint(i)
+					if i%2 == 0 {
+						a.Payload = json.RawMessage(`{"timestamp":"2000-01-01T00:00:00Z"}`)
+					}
+				}
+				r, err := e.eng.Ingest(context.Background(), tx, e.svc, a)
 				ids[i] = r.IncidentID
 				return err
 			})
@@ -290,6 +348,7 @@ func TestConcurrentTriggersMakeOneIncident(t *testing.T) {
 			t.Fatalf("concurrent triggers produced different incidents: %v", ids)
 		}
 	}
+	return ids[0]
 }
 
 func TestResolveHonoursAutoResolve(t *testing.T) {

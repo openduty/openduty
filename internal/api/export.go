@@ -65,7 +65,7 @@ var exportSets = []exportSet{
 	{Name: "schedules", Table: "schedule", Cols: cols("id name timezone"), Order: "name, id"},
 	{Name: "schedule_layers", Table: "schedule_layer", Cols: cols("id schedule_id layer_index rotation_kind shift_length_seconds handoff_at_utc users_json windows timezone"), Order: "schedule_id, layer_index"},
 	{Name: "schedule_overrides", Table: "override", Cols: cols("id schedule_id user_id starts_at_utc ends_at_utc"), Order: "starts_at_utc, id"},
-	{Name: "alert_rules", Table: "alert_rule", Cols: cols("id service_id name position enabled conditions_json action route_service_id set_urgency set_severity group_by_json expires_at created_by created_at"), Order: "position, id"},
+	{Name: "alert_rules", Table: "alert_rule", Cols: cols("id service_id name position enabled conditions_json action route_service_id set_urgency set_severity group_by_json group_window_seconds expires_at created_by created_at"), Order: "position, id"},
 	{Name: "inbound_mappings", Table: "inbound_mapping", Cols: cols("id service_id name config_json created_at"), Order: "created_at, id"},
 	{Name: "github_routes", Table: "github_route", Cols: cols("id installation_id repo_pattern service_id created_at"), Order: "created_at, id"},
 	{Name: "maintenance_windows", Table: "maintenance_window", Cols: cols("id service_id name starts_at ends_at recurrence repeat_until timezone public_note cancelled_at created_by created_at"), Order: "starts_at, id"},

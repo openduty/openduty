@@ -311,3 +311,27 @@ func TestTwoGroupingRulesNeverMergeEvenWhenTheirGroupValuesMatch(t *testing.T) {
 		t.Fatalf("same cluster but different rules must be different incidents: %q %q", a, b)
 	}
 }
+
+func TestGroupingWindow(t *testing.T) {
+	e := newEnv(t)
+	e.ruleErr(ruleBody{"group_window_seconds": 30, "set_urgency": "high"}, "requires group_by")
+	for _, n := range []int{-1, 604801} {
+		e.ruleErr(ruleBody{"group_by": []string{"source"}, "group_window_seconds": n}, "group_window_seconds")
+	}
+	id := e.rule(ruleBody{"group_by": []string{"source"}, "group_window_seconds": 3600})
+	send := func(action string) (string, string) {
+		return e.send(e.svcTok, ruleBody{"action": action, "dedup_key": "pod", "summary": "down"})
+	}
+	_, first := send("trigger")
+	if st, rid := send("resolve"); st != "ignored" || rid != first {
+		t.Fatalf("member clear: %s %s", st, rid)
+	}
+	path := "/api/v1/alert-rules/" + id
+	e.call("PATCH", path, e.token, ruleBody{"group_window_seconds": 0}, 200, nil)
+	if st, _ := send("acknowledge"); st != "ignored" {
+		t.Fatal("ack crossed windows")
+	}
+	if st, second := send("trigger"); st != "triggered" || second == first || len(e.openIncidents()) != 2 {
+		t.Fatal("expected two open incidents")
+	}
+}
