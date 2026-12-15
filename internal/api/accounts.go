@@ -3,14 +3,18 @@ package api
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
 func (s *Server) accountRoutes(mux *routeMux) {
+	mux.HandleFunc("GET /api/v1/members/invites", s.with(tenancy.ActionManage, s.pendingInvites))
+	mux.HandleFunc("DELETE /api/v1/member-invites/{id}", s.with(tenancy.ActionManage, s.cancelInvite))
 	mux.HandleFunc("POST /api/v1/members/invites", s.with(tenancy.ActionManage, s.inviteMember))
 	mux.HandleFunc("POST /api/v1/auth/invite", s.acceptInvite)
 	mux.HandleFunc("POST /api/v1/auth/forgot-password", s.forgotPassword)
@@ -19,7 +23,10 @@ func (s *Server) accountRoutes(mux *routeMux) {
 }
 
 func (s *Server) inviteMember(ctx context.Context, tx tenancy.TenantTx, uid string, r *http.Request) (any, int, error) {
-	var in struct{ Email, Role string }
+	var in struct {
+		Email, Role string
+		Send        bool `json:"send_email"`
+	}
 	if decodeBody(r, &in) != nil {
 		return nil, 0, bad("enter an email and role")
 	}
@@ -29,9 +36,47 @@ func (s *Server) inviteMember(ctx context.Context, tx tenancy.TenantTx, uid stri
 	}
 	token := newToken("odi_")
 	digest := sha256.Sum256([]byte(token))
-	_, err := tx.Exec(ctx, `INSERT INTO member_invite(org_id,issuer,email,role,token_hash) VALUES($1,$2,$3,$4,$5)
- ON CONFLICT(org_id,email) DO UPDATE SET issuer=excluded.issuer,role=excluded.role,token_hash=excluded.token_hash,expires_at=excluded.expires_at`, tx.OrgID(), uid, email, in.Role, digest[:])
-	return map[string]string{"url": strings.TrimRight(s.BaseURL, "/") + "/app/account/#invite=" + token}, 201, err
+	var id string
+	if err := tx.QueryRow(ctx, `INSERT INTO member_invite(org_id,issuer,email,role,token_hash) VALUES($1,$2,$3,$4,$5)
+ ON CONFLICT(org_id,email) DO UPDATE SET id=excluded.id,issuer=excluded.issuer,role=excluded.role,token_hash=excluded.token_hash,expires_at=excluded.expires_at,delivery_token=NULL RETURNING id::text`, tx.OrgID(), uid, email, in.Role, digest[:]).Scan(&id); err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Audit(ctx, "user:"+uid, "member_invite.create", id, map[string]any{"role": in.Role, "email_delivery": in.Send}); err != nil {
+		return nil, 0, err
+	}
+	if in.Send {
+		blob, err := s.Store.SealOutbound("invite/"+tx.OrgID()+"/"+id, []byte(token), 48*time.Hour)
+		if err != nil {
+			return nil, 0, bad("set OPENDUTY_SIGNING_SECRET on core and notify")
+		}
+		if _, err := tx.Exec(ctx, `UPDATE member_invite SET delivery_token=$2 WHERE id=$1`, id, blob); err != nil {
+			return nil, 0, err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO notification(org_id,purpose,kind,urgency,idempotency_key,send_after,subject,message) VALUES($1,'member_invite','email','low',$2,now(),$3,'Invitation')`, tx.OrgID(), "invite:"+id, id)
+		return map[string]any{"id": id, "queued": true}, 201, err
+	}
+	return map[string]string{"id": id, "url": strings.TrimRight(s.BaseURL, "/") + "/app/account/#invite=" + token}, 201, nil
+}
+
+func (s *Server) pendingInvites(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var result json.RawMessage
+	err := tx.QueryRow(ctx, `SELECT coalesce(json_agg(t),'[]') FROM (SELECT i.id,i.email,i.role,i.expires_at,coalesce(n.state,'link') state FROM member_invite i LEFT JOIN notification n ON n.org_id=i.org_id AND n.idempotency_key='invite:'||i.id::text WHERE i.expires_at>now() ORDER BY i.email) t`).Scan(&result)
+	return map[string]any{"invites": result}, 200, err
+}
+func (s *Server) cancelInvite(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	id, err := validID(r, "invitation")
+	if err != nil {
+		return nil, 0, err
+	}
+	tag, err := tx.Exec(ctx, "DELETE FROM member_invite WHERE id=$1", id)
+	if err != nil {
+		return nil, 0, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, 0, notFound("invitation not found")
+	}
+	_, err = tx.Exec(ctx, `UPDATE notification SET state='cancelled' WHERE purpose='member_invite' AND subject=$1 AND state='pending'`, id)
+	return map[string]bool{"cancelled": true}, 200, err
 }
 
 func (s *Server) acceptInvite(w http.ResponseWriter, r *http.Request) {

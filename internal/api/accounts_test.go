@@ -12,6 +12,8 @@ import (
 
 func TestInviteAndRecovery(t *testing.T) {
 	e := newEnv(t)
+	// Keep persisted per-IP rate counters independent across test runs.
+	e.s.Signer.Secret = []byte(uniq("recovery"))
 	_, existing, member := e.newMember("viewer")
 	invite := func(email string) string {
 		var result struct{ URL string }

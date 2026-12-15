@@ -762,3 +762,39 @@ func TestTicketCookieIsHardened(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserSessionFromSingleSignOn(t *testing.T) {
+	e := newEnv(t)
+	s := newSSO(t, e, nil)
+	s.signIn("/api/v1/auth/oidc/start", func(c map[string]any, _ *oidctest.Grant) {
+		c["email"], c["sub"] = e.email, "sub-"+e.user
+	})
+	req, _ := http.NewRequest("POST", s.web+"/api/v1/auth/oidc/exchange", strings.NewReader("{}"))
+	req.Header.Set("X-OpenDuty-Web", "1")
+	res, err := s.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var body map[string]any
+	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&body) != nil || body["token"] != nil {
+		t.Fatal("unexpected ticket exchange response", res.StatusCode)
+	}
+	for _, cookie := range res.Cookies() {
+		if cookie.Name == "od_web" && cookie.HttpOnly && cookie.MaxAge > 0 && cookie.SameSite == http.SameSiteLaxMode {
+			req, _ = http.NewRequest("GET", s.web+"/api/v1/me", nil)
+			req.Header.Set("X-OpenDuty-Web", "1")
+			req.AddCookie(cookie)
+			me, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			me.Body.Close()
+			if me.StatusCode != 200 {
+				t.Fatal(me.StatusCode)
+			}
+			return
+		}
+	}
+	t.Fatal("missing persistent session")
+}

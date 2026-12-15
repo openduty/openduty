@@ -147,6 +147,8 @@ func (s *Server) restRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/incidents", s.with(tenancy.ActionRead, s.listIncidents))
 	mux.HandleFunc("GET /api/v1/incidents/{id}", s.with(tenancy.ActionRead, s.getIncident))
 	mux.HandleFunc("POST /api/v1/incidents/{id}/room/retry", s.with(tenancy.ActionRespond, s.retryIncidentRoom))
+	mux.HandleFunc("POST /api/v1/incidents/bulk", s.with(tenancy.ActionRespond, s.bulkIncidents))
+	mux.HandleFunc("POST /api/v1/incidents/{id}/route", s.with(tenancy.ActionRespond, s.routeIncident))
 	mux.HandleFunc("POST /api/v1/incidents/{id}/ack", s.with(tenancy.ActionRespond, s.ackIncident))
 	mux.HandleFunc("POST /api/v1/incidents/{id}/snooze", s.with(tenancy.ActionRespond, s.snoozeIncident))
 	mux.HandleFunc("POST /api/v1/incidents/{id}/resolve", s.with(tenancy.ActionRespond, s.resolveIncident))
@@ -518,7 +520,7 @@ func (s *Server) rotateServiceToken(ctx context.Context, tx tenancy.TenantTx, _ 
 func (s *Server) listPolicies(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
 	rows, err := tx.Query(ctx, `SELECT p.id::text, p.name, p.repeat_count,
 	    coalesce((SELECT json_agg(json_build_object('step_index', step_index, 'delay_seconds', delay_seconds,
-	        'target_kind', target_kind, 'target_id', target_id,'additional_targets',additional_targets) ORDER BY step_index)
+	        'target_kind', target_kind, 'target_id', target_id,'additional_targets',additional_targets,'routing',routing) ORDER BY step_index)
 	      FROM escalation_step s WHERE s.policy_id = p.id), '[]'::json) FROM escalation_policy p ORDER BY p.name`)
 	if err != nil {
 		return nil, 0, err

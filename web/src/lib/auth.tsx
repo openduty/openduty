@@ -4,7 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import useSWR, { mutate } from "swr";
-import { api, session, setUnauthorizedHandler } from "@/lib/api";
+import { api, ApiError, session, setUnauthorizedHandler } from "@/lib/api";
 import type { Me } from "@/lib/api";
 import { loginUrl } from "@/lib/signin";
 import { Spinner } from "@/components/ui";
@@ -79,7 +79,27 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   }, [router, path]);
 
   const { data: me, error } = useSWR<Me>(ready ? "/me" : null, async () => {
-    const current = await api<Me>("GET", "/me");
+    const url = new URL(window.location.href);
+    const linked = url.searchParams.get("org");
+    const fromPush = /\/incidents\/detail\/?$/.test(url.pathname) && linked &&
+      /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(linked);
+    // Validate the requested membership before changing this tab's org.
+    const org = fromPush ? linked : session.org;
+    let current: Me;
+    try {
+      current = await api<Me>("GET", "/me", undefined, org);
+    } catch (x) {
+      if (!(x instanceof ApiError) || x.status !== 403 || !org) throw x;
+      current = await api<Me>("GET", "/me", undefined, null);
+      const previous = session.org;
+      if (previous && previous !== current.org_id && current.orgs.some(o => o.id === previous)) {
+        current = await api<Me>("GET", "/me", undefined, previous);
+      }
+    }
+    if (fromPush && window.location.href === url.href) {
+      url.searchParams.delete("org");
+      window.history.replaceState(window.history.state, "", url);
+    }
     session.org = current.org_id;
     return current;
   }, { shouldRetryOnError: false });

@@ -14,6 +14,7 @@ export default function Team() {
   const toast = useToast();
   const { data, error, mutate } = useSWR<{ members: Member[] }>("/members", fetcher);
   const manage = me.can.manage;
+  const { data: pending, mutate: reloadInvites } = useSWR<{ invites: { id: string; email: string; role: Role; state: string }[] }>(manage ? "/members/invites" : null, fetcher);
   const [invite, setInvite] = useState("");
   // Administrators cannot touch owners, and cannot make new ones.
   const isOwner = me.role === "owner";
@@ -36,21 +37,34 @@ export default function Team() {
           e.preventDefault();
           setInvite("");
           try {
-            const result = await api<{ url: string }>("POST", "/members/invites", Object.fromEntries(new FormData(e.currentTarget)));
-            setInvite(result.url);
+            const send_email = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "email";
+            const result = await api<{ url?: string }>("POST", "/members/invites", { ...Object.fromEntries(new FormData(e.currentTarget)), send_email });
+            if (result.url) setInvite(result.url);
+            else toast("Invitation queued");
+            reloadInvites();
           } catch (x) { toast(x instanceof Error ? x.message : "Could not invite member", "err"); }
         }}>
           <h2 className="font-semibold">Invite member</h2>
           <div className="flex flex-wrap items-end gap-3">
             <Field label="Email">{id => <Input name="email" id={id} type="email" required />}</Field>
             <Field label="Role">{id => <Select id={id} name="role" defaultValue="responder">{roles.filter(r => r !== "owner").map(r => <option key={r}>{r}</option>)}</Select>}</Field>
-            <Button type="submit">Create invite link</Button>
+            <Button type="submit" variant="secondary">Create invite link</Button>
+            <Button type="submit" value="email">Email invitation</Button>
           </div>
           {invite && <>
             <p className="text-sm">Share privately with the invited person. This single-use link expires in 48 hours and replaces any earlier invitation for this address.</p>
             <CopyField value={invite} />
           </>}
         </form>
+        {pending?.invites.map(item => (
+          <div className="flex flex-wrap items-center gap-2 px-4 pb-3 text-sm" key={item.id}>
+            <span>{item.email} · {item.role} · {item.state}</span>
+            <Button variant="ghost" size="sm" onClick={() => act(async () => {
+              await api("DELETE", `/member-invites/${item.id}`);
+              setInvite(""); await reloadInvites();
+            }, "Invitation revoked")}>Revoke invitation</Button>
+          </div>
+        ))}
       </Card>}
       <Card>
         {error ? <div className="p-4"><ErrorNote error={error} /></div> : !data ? <Spinner /> : (

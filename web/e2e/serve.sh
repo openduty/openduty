@@ -49,6 +49,13 @@ done
 HASH='$argon2id$v=19$m=19456,t=2,p=1$MQ0H18Gq2TZ6Wv3Yk5M0ng$z/OETmMoF9IOf96FDqAON5CA2Yc1zZmLWmkabMohj9A' # e2e-password-123
 {
   printf '\\c %s\n' "$DB"
+  # Keep the multi-organization account outside the default team's fixtures.
+  cat <<SQL
+WITH o AS (INSERT INTO org(name,slug) VALUES ('North','north'),('South','south') RETURNING id),
+     u AS (INSERT INTO app_user(email,name) VALUES ('switch@e2e.test','Switcher') RETURNING id),
+     c AS (INSERT INTO app_user_credential(user_id,password_hash) SELECT id,'$HASH' FROM u)
+INSERT INTO membership(user_id,org_id,role) SELECT u.id,o.id,'viewer' FROM u CROSS JOIN o;
+SQL
   for role in viewer responder admin target-chromium target-firefox target-webkit twofa-chromium twofa-firefox twofa-webkit tg-chromium tg-firefox tg-webkit; do
     level=$role; case $role in target-*|twofa-*|tg-*) level=viewer ;; esac
     printf "WITH u AS (INSERT INTO app_user (email, name, timezone) VALUES ('%s-member@e2e.test', 'E2E %s', 'UTC') RETURNING id), c AS (INSERT INTO app_user_credential (user_id, password_hash) SELECT id, '%s' FROM u) INSERT INTO membership (user_id, org_id, role) SELECT u.id, (SELECT id FROM org WHERE slug = 'default'), '%s' FROM u;\n" "$role" "$role" "$HASH" "$level"

@@ -14,9 +14,9 @@ import (
 )
 
 type step struct {
-	Index, Delay int
-	Kind, Target string
-	Additional   []schedule.Target
+	Index, Delay          int
+	Kind, Target, Routing string
+	Additional            []schedule.Target
 }
 
 // stepAtOrAfter returns the first step with step_index >= from. Using an
@@ -24,9 +24,9 @@ type step struct {
 // never strand an in-flight incident.
 func stepAtOrAfter(ctx context.Context, tx tenancy.TenantTx, policyID string, from int) (*step, error) {
 	var s step
-	err := tx.QueryRow(ctx, `SELECT step_index, delay_seconds, target_kind, target_id::text, additional_targets FROM escalation_step
+	err := tx.QueryRow(ctx, `SELECT step_index, delay_seconds, target_kind, target_id::text, additional_targets,routing FROM escalation_step
 	                          WHERE policy_id = $1::uuid AND step_index >= $2 ORDER BY step_index LIMIT 1`,
-		policyID, from).Scan(&s.Index, &s.Delay, &s.Kind, &s.Target, &s.Additional)
+		policyID, from).Scan(&s.Index, &s.Delay, &s.Kind, &s.Target, &s.Additional, &s.Routing)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -121,7 +121,10 @@ func (e *Engine) runStep(ctx context.Context, tx tenancy.TenantTx, r incidentRow
 	if _, err := tx.Exec(ctx, `UPDATE incident SET current_step = $2 WHERE id = $1::uuid`, r.ID, st.Index); err != nil {
 		return err
 	}
-	notified := []string{}
+	// Resolve and deduplicate schedules first. Only responders with a plan
+	// consume a turn. Cursor movement and notification insertion commit together.
+	plans := make(map[string][]tenancy.PlanStep, len(users))
+	eligible := make([]string, 0, len(users))
 	for _, u := range users {
 		plan, err := tx.EffectivePlan(ctx, u)
 		if err != nil {
@@ -144,7 +147,20 @@ func (e *Engine) runStep(ctx context.Context, tx tenancy.TenantTx, r incidentRow
 			}
 			continue
 		}
-		for _, p := range use {
+		plans[u] = use
+		eligible = append(eligible, u)
+	}
+	if st.Routing == "round_robin" && len(eligible) > 0 {
+		var turn int64
+		if err := tx.QueryRow(ctx, `UPDATE escalation_step SET assignment_count=assignment_count+1
+ WHERE policy_id=$1 AND step_index=$2 AND routing='round_robin' AND target_id=$3 AND target_kind=$4 AND additional_targets=$5::jsonb
+ RETURNING assignment_count-1`, r.PolicyID, st.Index, st.Target, st.Kind, st.Additional).Scan(&turn); err != nil {
+			return err
+		}
+		eligible = []string{eligible[turn%int64(len(eligible))]}
+	}
+	for _, u := range eligible {
+		for _, p := range plans[u] {
 			key := fmt.Sprintf("%s:%d:%s:%s:%d", r.ID, st.Index, u, p.RuleID, round)
 			if _, err := tx.Exec(ctx, `INSERT INTO notification (org_id, incident_id, user_id, notification_rule_id, contact_method_id,
 			                                  kind, urgency, step_index, idempotency_key, send_after)
@@ -155,12 +171,11 @@ func (e *Engine) runStep(ctx context.Context, tx tenancy.TenantTx, r incidentRow
 				return err
 			}
 		}
-		notified = append(notified, u)
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_notify('notification_due', '')`); err != nil {
 		return err
 	}
-	return addEvent(ctx, tx, r.ID, "escalated", "system", map[string]any{"step": st.Index, "round": round, "users": notified})
+	return addEvent(ctx, tx, r.ID, "escalated", "system", map[string]any{"step": st.Index, "round": round, "users": eligible})
 }
 
 // raiseExhausted never gives up silently: it raises an incident on the org's

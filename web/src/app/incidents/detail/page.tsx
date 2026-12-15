@@ -8,12 +8,13 @@ import useSWR, { useSWRConfig } from "swr";
 import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, Textarea, useToast } from "@/components/ui";
 import { StateBadge, UrgencyBadge } from "@/components/status";
 import { api, fetcher } from "@/lib/api";
-import type { IncidentDetail, RcaResp, ReviewResp } from "@/lib/api";
+import type { Member, Policy, IncidentDetail, RcaResp, ReviewResp } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { kindLabel, offsetText } from "@/lib/changes";
 import { fullTime, timeAgo } from "@/lib/format";
 
 const eventLabel: Record<string, string> = {
+  manual_route: "Manual routing",
   note: "Note",
   evidence_added: "Evidence added", incident_linked: "Linked to another incident", incident_unlinked: "Link removed",
   merged_into: "Merged into another incident", merge_received: "Another incident merged into this one", unmerged: "Merge undone",
@@ -193,6 +194,40 @@ function Related({ incidentId, state, title }: { incidentId: string; state: stri
   );
 }
 
+function RouteIncident({ id, refresh }: { id: string; refresh: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [choice, setChoice] = useState("next");
+  const [busy, setBusy] = useState(false);
+  const [request, setRequest] = useState("");
+  const toast = useToast();
+  const { data: members } = useSWR<{ members: Member[] }>(open ? "/members" : null, fetcher);
+  const { data: policies } = useSWR<{ escalation_policies: Policy[] }>(open ? "/escalation-policies" : null, fetcher);
+  const [kind, target_id] = choice.split("/");
+  async function send() {
+    setBusy(true);
+    try {
+      await api("POST", `/incidents/${id}/route`, { kind, target_id, request_id: request });
+      setOpen(false);
+      toast("Paging queued");
+      refresh();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Routing failed", "err");
+    } finally { setBusy(false); }
+  }
+  return <>
+    <Button size="sm" variant="secondary" onClick={() => { setRequest(crypto.randomUUID()); setOpen(true); }}>Escalate or reassign</Button>
+    <Modal title="Escalate or reassign" open={open} onClose={() => setOpen(false)}>
+      <Field label="Page now">{label => <Select id={label} value={choice} disabled={busy} onChange={e => { setChoice(e.target.value); setRequest(crypto.randomUUID()); }}>
+        <option value="next">Next policy step</option>
+        <optgroup label="Responders">{members?.members.filter(m => m.role !== "viewer").map(m => <option key={m.id} value={"user/" + m.id}>{m.name || m.email}</option>)}</optgroup>
+        <optgroup label="Policies">{policies?.escalation_policies.map(p => <option key={p.id} value={"policy/" + p.id}>{p.name}</option>)}</optgroup>
+      </Select>}</Field>
+      <p className="my-4 text-sm">This clears the acknowledgement and replaces pending pages. {kind === "user" && "If nobody acknowledges within five minutes, the current policy starts again."}</p>
+      <Button loading={busy} onClick={send}>Confirm routing</Button>
+    </Modal>
+  </>;
+}
+
 function Detail() {
   const id = useSearchParams().get("id") ?? "";
   const { me } = useAuth();
@@ -249,6 +284,7 @@ function Detail() {
         actions={
           me.can.respond && open ? (
             <>
+              {isOpen(inc.state) && <RouteIncident key={id} id={id} refresh={mutate} />}
               {inc.state === "triggered" && <Button loading={busy === "ack"} onClick={() => act("ack")}>Acknowledge</Button>}
               <Button variant="secondary" onClick={() => setSnooze(true)}>Snooze</Button>
               <Button variant="secondary" loading={busy === "resolve"} onClick={() => act("resolve")}>Resolve</Button>

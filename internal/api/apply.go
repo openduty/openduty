@@ -185,7 +185,7 @@ func applyPolicy(ctx context.Context, tx tenancy.TenantTx, p policyInput) (strin
 		return "", err
 	}
 	err = tx.QueryRow(ctx, `SELECT id::text,repeat_count=$2 AND
-    (SELECT jsonb_agg(jsonb_build_object('delay_seconds',delay_seconds,'target_kind',target_kind,'target_id',target_id,'additional_targets',additional_targets) ORDER BY step_index)
+    (SELECT jsonb_agg(jsonb_build_object('delay_seconds',delay_seconds,'target_kind',target_kind,'target_id',target_id,'additional_targets',additional_targets,'routing',routing) ORDER BY step_index)
      FROM escalation_step WHERE policy_id=p.id) IS NOT DISTINCT FROM $3::jsonb
     FROM escalation_policy p WHERE name=$1 FOR UPDATE`, p.Name, p.RepeatCount, steps).Scan(&id, &same)
 	action := "update"

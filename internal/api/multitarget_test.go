@@ -75,6 +75,7 @@ func TestApplySimultaneousTargets(t *testing.T) {
     steps:
       - target_kind: user
         target_id: %s
+        routing: round_robin
         additional_targets:
           - target_kind: user
             target_id: %s
@@ -83,6 +84,34 @@ func TestApplySimultaneousTargets(t *testing.T) {
 		changes, err := ApplyConfig(t.Context(), e.store, e.org, strings.NewReader(doc), false)
 		if err != nil || len(changes) != 1 || changes[0] != want {
 			t.Fatal(changes, err)
+		}
+	}
+}
+
+func TestRoundRobin(t *testing.T) {
+	e := newEnv(t)
+	second, tok := e.newResponder()
+	cm := e.contact(tok, "sms", "+15551234567")
+	e.call("POST", "/api/v1/me/notification-rules", tok, ruleBody{"contact_method_id": cm}, 201, nil)
+	noPlan, _ := e.newResponder()
+	step := ruleBody{"target_kind": "user", "target_id": e.user, "routing": "round_robin", "additional_targets": []ruleBody{{"target_kind": "user", "target_id": noPlan}, {"target_kind": "user", "target_id": second}}}
+	e.call("PUT", "/api/v1/escalation-policies/"+e.policy, e.token, ruleBody{"name": "rotate", "steps": []ruleBody{step}}, 200, nil)
+	for range 4 {
+		e.freshIncident()
+	}
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Go(func() {
+			w := timerq.Worker{Store: e.store, ID: fmt.Sprint(i), ClaimPool: e.claim, Handlers: e.s.Engine.Handlers()}
+			if _, err := w.RunOnce(t.Context()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	for _, id := range []string{e.user, second} {
+		if n := e.count("SELECT count(DISTINCT incident_id) FROM notification WHERE org_id=$1 AND user_id=$2", e.org, id); n != 2 {
+			t.Fatal(id, n)
 		}
 	}
 }

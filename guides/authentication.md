@@ -25,6 +25,12 @@ every detail, so use them only if you need that.
 Owners and administrators can open **Team**, enter an email address, select
 viewer, responder or admin, and choose **Create invite link**. Share it privately
 with the intended recipient. It works with registration closed and without SMTP.
+Alternatively, **Email invitation** queues a private link for delivery. Configure
+SMTP, the public base URL and the same stable `OPENDUTY_SIGNING_SECRET` on core
+and notify. Check delivery status or revoke pending invitations under **Team**.
+For API clients, send `{"email":"new@example.org","role":"responder","send_email":true}`
+to `POST /api/v1/members/invites`, list with GET on that path, and revoke with
+`DELETE /api/v1/member-invites/{id}`. Omitting `send_email` returns the link instead.
 A link works once for 48 hours. Issuing another for the same address in this
 organization replaces it. The issuer must still be an owner or admin at redemption.
 
@@ -40,6 +46,9 @@ cookie with the server session lifetime (seven days by default). Serve over
 HTTPS. Secure is relaxed only for local HTTP loopback development. Browser
 requests send `X-OpenDuty-Web: 1` and the API checks cross-origin requests.
 Programmatic clients should continue to omit that header and use bearer tokens.
+Each tab keeps its organization. After a restart the app remembers the last
+organization ID and verifies membership again. A push link selects the incident's
+organization. No authentication token is saved in browser storage.
 After upgrading from tab storage, sign in once to establish the new cookie.
 
 **My settings → Change password** requires the current password. **Forgot your

@@ -23,10 +23,11 @@ type probe struct {
 }
 
 var registry = map[string]probe{
-	"org":           {`id = $1`, func(f fixture) string { return f.orgB }},
-	"member_invite": {`org_id = $1`, func(f fixture) string { return f.orgB }},
-	"membership":    {`org_id = $1`, func(f fixture) string { return f.orgB }},
-	"org_quota":     {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"org":            {`id = $1`, func(f fixture) string { return f.orgB }},
+	"member_invite":  {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"lifecycle_hook": {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"membership":     {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"org_quota":      {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	// Secrets: RLS deny-all; only reachable through SECURITY DEFINER functions.
 	"app_user_credential":      {`user_id = $1`, func(f fixture) string { return f.userB }},
 	"session":                  {`user_id = $1`, func(f fixture) string { return f.userB }},
@@ -206,6 +207,13 @@ func TestMutualInvisibilityForEveryTableAndPath(t *testing.T) {
 	s := setup(t)
 	f := newFixture(t, s)
 	ctx := context.Background()
+
+	if err := s.InTenant(ctx, f.orgB, "", func(tx TenantTx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO lifecycle_hook(id,org_id,destination) VALUES(gen_random_uuid(),$1,'sealed')`, f.orgB)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Give org B some data in the tables where rows are user-owned.
 	err := s.InUser(ctx, f.userB, func(tx UserTx) error {

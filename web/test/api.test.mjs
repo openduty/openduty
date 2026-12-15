@@ -89,3 +89,15 @@ test("clearing the session removes it", () => {
   api.session.org = null;
   assert.equal(api.session.org, null);
 });
+
+test("a cold tab resumes the last organization and an open tab retains its selection", () => {
+  const saved = new Map();
+  window.localStorage = { getItem: k => saved.get(k), setItem: (k,v) => saved.set(k,v), removeItem: k => saved.delete(k) };
+  api.session.org = "first";
+  saved.set("od.org", "second");
+  assert.equal(api.session.org, "first");
+  store.clear();
+  assert.equal(api.session.org, "second");
+  api.session.org = null;
+  assert.equal(saved.size, 0);
+});

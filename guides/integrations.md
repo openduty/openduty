@@ -2,7 +2,7 @@
 
 OpenDuty reaches people through **adapters** in `openduty-notify`. A person adds
 a *contact method* (a kind plus an address) under **My settings**, and a
-*notification rule* says when to use it. Retries, leases, exactly-once delivery
+*notification rule* says when to use it. Retries, leases, delivery tracking
 and the incident timeline are the worker's job; an adapter makes one outbound call.
 
 ## Built in
@@ -145,3 +145,61 @@ Manage pages under **Status pages** in the UI (everything the API offers: pages,
 - The 90-day bars show, for each UTC day, the worst derived status. An incident counts from when it started paging, so one that was held for maintenance and resolved without paging does not appear. "Incident-free" is the share of those days with no incident, not a measured uptime percentage.
 - Updates are the only free text on the page. They go through the credential redaction pass before being stored, but treat everything you write there as public.
 - Single-org installs serve pages at `/status/<slug>` (and `/status/<slug>/json`). In multi-tenant mode only custom hostnames resolve; point the hostname at OpenDuty and terminate TLS in front of it.
+
+## Signed incident lifecycle webhooks
+
+Owners and admins can subscribe an issue tracker or another automation service
+to incident events. Apply migrations through 0071, upgrade core and all notify
+workers and set the same stable `OPENDUTY_SIGNING_SECRET` on both. Changing it
+requires recreating subscriptions. The URL and signing key are encrypted at rest.
+
+```sh
+curl -fsS "$OPENDUTY_BASE_URL/api/v1/incident-webhooks" \
+  -H "Authorization: Bearer $TOKEN" -H "X-OpenDuty-Org: $ORG_ID" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://automation.example.org/openduty","service_id":"11111111-2222-3333-4444-555555555555"}'
+```
+
+Omit `service_id` for the whole organization. Use a public HTTPS endpoint.
+Redirects are rejected. Store the returned `id` and `secret` immediately.
+Listing subscriptions with GET on the same path hides both URL and secret.
+Only subscribe endpoints trusted with incident titles and note contents.
+
+Each POST has `version: 1`, a stable `event_id`, `occurred_at`, `incident_id`,
+`service_id`, `title`, `state`, `urgency`, nullable `step` and `note`, and an
+`event` of `triggered`, `acknowledged`, `escalated`, `note_added` or `resolved`.
+Use the full secret including its prefix and the exact body bytes before parsing.
+For example, the following Python handler verifies a request with case-insensitive
+HTTP headers and a five-minute clock tolerance.
+
+```python
+import hashlib, hmac, json, time
+
+def verify(headers, body, secret):
+    ts = headers.get("X-OpenDuty-Timestamp", "")
+    if not ts.isascii() or not ts.isdigit() or len(ts) > 12 or abs(time.time() - int(ts)) > 300:
+        raise ValueError("invalid timestamp")
+    digest = hmac.new(secret.encode(), ts.encode() + b"." + body, hashlib.sha256)
+    signature = headers.get("X-OpenDuty-Signature", "")
+    if not hmac.compare_digest(signature, "v1=" + digest.hexdigest()):
+        raise ValueError("invalid signature")
+    return json.loads(body)
+```
+
+For a GitHub Issues bridge, save each verified event to a durable inbox with a
+unique key on `event_id`, then return 204. Process one incident at a time.
+On trigger, create the issue with the incident title and store its number
+against `incident_id`. Add comments for acknowledgement, escalation and notes.
+Close the issue on resolution. Escape untrusted text and suppress mentions.
+Buffer events that arrive before the trigger and keep the closed state on late
+updates. Reconcile uncertain create responses by looking up the incident ID
+before trying again. A receiver must tolerate duplicates and out-of-order events.
+
+Delivery runs in the background queue. Network errors, 408, 429 and 5xx retry
+with backoff. Other non-2xx responses fail immediately. Inspect the latest 100
+deliveries with their attempt counts and last errors at
+`GET /api/v1/incident-webhooks/{id}/deliveries`. The delivery ID matches
+`X-OpenDuty-Delivery`. Use `POST /api/v1/incident-webhooks/{id}/deliveries/{delivery}/replay`
+to requeue a completed or exhausted delivery with the same body and a fresh
+signature. `DELETE /api/v1/incident-webhooks/{id}` cancels pending deliveries.
+An in-flight request may still arrive.

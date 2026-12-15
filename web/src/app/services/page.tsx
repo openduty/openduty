@@ -92,7 +92,7 @@ export default function Services() {
                   <p className="font-medium">{p.name} <span className="font-normal text-slate-500">· repeats {p.repeat_count}×</span></p>
                   <ol className="mt-1 space-y-0.5 text-sm text-slate-600 dark:text-slate-300">
                     {p.steps.map((st) => (
-                      <li key={st.step_index}>Step {st.step_index + 1}: {st.delay_seconds === 0 ? "immediately" : `after ${st.delay_seconds / 60} min`} → {st.additional_targets?.length ? [st, ...st.additional_targets].map(destination).join(" + ") : st.target_kind}</li>
+                      <li key={st.step_index}>Step {st.step_index + 1}: {st.delay_seconds === 0 ? "immediately" : `after ${st.delay_seconds / 60} min`} → {st.additional_targets?.length ? [st, ...st.additional_targets].map(destination).join(st.routing === "round_robin" ? " → " : " + ") : st.target_kind}{st.routing === "round_robin" && " (round robin)"}</li>
                     ))}
                   </ol>
                 </li>
@@ -198,7 +198,7 @@ function NewPolicy({ open, onClose, onDone }: { open: boolean; onClose: () => vo
   const { data: ag } = useSWR<{ agents: AutomationAgent[] }>(open ? "/automation-agents" : null, fetcher);
   const [name, setName] = useState("");
   const [repeat, setRepeat] = useState("1");
-  const [steps, setSteps] = useState<{ delay: string; kind: string; target: string; extra: HumanTarget[] }[]>([{ delay: "0", kind: "", target: "", extra: [] }]);
+  const [steps, setSteps] = useState<{ delay: string; kind: string; target: string; rotate?: boolean; extra: HumanTarget[] }[]>([{ delay: "0", kind: "", target: "", extra: [] }]);
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   // A step with no explicit kind notifies a schedule, or a person when the organization has no schedules yet (a new
@@ -216,7 +216,7 @@ function NewPolicy({ open, onClose, onDone }: { open: boolean; onClose: () => vo
         try {
           await api("POST", "/escalation-policies", {
             name, repeat_count: Number(repeat),
-            steps: steps.map((s) => ({ additional_targets: s.extra, delay_seconds: Number(s.delay) * 60, target_kind: kindOf(s), target_id: s.target || targets(kindOf(s))[0]?.id })),
+            steps: steps.map((s) => ({ additional_targets: s.extra, routing: s.extra.length && s.rotate ? "round_robin" : "all", delay_seconds: Number(s.delay) * 60, target_kind: kindOf(s), target_id: s.target || targets(kindOf(s))[0]?.id })),
           });
           setName(""); setSteps([{ delay: "0", kind: "", target: "", extra: [] }]); onDone();
         } catch (x) { setErr(x); } finally { setBusy(false); }
@@ -250,6 +250,10 @@ function NewPolicy({ open, onClose, onDone }: { open: boolean; onClose: () => vo
                     );
                   }))}
                 </div>
+                {s.extra.length > 0 && <label className="mt-2 flex items-center gap-2">
+                  <input type="checkbox" checked={!!s.rotate} onChange={e => setSteps(steps.map((x, j) => i === j ? { ...x, rotate: e.target.checked } : x))} />
+                  Round robin · page one responder per turn
+                </label>}
               </details>
             )}
           </fieldset>

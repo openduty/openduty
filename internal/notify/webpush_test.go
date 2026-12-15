@@ -125,12 +125,14 @@ func TestWebPushCarriesThePageAndNothingElse(t *testing.T) {
 	m := Message{Title: "Disk full on db-1", Urgency: "high", IncidentID: "11111111-2222-3333-4444-555555555555",
 		AckToken: "ackTOKEN", Snooze1hToken: "snzTOKEN", ResolveToken: "resTOKEN", Body: "[high] Disk full on db-1",
 		AckURL: "https://od/a/ackTOKEN", ViewURL: "https://od/incidents/x"}
-	if _, err := a.Send(context.Background(), pageFor(b, m)); err != nil {
+	d := pageFor(b, m)
+	d.Notification.OrgID = "aaaaaaaa-2222-3333-4444-555555555555"
+	if _, err := a.Send(context.Background(), d); err != nil {
 		t.Fatal(err)
 	}
 	p := b.read(t, ps.body)
 	want := webPushPayload{V: 1, Incident: m.IncidentID, Urgency: "high", Title: "Disk full on db-1",
-		URL: "/app/incidents/detail/?id=" + m.IncidentID, Ack: "/a/ackTOKEN", Snooze: "/a/snzTOKEN"}
+		URL: "/app/incidents/detail/?id=" + m.IncidentID + "&org=" + d.Notification.OrgID, Ack: "/a/ackTOKEN", Snooze: "/a/snzTOKEN"}
 	if p != want {
 		t.Fatalf("\n got %+v\nwant %+v", p, want)
 	}

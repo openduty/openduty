@@ -21,6 +21,7 @@ type policyInput struct {
 }
 
 type policyStep struct {
+	Routing      string            `json:"routing"`
 	DelaySeconds int               `json:"delay_seconds"`
 	TargetKind   string            `json:"target_kind"`
 	TargetID     string            `json:"target_id"`
@@ -30,6 +31,9 @@ type policyStep struct {
 func normalizeTargets(in policyInput) {
 	for i := range in.Steps {
 		st := &in.Steps[i]
+		if st.Routing == "" {
+			st.Routing = "all"
+		}
 		st.TargetID = strings.ToLower(st.TargetID)
 		if st.Additional == nil {
 			st.Additional = []schedule.Target{}
@@ -43,6 +47,9 @@ func normalizeTargets(in policyInput) {
 func insertSteps(ctx context.Context, tx tenancy.TenantTx, id string, in policyInput) error {
 	normalizeTargets(in)
 	for i, st := range in.Steps {
+		if st.Routing != "all" && (st.Routing != "round_robin" || st.TargetKind == "agent") {
+			return bad("choose all or round_robin for human targets")
+		}
 		if st.DelaySeconds < 0 {
 			return bad(fmt.Sprintf("step %d: delay_seconds must not be negative", i))
 		}
@@ -63,8 +70,8 @@ func insertSteps(ctx context.Context, tx tenancy.TenantTx, id string, in policyI
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO escalation_step (org_id,policy_id,step_index,delay_seconds,target_kind,target_id,additional_targets)
- VALUES ($1,$2,$3,$4,$5,$6,$7)`, tx.OrgID(), id, i, st.DelaySeconds, st.TargetKind, st.TargetID, st.Additional); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO escalation_step (org_id,policy_id,step_index,delay_seconds,target_kind,target_id,additional_targets,routing)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, tx.OrgID(), id, i, st.DelaySeconds, st.TargetKind, st.TargetID, st.Additional, st.Routing); err != nil {
 			return bad(fmt.Sprintf("step %d is invalid", i))
 		}
 	}

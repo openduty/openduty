@@ -116,6 +116,7 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 }
 
 type prepared struct {
+	hook   destination
 	d      Delivery
 	skip   bool   // nothing to do (cancelled / lease lost)
 	failed string // permanent failure discovered while preparing
@@ -152,6 +153,8 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 			}
 		}()
 		switch n.Purpose {
+		case "lifecycle", "member_invite":
+			return w.prepareOutbound(ctx, tx, n, &p)
 		case "password_reset":
 			addr, token, err := tx.IssueReset(ctx, n.ID)
 			if err != nil {
@@ -234,6 +237,10 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 	}
 	sctx, cancel := context.WithTimeout(ctx, min(30*time.Second, w.Lease*3/4))
 	defer cancel()
+	if n.Purpose == "lifecycle" {
+		w.finish(ctx, n, "", sendLifecycle(sctx, subscriberClient, p.hook, n, time.Now()))
+		return
+	}
 	if (n.Purpose == PurposeStatusConfirm || n.Purpose == PurposeStatusUpdate) && (n.Kind == "slack" || n.Kind == "webhook") {
 		ref, err := sendStatusHook(sctx, p.d, subscriberClient)
 		w.finish(ctx, n, ref, err)

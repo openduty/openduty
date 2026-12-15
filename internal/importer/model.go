@@ -41,7 +41,8 @@ type Schedule struct {
 }
 
 type Step struct {
-	AdditionalUsers []string // simultaneous external user IDs
+	AdditionalUsers []string
+	RoundRobin      bool
 	Delay           time.Duration
 	TargetKind      string // user | schedule
 	TargetExt       string
@@ -223,8 +224,12 @@ func Apply(ctx context.Context, st *tenancy.Store, orgID string, m *Model, mintT
 				if len(targets) > 32 {
 					return fmt.Errorf("policy %q exceeds 32 targets in one step", p.Name)
 				}
-				if _, err := tx.Exec(ctx, `INSERT INTO escalation_step (org_id,policy_id,step_index,delay_seconds,target_kind,target_id,additional_targets) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-					orgID, id, idx, int(s.Delay.Seconds()), targets[0].Kind, targets[0].ID, targets[1:]); err != nil {
+				routing := "all"
+				if s.RoundRobin {
+					routing = "round_robin"
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO escalation_step (org_id,policy_id,step_index,delay_seconds,target_kind,target_id,additional_targets,routing) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+					orgID, id, idx, int(s.Delay.Seconds()), targets[0].Kind, targets[0].ID, targets[1:], routing); err != nil {
 					return fmt.Errorf("policy %q step: %w", p.Name, err)
 				}
 				idx++

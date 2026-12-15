@@ -14,11 +14,15 @@ export class ApiError extends Error {
 
 export const session = {
   get org(): string | null {
-    return typeof window === "undefined" ? null : window.sessionStorage.getItem(ORG);
+    return typeof window === "undefined" ? null : window.sessionStorage.getItem(ORG) ?? window.localStorage?.getItem(ORG) ?? null;
   },
   set org(v: string | null) {
     if (v) window.sessionStorage.setItem(ORG, v);
     else window.sessionStorage.removeItem(ORG);
+    // Keep each open tab scoped independently. Only the last organization ID
+    // survives a restart. Credentials stay in the HttpOnly cookie.
+    if (v) window.localStorage?.setItem(ORG, v);
+    else window.localStorage?.removeItem(ORG);
   },
 };
 
@@ -27,11 +31,11 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
-export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+export async function api<T = unknown>(method: string, path: string, body?: unknown, org = session.org): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   headers["X-OpenDuty-Web"] = "1";
-  if (session.org) headers["X-OpenDuty-Org"] = session.org;
+  if (org) headers["X-OpenDuty-Org"] = org;
   let res: Response;
   try {
     res = await fetch(`/api/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -215,6 +219,7 @@ export interface Service {
 export type HumanTarget = { target_kind: "user" | "schedule"; target_id: string };
 export interface PolicyStep {
   additional_targets?: HumanTarget[];
+  routing?: "all" | "round_robin";
   step_index: number;
   delay_seconds: number;
   target_kind: "user" | "schedule" | "agent";

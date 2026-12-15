@@ -83,7 +83,9 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	w := &notify.Worker{Concurrency: slots, ID: fmt.Sprintf("%s-%d", host, os.Getpid()), Store: tenancy.NewStore(appPool), ClaimPool: claimPool,
+	store := tenancy.NewStore(appPool)
+	store.SetSigningSecret(cfg.Signer.Secret)
+	w := &notify.Worker{Concurrency: slots, ID: fmt.Sprintf("%s-%d", host, os.Getpid()), Store: store, ClaimPool: claimPool,
 		Notifiers: n, Cfg: cfg, ListenURL: os.Getenv("OPENDUTY_LISTEN_DATABASE_URL"), Log: log}
 	return w.Run(ctx)
 }

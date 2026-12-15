@@ -84,3 +84,26 @@ the evidence to tune on.
   suggestions. The report above is how you measure them on yours; tell us how it behaves.
 - Merging holds the child's escalation only. It does not merge timelines, notes or alerts into one incident, and it
   does not move the child's responders onto the primary.
+
+## Escalating or reassigning an incident
+
+Responders can use **Escalate or reassign** on an open incident. The equivalent
+API is `POST /api/v1/incidents/{id}/route`. Send a new UUID as `request_id` for
+each action, reusing it for retries, and choose one of the following options.
+
+| JSON field `kind` | `target_id` | Effect |
+|---|---|---|
+| `next` | omit | Run the next policy step immediately. Returns 409 if none remains. |
+| `policy` | policy UUID | Switch to that policy and run its first step immediately. |
+| `user` | responder UUID | Queue their notification plan. Restart the current policy after five minutes without acknowledgement. |
+
+This clears acknowledgements and replaces pending pages and escalation timers.
+A delivery already in progress may still arrive. Merged children must be
+unmerged before routing independently.
+
+From **Incidents**, select open incidents to acknowledge or resolve together.
+`POST /api/v1/incidents/bulk` accepts `{"action":"ack","ids":["…","…"]}` or
+`resolve` with up to 100 IDs. The `results` object maps IDs to `acknowledged`,
+`resolved`, `unchanged`, `not_found` or `invalid`. Repeating an acknowledgement
+leaves its original expiry intact. Unexpected database failures roll back the
+batch. Each changed incident has its own audit and timeline entry.

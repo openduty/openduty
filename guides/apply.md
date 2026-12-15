@@ -100,3 +100,18 @@ The same `additional_targets` array works on the policy POST and PUT endpoints. 
 All schedules resolve at the same instant. An uncovered schedule records a gap and the other targets still receive their pages. Each distinct responder follows their own notification rules once per step per round, even if several targets resolved to them. Acknowledging or resolving cancels pending pages. A send already in progress may still arrive.
 
 Apply migration 0067 and upgrade every timer, watchdog, API and configuration client before enabling multiple targets. Older workers only understand the first destination. The watchdog uses the immediate contact methods of all reachable responders on the first usable human step.
+
+### Round-robin groups
+
+With migration 0070 and upgraded timer workers, set `routing: round_robin`
+beside `additional_targets` in the example above, or select **Round robin**
+when creating a policy. The default `all` keeps simultaneous delivery.
+Grafana OnCall's `notify_person_next_each_time` imports as round robin.
+
+Each committed execution of a step, including a repeat, advances one shared
+counter. After resolving schedules and removing duplicates and users without a
+notification plan, the worker selects the counter modulo the eligible group
+size in declaration order. With stable membership each responder gets one turn
+per cycle. Changes in coverage can change the next person. Replacing the policy
+resets the counter. Retrying a delivery does not advance it. During a database
+outage the watchdog still notifies all reachable fallback responders.

@@ -68,6 +68,9 @@ func (w WebPush) Send(ctx context.Context, d Delivery) (string, error) {
 	}
 	p := webPushPayload{V: 1, Incident: m.IncidentID, Urgency: m.Urgency, Title: cutTitle(m.Title),
 		URL: "/app/incidents/detail/?id=" + m.IncidentID}
+	if d.Notification.OrgID != "" {
+		p.URL += "&org=" + d.Notification.OrgID
+	}
 	if m.AckToken != "" {
 		p.Ack = "/a/" + m.AckToken
 	}
