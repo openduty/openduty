@@ -60,6 +60,13 @@ registration, heartbeat pings, event intake, single sign-on, push renewal, sign-
 reason, and a stale entry fails too. Then every write is sent as a viewer and must never succeed. Routes under `/me`
 act on the caller's own account and are excluded. A third test picks out every route registered as admin-only and calls it as a responder: each must answer 403. A fourth gives an automation token every scope and calls every route outside its list: all must be refused. A new route that forgets its check fails this test.
 
+**Load.** `TestAlertIntakeUnderConcurrentLoad` sends every alert twice from 24 concurrent senders through the real
+handlers into Postgres: each distinct alert must become exactly one incident, none may fail, and the 99th percentile
+must stay under five seconds. The default (400 alerts) runs in every CI build; `OPENDUTY_LOAD_EVENTS=20000 go test -run
+TestAlertIntakeUnder ./internal/api` is the manual soak. On a laptop with one local Postgres, 40,000 requests took 33
+seconds (about 1,200 a second), p50 18 ms, p99 41 ms. That is one machine, the application and the database sharing
+it, so treat it as a floor and a regression alarm, not a capacity promise.
+
 **Coverage.** CI measures statements across every package from every test (`-coverpkg`, so the incident engine is
 credited for what the API tests exercise) and fails below the floors in the workflow. See where it is thin:
 
