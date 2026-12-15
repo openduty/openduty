@@ -3,7 +3,7 @@
 import clsx from "clsx";
 import { CheckCircle2 } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import useSWR from "swr";
 import { Button, Card, EmptyState, ErrorNote, PageHeader, Spinner, DataTable } from "@/components/ui";
 import { StateBadge, UrgencyBadge } from "@/components/status";
@@ -11,6 +11,7 @@ import { useAuth } from "@/lib/auth";
 import { api, fetcher } from "@/lib/api";
 import type { Incident, Service } from "@/lib/api";
 import { timeAgo, when } from "@/lib/format";
+import { NewIncident } from "./new-incident";
 
 const filters = [
   { key: "", label: "All" },
@@ -24,7 +25,7 @@ export default function Incidents() {
   const [state, setState] = useState("");
   // Open incidents change under you during an outage, so poll.
   const { data, error, isLoading, mutate } = useSWR<{ incidents: Incident[] }>(`/incidents?limit=100${state ? `&state=${state}` : ""}`, fetcher, { refreshInterval: 5000 });
-  const { data: svc } = useSWR<{ services: Service[] }>("/services?archived=include", fetcher); // history keeps the names of archived services
+  const { data: svc, error: serviceError } = useSWR<{ services: Service[] }>("/services?archived=include", fetcher); // history keeps the names of archived services
   const names = new Map((svc?.services ?? []).map((s) => [s.id, s.name]));
 
   const { me } = useAuth();
@@ -46,7 +47,8 @@ export default function Incidents() {
   }
   return (
     <>
-      <PageHeader title="Incidents" description="What is wrong right now, and who is on it." />
+      <PageHeader title="Incidents" description="What is wrong right now, and who is on it."
+        actions={me.can.respond && <Suspense><NewIncident services={svc?.services} error={serviceError} /></Suspense>} />
       <div role="tablist" aria-label="Filter by state" className="mb-4 flex gap-1 overflow-x-auto">
         {filters.map((f) => (
           <button

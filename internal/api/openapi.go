@@ -75,6 +75,10 @@ var incidentSchema = objSchema(map[string]any{
 var statusOnly = objSchema(map[string]any{"status": typS("string")})
 
 var opDocs = map[string]opDoc{
+	"POST /api/v1/incidents": {Summary: "Declare an incident", Desc: "Requires respond permission. Runs live alert rules and paging. Returns 202 on ingestion or 409 for an archived service.",
+		Body: objSchema(map[string]any{"service_id": map[string]any{"type": "string", "format": "uuid"}, "title": strS("Nonblank incident title"),
+			"urgency": map[string]any{"type": "string", "enum": []string{"high", "low"}}, "summary": strS("Alert summary, defaults to title"), "dedup_key": strS("Generated if omitted")}, "service_id", "title", "urgency"),
+		Resp: objSchema(map[string]any{"incident_id": strS("Empty if filtered"), "status": strS("Ingestion outcome"), "dedup_key": typS("string")}), Untrusted: []string{"dedup_key"}},
 	"GET /api/v1/incidents": {Summary: "List incidents, newest first", Query: []param{
 		{Name: "state", Desc: "triggered, acknowledged or resolved", Schema: map[string]any{"type": "string", "enum": []string{"triggered", "acknowledged", "resolved"}}},
 		{Name: "limit", Desc: "1 to 200, default 50", Schema: map[string]any{"type": "integer", "minimum": 1, "maximum": 200}}},

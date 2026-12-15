@@ -144,6 +144,7 @@ func (s *Server) restRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 
+	mux.HandleFunc("POST /api/v1/incidents", s.with(tenancy.ActionRespond, s.createIncident))
 	mux.HandleFunc("GET /api/v1/incidents", s.with(tenancy.ActionRead, s.listIncidents))
 	mux.HandleFunc("GET /api/v1/incidents/{id}", s.with(tenancy.ActionRead, s.getIncident))
 	mux.HandleFunc("POST /api/v1/incidents/{id}/room/retry", s.with(tenancy.ActionRespond, s.retryIncidentRoom))
@@ -240,6 +241,51 @@ const incidentCols = `id::text, service_id::text, title, state, urgency, severit
 func scanIncident(row pgx.Row) (i incidentJSON, err error) {
 	err = row.Scan(&i.ID, &i.ServiceID, &i.Title, &i.State, &i.Urgency, &i.Severity, &i.Source, &i.TriggeredAt, &i.AckedAt, &i.ResolvedAt, &i.Note, &i.RunbookURL)
 	return
+}
+
+func (s *Server) createIncident(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
+	var in struct {
+		ServiceID string `json:"service_id"`
+		Title     string `json:"title"`
+		Urgency   string `json:"urgency"`
+		Summary   string `json:"summary"`
+		DedupKey  string `json:"dedup_key"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		return nil, 0, bad("invalid incident body")
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	if !uuidRe.MatchString(in.ServiceID) || in.Title == "" {
+		return nil, 0, bad("service_id and title are required")
+	}
+	if in.Urgency != "high" && in.Urgency != "low" {
+		return nil, 0, bad("urgency must be high or low")
+	}
+	var archived bool
+	err := tx.QueryRow(ctx, "SELECT archived_at IS NOT NULL FROM service WHERE id=$1 FOR SHARE", in.ServiceID).Scan(&archived)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, notFound("service not found")
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	if archived {
+		return nil, 0, apiError{http.StatusConflict, archivedAlertMsg}
+	}
+	if strings.TrimSpace(in.Summary) == "" {
+		in.Summary = in.Title
+	}
+	res, err := s.Engine.Ingest(ctx, tx, strings.ToLower(in.ServiceID), incident.AlertIn{
+		Action: "trigger", Source: "manual", Title: in.Title, Summary: in.Summary, Urgency: in.Urgency, DedupKey: in.DedupKey,
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	if res.Status == incident.StatusArchived {
+		return nil, 0, apiError{http.StatusConflict, archivedAlertMsg}
+	}
+	r.SetPathValue("id", res.IncidentID)
+	return map[string]string{"incident_id": res.IncidentID, "status": res.Status, "dedup_key": res.DedupKey}, http.StatusAccepted, nil
 }
 
 func (s *Server) listIncidents(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {

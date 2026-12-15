@@ -1,6 +1,7 @@
 package incident
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -94,6 +95,7 @@ type AlertIn struct {
 	Source   string
 	DedupKey string
 	Severity string
+	Title    string
 	Summary  string
 	Urgency  string // high (default) | low
 	Payload  json.RawMessage
@@ -272,10 +274,7 @@ func (e *Engine) openIncident(ctx context.Context, tx tenancy.TenantTx, serviceI
 	if urgency == "" {
 		urgency = "high"
 	}
-	title := a.Summary
-	if title == "" {
-		title = a.DedupKey
-	}
+	title := cmp.Or(a.Title, a.Summary, a.DedupKey)
 	severity := a.Severity
 	if severity == "" {
 		severity = "critical"

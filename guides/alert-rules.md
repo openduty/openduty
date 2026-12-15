@@ -71,3 +71,14 @@ Rules are read fresh for every alert, so an edit applies to the next one.
 3. Service *API*, rule *One incident per cluster*: no conditions → group by `$.labels.cluster`.
 
 Because the first match wins, an alert from staging is dropped even if it also says `team=dba`.
+
+## Declare an incident manually
+
+Responders can choose **New incident** on **Incidents** or open `/incidents/?new=1`.
+Choose an active service, enter a title and select an urgency. This can page real people,
+even for a test. Use a test service if you want to avoid waking the production rotation.
+
+`POST /api/v1/incidents` accepts `service_id`, `title`, `urgency` (`high` or `low`) and optional
+`summary` and `dedup_key`. Rules see source `manual` and the summary (the title by default).
+Reuse the key to append to the same open manual incident. A filtered alert returns no
+incident ID. An archived service returns HTTP 409.
