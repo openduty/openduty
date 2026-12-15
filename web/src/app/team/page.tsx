@@ -2,7 +2,8 @@
 
 import useSWR from "swr";
 import { Badge, Button, Card, ErrorNote, PageHeader, Select, Spinner, DataTable, useToast } from "@/components/ui";
-import { api, fetcher } from "@/lib/api";
+import { useState } from "react";
+import { api, downloadExport, fetcher } from "@/lib/api";
 import type { Member, Role } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
@@ -56,6 +57,31 @@ export default function Team() {
           ]} />
         )}
       </Card>
+      {manage && <ExportCard />}
     </>
+  );
+}
+
+// Everything in the organization as a file, so nobody is locked in. Credentials are never in it (see guides/export.md).
+function ExportCard() {
+  const toast = useToast();
+  const [busy, setBusy] = useState<"json" | "csv" | null>(null);
+  async function run(format: "json" | "csv") {
+    setBusy(format);
+    try { toast(`Downloaded ${await downloadExport(format)}`); } catch (x) { toast(x instanceof Error ? x.message : "Export failed", "err"); } finally { setBusy(null); }
+  }
+  return (
+    <Card className="mt-6">
+      <div className="space-y-3 p-4 text-sm">
+        <h2 className="font-medium">Export your data</h2>
+        <p className="text-slate-600 dark:text-slate-400">
+          Services, escalation policies, schedules, rules, checks, status pages, incidents with their timelines, the audit log and the team, as one file. Sign-in credentials, tokens and secrets are never included, and neither are people&apos;s contact methods. The export is recorded in the audit log.
+        </p>
+        <div className="flex gap-2">
+          <Button size="sm" onClick={() => void run("json")} loading={busy === "json"} disabled={busy !== null}>Download JSON</Button>
+          <Button size="sm" variant="secondary" onClick={() => void run("csv")} loading={busy === "csv"} disabled={busy !== null}>Download CSV (zip)</Button>
+        </div>
+      </div>
+    </Card>
   );
 }

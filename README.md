@@ -77,6 +77,7 @@ The [wiki](https://github.com/openduty/openduty/wiki) is the map; these are the 
 - [Weekly reliability report: where pages came from, what repeats, which budgets burn; emailed weekly, no AI](guides/weekly-reliability-report.md)
 - [Possibly related incidents: suggestions a person confirms, linking and merging by a person, never automatic](guides/related-incidents.md)
 - [Seen before: similar past incidents and search, with what fixed them](guides/similar-incidents.md)
+- [Export everything: your organization's data as JSON or CSV, with credentials never included](guides/export.md)
 - [OpenDuty as an MCP server: read and act on incidents from an editor or coding agent](guides/mcp.md)
 - [Install an agent and manage services, escalation policies and HTTP checks with Terraform](guides/terraform.md)
 - [A change stream for agents: server-sent events with a resume cursor](guides/event-stream.md)

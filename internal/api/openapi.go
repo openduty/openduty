@@ -136,7 +136,9 @@ var opDocs = map[string]opDoc{
 			"expires_in_days": typS("integer"), "rate_per_minute": typS("integer")}, "name", "role", "scopes")},
 	"POST /api/v1/automation-agents/{id}/rotate": {Summary: "Replace an agent's token (administrators)"},
 	"DELETE /api/v1/automation-agents/{id}":      {Summary: "Revoke an agent (administrators)"},
-	"POST /mcp":                                  {Summary: "Model Context Protocol endpoint (JSON-RPC over streamable HTTP)", Desc: "See guides/mcp.md. Automation tokens only."},
+	"GET /api/v1/export": {Summary: "Download everything in the organization (administrators)", Desc: "See guides/export.md. JSON (default) or a zip of CSV files. Credentials are never included. Not available to automation tokens.",
+		Query: []param{{Name: "format", Desc: "json (default) or csv", Schema: map[string]any{"type": "string", "enum": []string{"json", "csv"}}}}},
+	"POST /mcp": {Summary: "Model Context Protocol endpoint (JSON-RPC over streamable HTTP)", Desc: "See guides/mcp.md. Automation tokens only."},
 }
 
 var pathParamRe = regexp.MustCompile(`\{([a-zA-Z_]+)(\.\.\.)?\}`)

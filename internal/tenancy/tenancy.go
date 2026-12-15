@@ -208,3 +208,29 @@ func (s *Store) GitHubInstallationOrg(ctx context.Context, installation int64) (
 	}
 	return *org, nil
 }
+
+// InTenantSnapshot runs fn in a read-only, repeatable-read transaction scoped to orgID: every query in fn sees the
+// same moment, and nothing in it can write. It is for reading a lot of tables as one consistent picture (the data
+// export). Times are shown in UTC so text output does not depend on the server's setting.
+func (s *Store) InTenantSnapshot(ctx context.Context, orgID, userID string, fn func(TenantTx) error) error {
+	if orgID == "" {
+		return errors.New("tenancy: empty org id")
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	for _, q := range [][2]string{{"app.current_org_id", orgID}, {"app.current_user_id", userID}, {"TimeZone", "UTC"}, {"DateStyle", "ISO, YMD"}} {
+		if q[1] == "" {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `SELECT set_config($1, $2, true)`, q[0], q[1]); err != nil {
+			return fmt.Errorf("set %s: %w", q[0], err)
+		}
+	}
+	if err := fn(TenantTx{tx: tx, orgID: orgID}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}

@@ -77,6 +77,25 @@ export async function fetchBlobUrl(path: string): Promise<string> {
   return URL.createObjectURL(await res.blob());
 }
 
+/** Downloads the full export of the organization (administrators) and hands it to the browser as a file. */
+export async function downloadExport(format: "json" | "csv"): Promise<string> {
+  const headers: Record<string, string> = {};
+  if (session.token) headers["Authorization"] = `Bearer ${session.token}`;
+  if (session.org) headers["X-OpenDuty-Org"] = session.org;
+  let res: Response;
+  try { res = await fetch(`/api/v1/export?format=${format}`, { headers }); } catch { throw new ApiError(0, "Cannot reach the server"); }
+  if (res.status === 429) throw new ApiError(429, "An export is already running. Try again in a minute.");
+  if (res.status === 403) throw new ApiError(403, "Only owners and administrators can export.");
+  if (!res.ok) throw new ApiError(res.status, `Export failed (${res.status})`);
+  const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? `openduty-export.${format === "csv" ? "zip" : "json"}`;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return name;
+}
+
 export const fetcher = <T,>(path: string) => api<T>("GET", path);
 
 // ---- types ----
@@ -298,7 +317,7 @@ export interface CustomKind {
 export interface Check {
   id: string;
   name: string;
-  kind: "http" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host" | "libp2p" | "journey" | "external" | `custom:${string}`;
+  kind: "http" | "docker" | "mqtt" | "udp" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host" | "libp2p" | "journey" | "external" | `custom:${string}`;
   target: string;
   state: string;
   confirm_quorum: number;

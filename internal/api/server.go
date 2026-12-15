@@ -163,6 +163,7 @@ func (s *Server) Handler() http.Handler {
 	s.lifecycleRoutes(mux)
 	s.rcaRoutes(mux)
 	s.telegramRoutes(mux)
+	s.exportRoutes(mux)
 	s.smsRoutes(mux)
 	s.meRoutes(mux)
 	s.inboundRoutes(mux)
