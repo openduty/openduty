@@ -47,8 +47,8 @@ done
 HASH='$argon2id$v=19$m=19456,t=2,p=1$MQ0H18Gq2TZ6Wv3Yk5M0ng$z/OETmMoF9IOf96FDqAON5CA2Yc1zZmLWmkabMohj9A' # e2e-password-123
 {
   printf '\\c %s\n' "$DB"
-  for role in viewer responder admin target-chromium target-firefox target-webkit; do
-    level=$role; case $role in target-*) level=viewer ;; esac
+  for role in viewer responder admin target-chromium target-firefox target-webkit twofa-chromium twofa-firefox twofa-webkit; do
+    level=$role; case $role in target-*|twofa-*) level=viewer ;; esac
     printf "WITH u AS (INSERT INTO app_user (email, name, timezone) VALUES ('%s-member@e2e.test', 'E2E %s', 'UTC') RETURNING id), c AS (INSERT INTO app_user_credential (user_id, password_hash) SELECT id, '%s' FROM u) INSERT INTO membership (user_id, org_id, role) SELECT u.id, (SELECT id FROM org WHERE slug = 'default'), '%s' FROM u;\n" "$role" "$role" "$HASH" "$level"
   done
 } | $ADMIN >/dev/null

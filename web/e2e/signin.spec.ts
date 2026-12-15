@@ -199,3 +199,61 @@ test("with reduced motion requested, nothing on the sign-in screen animates", as
   // The button's own spinner is the one allowed motion, and only while busy: at rest there is none.
   await expect(page.locator(".animate-spin")).toHaveCount(0);
 });
+
+// The single sign-on button. The harness has no identity provider, so the only thing made up here is the sign-in screen's
+// configuration (the answer of /auth/config, so that the button is drawn); everything else is the real server. Following the
+// button therefore reaches the real "start" address of a server with no provider and comes back with the real
+// not_configured notice. The round trip through a provider is covered by the Go tests of internal/oidcauth, not here.
+test.describe("the single sign-on button", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.route("**/api/v1/auth/config", async (route) => {
+      const real = await (await route.fetch()).json();
+      await route.fulfill({ json: { ...real, sso: { enabled: true, label: "Continue with Example ID", start_url: "/api/v1/auth/oidc/start" } } });
+    });
+  });
+  const button = (page: Page) => page.getByRole("link", { name: "Continue with Example ID" });
+
+  test("is a link that follows the password form in the Tab order and carries the same-site next address", async ({ page, browserName }) => {
+    await page.goto("/app/login/?next=%2Fapp%2Fservices%2F");
+    await expect(button(page)).toBeVisible();
+    await expect(button(page)).toHaveAttribute("href", /^\/api\/v1\/auth\/oidc\/start\?next=/);
+    // Safari leaves links out of the Tab order unless a system setting is on, so the keyboard walk is not asserted there.
+    if (browserName === "webkit") return;
+    await page.getByLabel("Email").focus();
+    await page.keyboard.press("Tab"); // password
+    // The sign-in button may or may not come first (it is a button), so walk until the link.
+    for (let i = 0; i < 4 && !(await button(page).evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press("Tab");
+    await expect(button(page)).toBeFocused();
+  });
+
+  test("a hostile next address is not passed on to the provider", async ({ page }) => {
+    await page.goto("/app/login/?next=https%3A%2F%2Fevil.example%2Fsteal");
+    const href = (await button(page).getAttribute("href")) ?? "";
+    expect(href).not.toContain("evil.example");
+  });
+
+  for (const dark of [false, true]) {
+    test(`fits 320 px, shows a focus ring and passes the accessibility checks (${dark ? "dark" : "light"})`, async ({ page }) => {
+      await page.addInitScript((d) => localStorage.setItem("od.theme", d ? "dark" : "light"), dark);
+      await page.setViewportSize({ width: 320, height: 568 });
+      await page.goto("/app/login/");
+      await expect(button(page)).toBeVisible();
+      const m = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth, win: window.innerWidth }));
+      expect(m.doc).toBeLessThanOrEqual(m.win);
+      const box = await button(page).boundingBox();
+      expect(box!.x + box!.width).toBeLessThanOrEqual(320);
+      expect(box!.height).toBeGreaterThanOrEqual(24);
+      await button(page).focus();
+      const ring = await button(page).evaluate((el) => { const c = getComputedStyle(el); return (c.outlineStyle !== "none" && parseFloat(c.outlineWidth) > 0) || c.boxShadow !== "none"; });
+      expect(ring, "no focus indicator on the sign-in link").toBe(true);
+      expect(found(await axe(page))).toEqual([]);
+    });
+  }
+
+  test("following it on a server with no provider comes back to the form with the real notice", async ({ page }) => {
+    await page.goto("/app/login/");
+    await button(page).click();
+    await expect(page).toHaveURL(/\/app\/login\/\?.*sso_error=not_configured/);
+    await expect(errorAlert(page)).toHaveText(notices.not_configured);
+  });
+});
