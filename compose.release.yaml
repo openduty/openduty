@@ -1,0 +1,139 @@
+# Standalone local trial. Run docker compose -f compose.release.yaml up -d --wait
+# Replace development secrets before sharing this installation.
+name: openduty-release
+
+x-passwords: &passwords
+  OPENDUTY_OWNER_PASSWORD: ${OPENDUTY_OWNER_PASSWORD:-dev-owner-change-me}
+  OPENDUTY_APP_PASSWORD: ${OPENDUTY_APP_PASSWORD:-dev-app-change-me}
+  OPENDUTY_CLAIM_PASSWORD: ${OPENDUTY_CLAIM_PASSWORD:-dev-claim-change-me}
+
+x-links: &links
+  OPENDUTY_BASE_URL: ${OPENDUTY_BASE_URL:-http://localhost:${OPENDUTY_HTTP_PORT:-8080}}
+  OPENDUTY_SIGNING_SECRET: ${OPENDUTY_SIGNING_SECRET:-dev-signing-secret-change-me}
+
+x-db-urls: &db-urls
+  OPENDUTY_DATABASE_URL: postgres://openduty_app:${OPENDUTY_APP_PASSWORD:-dev-app-change-me}@postgres:5432/openduty
+  OPENDUTY_CLAIM_DATABASE_URL: postgres://openduty_claim:${OPENDUTY_CLAIM_PASSWORD:-dev-claim-change-me}@postgres:5432/openduty
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: openduty
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev-postgres-change-me}
+      <<: *passwords
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    configs:
+      - source: bootstrap
+        target: /docker-entrypoint-initdb.d/10-openduty.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d openduty"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  openduty:
+    image: ghcr.io/openduty/openduty:${OPENDUTY_VERSION:-v0.0.1}
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      <<: [*db-urls, *links]
+      # First-boot owner (only used while the default org has no members).
+      OPENDUTY_ADMIN_EMAIL: ${OPENDUTY_ADMIN_EMAIL:-}
+      OPENDUTY_ADMIN_PASSWORD: ${OPENDUTY_ADMIN_PASSWORD:-}
+      # Migrations run as the owner role at startup. Remove this line after the
+      # first start (or run a dedicated migrate job) in locked-down deployments.
+      OPENDUTY_OWNER_DATABASE_URL: postgres://openduty_owner:${OPENDUTY_OWNER_PASSWORD:-dev-owner-change-me}@postgres:5432/openduty
+      OPENDUTY_LISTEN: ":8080"
+      OPENDUTY_GRPC_LISTEN: ":9090"
+    ports:
+      - "127.0.0.1:${OPENDUTY_HTTP_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "/app", "--healthcheck"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+
+  notify:
+    image: ghcr.io/openduty/openduty-notify:${OPENDUTY_VERSION:-v0.0.1}
+    restart: unless-stopped
+    depends_on:
+      openduty: { condition: service_healthy }
+    environment:
+      <<: [*db-urls, *links]
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+
+  # Separate container even in single-host installs: one code path, one
+  # security posture. It only dials out. Create an enrolment token first
+  # (POST /api/v1/agents/enrolments), then:
+  #   OPENDUTY_ENROL_TOKEN=odenr_... docker compose -f compose.release.yaml --profile agent up agent
+  # The token is single-use; the identity is kept in the agentdata volume.
+  agent:
+    profiles: ["agent"]
+    image: ghcr.io/openduty/openduty-agent:${OPENDUTY_VERSION:-v0.0.1}
+    restart: unless-stopped
+    environment:
+      OPENDUTY_SERVER: openduty:9090
+      OPENDUTY_ENROL_TOKEN: ${OPENDUTY_ENROL_TOKEN:-}
+      OPENDUTY_STATE_DIR: /data
+      # Plaintext only because this is the private compose network. Remote
+      # agents must use TLS (the default).
+      OPENDUTY_INSECURE: "true"
+    volumes:
+      - agentdata:/data
+    depends_on:
+      openduty: { condition: service_healthy }
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+
+  # Optional push relay (see guides/push-and-mobile.md). APNs/FCM credentials must
+  # be mounted separately using a Compose override.
+  relay:
+    profiles: ["push"]
+    image: ghcr.io/openduty/openduty-relay:${OPENDUTY_VERSION:-v0.0.1}
+    restart: unless-stopped
+    environment:
+      OPENDUTY_RELAY_STATE: /data/relay.json
+      OPENDUTY_RELAY_FCM_SERVICE_ACCOUNT_FILE: ${OPENDUTY_RELAY_FCM_SERVICE_ACCOUNT_FILE:-}
+      OPENDUTY_RELAY_APNS_KEY_FILE: ${OPENDUTY_RELAY_APNS_KEY_FILE:-}
+      OPENDUTY_RELAY_APNS_KEY_ID: ${OPENDUTY_RELAY_APNS_KEY_ID:-}
+      OPENDUTY_RELAY_APNS_TEAM_ID: ${OPENDUTY_RELAY_APNS_TEAM_ID:-}
+      OPENDUTY_RELAY_APNS_TOPIC: ${OPENDUTY_RELAY_APNS_TOPIC:-}
+    volumes:
+      - relaydata:/data
+    ports:
+      - "127.0.0.1:8090:8090"
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  pgdata:
+  relaydata:
+  agentdata:
+
+# Keep in sync with deploy/bootstrap.sql. Read passwords from the container
+# environment so they never need to be interpolated into SQL source.
+configs:
+  bootstrap:
+    content: |
+      \getenv owner_pw OPENDUTY_OWNER_PASSWORD
+      \getenv app_pw OPENDUTY_APP_PASSWORD
+      \getenv claim_pw OPENDUTY_CLAIM_PASSWORD
+      CREATE ROLE openduty_owner LOGIN PASSWORD :'owner_pw' NOSUPERUSER NOBYPASSRLS;
+      CREATE ROLE openduty_app   LOGIN PASSWORD :'app_pw'   NOSUPERUSER NOBYPASSRLS;
+      CREATE ROLE openduty_claim LOGIN PASSWORD :'claim_pw' NOSUPERUSER NOBYPASSRLS;
+
+      -- Let the owner create objects in public and the runtime roles use them.
+      ALTER SCHEMA public OWNER TO openduty_owner;
+      GRANT USAGE ON SCHEMA public TO openduty_app, openduty_claim;

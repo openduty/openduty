@@ -13,6 +13,21 @@ only bus. Three binaries: `openduty` (API, UI, timers), `openduty-notify`
 
 ## Try it
 
+For a local trial without a checkout, download [compose.release.yaml](compose.release.yaml)
+into an empty directory. It pulls the published OpenDuty images from GHCR and
+initializes Postgres on first boot. The repository copy defaults to `v0.0.1`,
+which predates RSS, webhook and Slack subscriptions and component filters.
+
+```sh
+OPENDUTY_ADMIN_EMAIL=you@example.com OPENDUTY_ADMIN_PASSWORD='choose-a-long-password' \
+  docker compose -f compose.release.yaml up -d --wait
+```
+
+Sign in at <http://localhost:8080/>. See the [install guide](guides/install.md#standalone-compose)
+for ports, credentials, optional services and shutdown.
+
+To try the current source from a checkout instead, run
+
 ```sh
 OPENDUTY_ADMIN_EMAIL=you@example.com OPENDUTY_ADMIN_PASSWORD='choose-one' docker compose up --build
 open http://localhost:8080/

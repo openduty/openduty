@@ -221,6 +221,38 @@ jobs:
       - name: Sign the image by digest
         run: cosign sign --yes "${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.artifact }}@${{ steps.build.outputs.digest }}"
 
+  compose:
+    needs: [release, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pin the standalone installer to this release
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[A-Za-z0-9._-]+$ ]]
+          mkdir trial
+          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          sed -E -e "s|ghcr.io/openduty/|ghcr.io/$owner/|g" \
+            -e "s|OPENDUTY_VERSION:-[^}]+|OPENDUTY_VERSION:-$GITHUB_REF_NAME|g" \
+            compose.release.yaml > trial/compose.release.yaml
+      - name: Check anonymous pulls and first boot without a checkout
+        working-directory: trial
+        run: |
+          export COMPOSE_FILE=compose.release.yaml
+          export OPENDUTY_ADMIN_EMAIL=admin@example.test
+          OPENDUTY_ADMIN_PASSWORD=$(openssl rand -hex 24)
+          export OPENDUTY_ADMIN_PASSWORD
+          trap 'docker compose down -v' EXIT
+          docker compose --profile '*' pull
+          docker compose up --no-build -d --wait --wait-timeout 120
+          curl -fsS http://localhost:8080/healthz
+          curl -fsS http://localhost:8080/ -o /dev/null
+      - name: Attach the tested Compose file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" trial/compose.release.yaml --clobber
+
   chart:
     needs: vulncheck
     runs-on: ubuntu-latest
