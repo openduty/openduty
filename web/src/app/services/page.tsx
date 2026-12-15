@@ -15,7 +15,7 @@ export default function Services() {
   const { data: pol, mutate: mutatePol } = useSWR<{ escalation_policies: Policy[] }>("/escalation-policies", fetcher);
   const [svcOpen, setSvcOpen] = useState(false);
   const [editSvc, setEditSvc] = useState<Service | null>(null);
-  const [polOpen, setPolOpen] = useState(false);
+  const [policy, setPolicy] = useState<Policy | "new" | null>(null);
   const [token, setToken] = useState<{ service: string; value: string } | null>(null);
   const toast = useToast();
   const policies = pol?.escalation_policies ?? [];
@@ -84,12 +84,22 @@ export default function Services() {
 
       <div className="mt-8">
         <Card>
-          <CardHeader title="Escalation policies" action={me.can.manage && <Button variant="secondary" size="sm" onClick={() => setPolOpen(true)}><Plus className="h-4 w-4" />New policy</Button>} />
+          <CardHeader title="Escalation policies" action={me.can.manage && <Button variant="secondary" size="sm" onClick={() => setPolicy("new")}><Plus className="h-4 w-4" />New policy</Button>} />
           {policies.length === 0 ? <EmptyState title="No policies">A policy decides who is notified, in what order, and how long to wait.</EmptyState> : (
             <ul className="divide-y divide-slate-100 dark:divide-slate-800">
               {policies.map((p) => (
                 <li key={p.id} className="px-4 py-3">
-                  <p className="font-medium">{p.name} <span className="font-normal text-slate-500">· repeats {p.repeat_count}×</span></p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-medium">{p.name} <span className="font-normal text-slate-500">· repeats {p.repeat_count}×</span></p>
+                    {me.can.manage && <div className="flex gap-2">
+                      <Button variant="ghost" size="sm" onClick={() => setPolicy(p)}>Edit</Button>
+                      <Button variant="danger" size="sm" onClick={async () => {
+                        if (!confirm(`Delete escalation policy ${p.name} and all its steps?`)) return;
+                        try { await api("DELETE", `/escalation-policies/${p.id}`); toast("Policy deleted"); mutatePol(); }
+                        catch (x) { toast(x instanceof Error ? x.message : "Could not delete policy", "err"); }
+                      }}>Delete</Button>
+                    </div>}
+                  </div>
                   <ol className="mt-1 space-y-0.5 text-sm text-slate-600 dark:text-slate-300">
                     {p.steps.map((st) => (
                       <li key={st.step_index}>Step {st.step_index + 1}: {st.delay_seconds === 0 ? "immediately" : `after ${st.delay_seconds / 60} min`} → {st.additional_targets?.length ? [st, ...st.additional_targets].map(destination).join(st.routing === "round_robin" ? " → " : " + ") : st.target_kind}{st.routing === "round_robin" && " (round robin)"}</li>
@@ -104,7 +114,7 @@ export default function Services() {
 
       <NewService open={svcOpen} onClose={() => setSvcOpen(false)} policies={policies} onDone={() => { setSvcOpen(false); mutate(); }} />
       <EditService roomsAvailable={!!data?.slack_rooms_available} svc={editSvc} policies={policies} services={(data?.services ?? []).filter((x) => !x.archived)} onClose={() => setEditSvc(null)} onDone={() => { setEditSvc(null); mutate(); }} />
-      <NewPolicy open={polOpen} onClose={() => setPolOpen(false)} onDone={() => { setPolOpen(false); mutatePol(); }} />
+      {policy && <PolicyForm policy={policy === "new" ? undefined : policy} onClose={() => setPolicy(null)} onDone={() => { setPolicy(null); mutatePol(); }} />}
       <Modal open={!!token} onClose={() => setToken(null)} title={`Ingest token for ${token?.service}`}>
         <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">Copy this now. It is shown once and only its hash is stored.</p>
         {token && <CopyField value={token.value} />}
@@ -192,13 +202,16 @@ function EditServiceForm({ svc, policies, services, roomsAvailable, onClose, onD
   );
 }
 
-function NewPolicy({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
-  const { data: sch } = useSWR<{ schedules: Schedule[] }>(open ? "/schedules" : null, fetcher);
-  const { data: mem } = useSWR<{ members: Member[] }>(open ? "/members" : null, fetcher);
-  const { data: ag } = useSWR<{ agents: AutomationAgent[] }>(open ? "/automation-agents" : null, fetcher);
-  const [name, setName] = useState("");
-  const [repeat, setRepeat] = useState("1");
-  const [steps, setSteps] = useState<{ delay: string; kind: string; target: string; rotate?: boolean; extra: HumanTarget[] }[]>([{ delay: "0", kind: "", target: "", extra: [] }]);
+function PolicyForm({ policy, onClose, onDone }: { policy?: Policy; onClose: () => void; onDone: () => void }) {
+  const { data: sch, error: schError } = useSWR<{ schedules: Schedule[] }>("/schedules", fetcher);
+  const { data: mem, error: memError } = useSWR<{ members: Member[] }>("/members", fetcher);
+  const { data: ag, error: agError } = useSWR<{ agents: AutomationAgent[] }>("/automation-agents", fetcher);
+  const [name, setName] = useState(policy?.name ?? "");
+  const [repeat, setRepeat] = useState(String(policy?.repeat_count ?? 1));
+  const [steps, setSteps] = useState<{ delay: string; kind: string; target: string; rotate?: boolean; extra: HumanTarget[] }[]>(() => policy?.steps.map(s => ({
+    delay: String(s.delay_seconds / 60), kind: s.target_kind, target: s.target_id,
+    rotate: s.routing === "round_robin", extra: s.additional_targets ?? [],
+  })) ?? [{ delay: "0", kind: "", target: "", extra: [] }]);
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   // A step with no explicit kind notifies a schedule, or a person when the organization has no schedules yet (a new
@@ -207,28 +220,29 @@ function NewPolicy({ open, onClose, onDone }: { open: boolean; onClose: () => vo
   const kindOf = (x: { kind: string }) => x.kind || defaultKind;
   const targets = (k: string) => (k === "schedule" ? (sch?.schedules ?? []).map((s) => ({ id: s.id, name: s.name })) : k === "agent" ? (ag?.agents ?? []).filter((a) => !a.revoked_at).map((a) => ({ id: a.id, name: a.name })) : (mem?.members ?? []).map((m) => ({ id: m.id, name: m.name || m.email })));
   const agentLast = kindOf(steps[steps.length - 1]) === "agent";
+  const loadError = schError || memError || agError;
   const loaded = sch !== undefined && mem !== undefined && ag !== undefined;
   const emptyStep = loaded ? steps.findIndex((s) => !(s.target || targets(kindOf(s))[0]?.id)) : -1;
   return (
-    <Modal open={open} onClose={onClose} title="New escalation policy">
+    <Modal open onClose={onClose} title={policy ? "Edit escalation policy" : "New escalation policy"}>
       <form className="space-y-4" onSubmit={async (e) => {
         e.preventDefault(); setBusy(true); setErr(null);
         try {
-          await api("POST", "/escalation-policies", {
+          await api(policy ? "PUT" : "POST", policy ? `/escalation-policies/${policy.id}` : "/escalation-policies", {
             name, repeat_count: Number(repeat),
-            steps: steps.map((s) => ({ additional_targets: s.extra, routing: s.extra.length && s.rotate ? "round_robin" : "all", delay_seconds: Number(s.delay) * 60, target_kind: kindOf(s), target_id: s.target || targets(kindOf(s))[0]?.id })),
+            steps: steps.map((s) => ({ additional_targets: s.extra, routing: s.extra.length && s.rotate ? "round_robin" : "all", delay_seconds: Math.round(Number(s.delay) * 60), target_kind: kindOf(s), target_id: s.target || targets(kindOf(s))[0]?.id })),
           });
-          setName(""); setSteps([{ delay: "0", kind: "", target: "", extra: [] }]); onDone();
+          onDone();
         } catch (x) { setErr(x); } finally { setBusy(false); }
       }}>
-        {err !== null && <ErrorNote error={err} />}
+        {(err || loadError) && <ErrorNote error={err || loadError} />}
         <Field label="Name">{(id) => <Input id={id} required value={name} onChange={(e) => setName(e.target.value)} />}</Field>
-        <Field label="Repeat the whole policy" hint="Times to start over if nobody acknowledges.">{(id) => <Input id={id} type="number" min={0} max={9} value={repeat} onChange={(e) => setRepeat(e.target.value)} />}</Field>
+        <Field label="Repeat the whole policy" hint="Times to start over if nobody acknowledges.">{(id) => <Input id={id} type="number" min={0} max={50} value={repeat} onChange={(e) => setRepeat(e.target.value)} />}</Field>
         {steps.map((s, i) => (
           <fieldset key={i} className="space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
             <legend className="px-1 text-xs font-medium text-slate-500">Step {i + 1}</legend>
             <div className="grid grid-cols-3 gap-2">
-              <Field label="Wait (min)">{(id) => <Input id={id} type="number" min={0} value={s.delay} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, delay: e.target.value } : x)))} />}</Field>
+              <Field label="Wait (min)">{(id) => <Input id={id} type="number" min={0} step="any" value={s.delay} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, delay: e.target.value } : x)))} />}</Field>
               <Field label="Notify">{(id) => <Select id={id} value={kindOf(s)} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, kind: e.target.value, target: "", extra: e.target.value === "agent" ? [] : x.extra.filter(t => t.target_kind !== e.target.value || t.target_id !== targets(e.target.value)[0]?.id) } : x)))}><option value="schedule">Schedule</option><option value="user">Person</option>{(ag?.agents ?? []).some((a) => !a.revoked_at) && <option value="agent">Automation agent (tries first, pages no one)</option>}</Select>}</Field>
               <Field label="Who">{(id) => <Select id={id} value={s.target || targets(kindOf(s))[0]?.id || ""} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, target: e.target.value, extra: x.extra.filter(t => t.target_kind !== kindOf(x) || t.target_id !== e.target.value) } : x)))}>{targets(kindOf(s)).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</Select>}</Field>
             </div>
@@ -256,13 +270,14 @@ function NewPolicy({ open, onClose, onDone }: { open: boolean; onClose: () => vo
                 </label>}
               </details>
             )}
+            {steps.length > 1 && <Button type="button" variant="ghost" size="sm" onClick={() => setSteps(steps.filter((_, j) => j !== i))}>Remove step</Button>}
           </fieldset>
         ))}
         {steps.some((x) => kindOf(x) === "agent") && <p className="text-xs text-slate-500">An automation agent step hands the incident to your investigator and pages no one. The next step still runs after its wait, so a person is reached even if the agent does nothing. The last step must be a person or a schedule.</p>}
         {agentLast && <p role="alert" className="text-xs text-red-600">The last step must be a person or a schedule.</p>}
         {emptyStep >= 0 && <p role="alert" className="text-xs text-red-600">Step {emptyStep + 1} has no one to notify yet. {kindOf(steps[emptyStep]) === "schedule" ? "There are no schedules: create one under Schedules, or choose Person." : "Choose who to notify."}</p>}
         <Button type="button" variant="ghost" size="sm" onClick={() => setSteps([...steps, { delay: "15", kind: "user", target: "", extra: [] }])}><Plus className="h-4 w-4" />Add step</Button>
-        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy} disabled={agentLast || emptyStep >= 0}>Create</Button></div>
+        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy} disabled={!loaded || agentLast || emptyStep >= 0}>{policy ? "Save" : "Create"}</Button></div>
       </form>
     </Modal>
   );

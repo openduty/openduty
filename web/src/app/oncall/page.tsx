@@ -29,6 +29,7 @@ export default function OnCall() {
   const { me } = useAuth();
   const { data, error, mutate } = useSWR<{ schedules: Schedule[] }>("/schedules", fetcher);
   const [open, setOpen] = useState(false);
+  const toast = useToast();
   const [layerFor, setLayerFor] = useState<Schedule | null>(null);
   const [overrideFor, setOverrideFor] = useState<Schedule | null>(null);
   const [swapFor, setSwapFor] = useState<Schedule | null>(null);
@@ -50,6 +51,11 @@ export default function OnCall() {
                   {me.can.manage && <RotationHours schedule={s} />}
                   {me.can.manage && <Button variant="ghost" size="sm" onClick={() => setOverrideFor(s)}>Add override</Button>}
                   {me.can.respond && <Button variant="ghost" size="sm" onClick={() => setSwapFor(s)}><ArrowLeftRight className="h-4 w-4" />Swap my shift</Button>}
+                  {me.can.manage && <Button variant="danger" size="sm" onClick={async () => {
+                    if (!confirm(`Delete schedule ${s.name} and all its rotations and overrides?`)) return;
+                    try { await api("DELETE", `/schedules/${s.id}`); toast("Schedule deleted"); mutate(); }
+                    catch (x) { toast(x instanceof Error ? x.message : "Could not delete schedule", "err"); }
+                  }}>Delete</Button>}
                 </div>
               </li>
             ))}
