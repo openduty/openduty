@@ -5,11 +5,14 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/smtp"
 	"net/url"
@@ -287,11 +290,72 @@ func (s SMTP) Send(ctx context.Context, d Delivery) (string, error) {
 	send := s.Send_
 	if send == nil {
 		send = smtp.SendMail
+		if smtpImplicitTLS(s.Addr) {
+			send = sendImplicitTLS
+		}
 	}
 	if err := send(s.Addr, auth, s.From, []string{d.Address}, []byte(b.String())); err != nil {
 		return "", redact(err, s.Password)
 	}
 	return "", nil
+}
+
+// smtpImplicitTLS reports whether the address is on port 465, where the connection is TLS from the first byte
+// (SMTPS) rather than upgraded with STARTTLS. smtp.SendMail only does the latter.
+func smtpImplicitTLS(addr string) bool {
+	_, port, err := net.SplitHostPort(addr)
+	return err == nil && port == "465"
+}
+
+// smtpRootCAs is nil (the system roots) except in tests.
+var smtpRootCAs *x509.CertPool
+
+// sendImplicitTLS is smtp.SendMail for a server that expects TLS immediately. The certificate is always verified
+// against the host name in addr.
+func sendImplicitTLS(addr string, a smtp.Auth, from string, to []string, msg []byte) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	d := net.Dialer{Timeout: 20 * time.Second}
+	conn, err := tls.DialWithDialer(&d, "tcp", addr, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: smtpRootCAs})
+	if err != nil {
+		return err
+	}
+	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		conn.Close()
+		return err
+	}
+	defer c.Close()
+	if a != nil {
+		if ok, _ := c.Extension("AUTH"); !ok {
+			return errors.New("smtp: server does not support AUTH")
+		}
+		if err := c.Auth(a); err != nil {
+			return err
+		}
+	}
+	if err := c.Mail(from); err != nil {
+		return err
+	}
+	for _, r := range to {
+		if err := c.Rcpt(r); err != nil {
+			return err
+		}
+	}
+	w, err := c.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(msg); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return c.Quit()
 }
 
 // ---- Pushover (address = user key) ----

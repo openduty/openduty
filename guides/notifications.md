@@ -94,3 +94,15 @@ acknowledges or resolves anything. If the endpoint is down or slow, the incident
 is unaffected and the failure is noted on the timeline.
 
 For an on-request root-cause analysis draft, see [Root-cause drafts](root-cause-drafts.md).
+
+## Email (SMTP)
+
+Set `OPENDUTY_SMTP_ADDR` (`host:port`), `OPENDUTY_SMTP_FROM`, and, if the server needs a login, `OPENDUTY_SMTP_USER` and
+`OPENDUTY_SMTP_PASSWORD`. Port 465 is treated as TLS from the first byte (SMTPS); any other port uses STARTTLS when the
+server offers it. The server certificate is always checked against the host name. The same settings send page emails,
+sign-up confirmation links and status page notices.
+
+Cloudflare Email Service (beta) works this way: `OPENDUTY_SMTP_ADDR=smtp.mx.cloudflare.net:465`, user `api_token`, password
+a Cloudflare API token with the Email Sending: Edit permission, and `OPENDUTY_SMTP_FROM` an address on a domain you have
+onboarded under Email Service in the Cloudflare dashboard. Tested here against a fake TLS server, not yet against
+Cloudflare itself.
