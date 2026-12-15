@@ -1,0 +1,49 @@
+name: Bug report
+description: Something does not work, or works differently from what a guide says
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Remove tokens, passwords, hostnames you do not want public and customer data** from
+        everything you paste. A vulnerability does not belong here: use the Security tab instead (see SECURITY.md).
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What you did, what you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest way to see it again. A curl command or a few clicks is ideal.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release or commit (`openduty -version` prints it, and so does the first line of the startup log).
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run it
+      options: [Docker Compose, Helm chart, systemd with a package, From source, Other]
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where it happens
+      multiple: true
+      options: [Web app, REST API, Paging and notifications, Schedules and escalation, Checks and agents, Status pages, Integrations, Install and upgrade, Documentation]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, screenshots or the response body
+      description: Only what is relevant, with secrets removed.
+      render: shell

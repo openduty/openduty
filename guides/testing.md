@@ -18,6 +18,9 @@ It needs Go, Node, and a Postgres with the roles from `deploy/bootstrap.sql`. By
 container (`docker exec ... openduty-test-pg`); set `E2E_PG_ADMIN` (a command that runs `psql` as a superuser) and
 `E2E_PG_HOSTPORT` to use another one. CI does exactly that in the `browser` job.
 
+`SCREENSHOTS=1 npx playwright test screenshots --project=chromium` rewrites the pictures in `guides/img` that the README
+shows, from made-up services in the throwaway database. It does nothing without `SCREENSHOTS=1`.
+
 What it covers today:
 
 | Area | Spec |
@@ -32,6 +35,7 @@ What it covers today:
 | The single sign-on button (#118): a link after the password form in the Tab order carrying the same-site `next`, a hostile `next` not passed on, 320 px, focus ring and contrast in both themes, and following it on a server with no provider returns to the form with the real "not set up" notice. **The harness has no identity provider**: the one made-up thing is the answer of `/auth/config`, so the button is drawn; the round trip through a provider is covered by the Go tests of `internal/oidcauth` only | `signin.spec.ts` |
 | Schedules: create, add a rotation, add an override, remove it, a backwards override is refused | `schedules.spec.ts` |
 | Status pages: a draft is invisible to visitors, publishing shows its components to anyone | `statuspages.spec.ts` |
+| Status badges and the widget (#136): the snippets on the Status pages screen, a page that includes the widget gets a frame showing the state, a badge renders as an image | `status-embed.spec.ts` |
 | Checks: create, pause, resume, delete, incomplete form refused; the enrol-agent dialog | `checks.spec.ts` |
 | Notification channels: contact methods, notification rules, a malformed address refused, two-factor setup refuses a wrong code | `settings.spec.ts` |
 | Keyboard only: a dialog opens, starts on its first field, names itself, keeps focus off the page behind, closes with Escape; links show a focus ring | `keyboard.spec.ts` |

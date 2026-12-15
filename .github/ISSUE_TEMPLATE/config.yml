@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/openduty/openduty/security
+    about: Do not post vulnerabilities, tokens or incident details in a public issue. Use the Security tab; see SECURITY.md.
+  - name: Documentation
+    url: https://github.com/openduty/openduty/tree/main/guides
+    about: Setup, agents, notifications, status pages and the rest, one guide per topic.

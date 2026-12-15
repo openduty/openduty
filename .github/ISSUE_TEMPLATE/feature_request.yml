@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest something OpenDuty should do
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today? Describe the situation, not only the feature.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: How it could work. A rough idea is fine.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do today instead
+      description: A workaround, another tool, or a script. It helps us see what matters.
+  - type: checkboxes
+    id: pager
+    attributes:
+      label: It must not make paging less reliable
+      options:
+        - label: I have thought about what happens to a page if this feature fails or is slow
