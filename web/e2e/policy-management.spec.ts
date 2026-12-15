@@ -70,3 +70,25 @@ test("a service blocks deletion of its policy", async ({ page }) => {
   await expect(page.getByText(/policy is used by .*service/)).toBeVisible();
   await expect(row).toBeVisible();
 });
+
+test("a channel needs a human fallback and stays in simultaneous mode", async ({ page }) => {
+  const name = uniq("channel policy");
+  const channel = uniq("ops");
+  const { id } = await call("POST", "/escalation-channels", { name: channel, url: "https://hooks.slack.com/services/T/B/fixture" });
+  await signedIn(page, "/app/services/");
+  await page.getByRole("button", { name: "New policy" }).click();
+  await page.getByLabel("Name", { exact: true }).fill(name);
+  await page.getByLabel("Notify").first().selectOption("channel");
+  await page.getByLabel("Who", { exact: true }).first().selectOption(id);
+  await expect(page.getByRole("button", { name: "Create" })).toBeDisabled();
+  await page.getByText(/Also page at this step/).click();
+  await page.getByRole("checkbox", { name: /· Person/ }).first().check();
+  await expect(page.getByRole("checkbox", { name: /Round robin/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "Create" }).click();
+  const row = page.getByRole("listitem").filter({ hasText: name });
+  await expect(row).toContainText(channel);
+  await row.getByRole("button", { name: "Edit" }).click();
+  await expect(page.getByLabel("Who", { exact: true }).first()).toHaveValue(id);
+  await page.getByText(/Also page at this step/).click();
+  await expect(page.getByRole("checkbox", { name: /· Person/ }).first()).toBeChecked();
+});

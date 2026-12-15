@@ -84,7 +84,7 @@ func (w *Watchdog) RefreshSnapshot(ctx context.Context) error {
 		}
 		rows, err := tx.Query(ctx, `SELECT s.target_kind,s.target_id::text,s.additional_targets FROM service sv
  JOIN escalation_step s ON s.policy_id=sv.escalation_policy_id
- WHERE sv.id=$1::uuid AND sv.archived_at IS NULL AND s.target_kind IN ('user','schedule')
+ WHERE sv.id=$1::uuid AND sv.archived_at IS NULL AND s.target_kind <> 'agent'
  ORDER BY s.step_index`, *fb)
 		if err != nil {
 			return err
@@ -104,7 +104,7 @@ func (w *Watchdog) RefreshSnapshot(ctx context.Context) error {
 		}
 		at := w.now()
 		for _, step := range steps {
-			users, _, err := schedule.ResolveTargets(ctx, tx, step, at)
+			users, _, _, err := schedule.ResolveTargets(ctx, tx, step, at)
 			if err != nil {
 				return err
 			}

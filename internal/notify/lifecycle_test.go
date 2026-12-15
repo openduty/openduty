@@ -89,3 +89,53 @@ func TestLifecycleWorker(t *testing.T) {
 		t.Error("no webhook")
 	}
 }
+
+func TestChannelWorker(t *testing.T) {
+	e := wsetup(t)
+	ctx := t.Context()
+	e.store.SetSigningSecret([]byte("stable"))
+	const url = "https://hooks.slack.com/services/T/B/private"
+	blob, err := e.store.SealOutbound("channel/"+e.org+"/"+e.user, []byte(url), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	e.in(func(tx tenancy.TenantTx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO escalation_channel(id,org_id,name,destination) VALUES($1,$2,'ops',$3)`, e.user, e.org, blob); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `INSERT INTO notification(org_id,incident_id,kind,subject,idempotency_key,send_after) VALUES($1,$2,'slack',$3,'chan',now()) RETURNING id::text`, e.org, e.inc, e.user).Scan(&id)
+	})
+	human := e.add(0, 3)
+	orig := subscriberClient
+	t.Cleanup(func() { subscriberClient = orig })
+	code := 503
+	subscriberClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(r.Body)
+		if r.URL.String() != url || r.Header.Get("X-OpenDuty-Delivery") != id || !strings.Contains(string(b), "Disk full") || !strings.Contains(string(b), "/incidents/"+e.inc) || strings.Contains(string(b), "/a/") {
+			t.Error("wrong channel request")
+		}
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	w := e.worker()
+	if _, err := w.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _ := e.row(human); state != "sent" {
+		t.Fatal(state)
+	}
+	if state, msg, _ := e.row(id); state != "pending" || strings.Contains(msg, "private") {
+		t.Fatal(state, msg)
+	}
+	e.in(func(tx tenancy.TenantTx) error {
+		_, err := tx.Exec(ctx, "UPDATE notification SET claimed_until=now() WHERE id=$1", id)
+		return err
+	})
+	code = 200
+	if _, err := w.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, attempts := e.row(id); state != "sent" || attempts != 2 {
+		t.Fatal(state, attempts)
+	}
+}

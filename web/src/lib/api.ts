@@ -216,13 +216,13 @@ export interface Service {
   incident_room_urgency: "high" | "any";
 }
 
-export type HumanTarget = { target_kind: "user" | "schedule"; target_id: string };
+export type PolicyTarget = { target_kind: "user" | "schedule" | "channel"; target_id: string };
 export interface PolicyStep {
-  additional_targets?: HumanTarget[];
+  additional_targets?: PolicyTarget[];
   routing?: "all" | "round_robin";
   step_index: number;
   delay_seconds: number;
-  target_kind: "user" | "schedule" | "agent";
+  target_kind: "user" | "schedule" | "agent" | "channel";
   target_id: string;
 }
 

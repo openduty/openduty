@@ -109,7 +109,7 @@ func (e *Engine) runStep(ctx context.Context, tx tenancy.TenantTx, r incidentRow
 		return e.runAgentStep(ctx, tx, r, st, round)
 	}
 	targets := append([]schedule.Target{{Kind: st.Kind, ID: st.Target}}, st.Additional...)
-	users, gaps, err := schedule.ResolveTargets(ctx, tx, targets, now)
+	users, gaps, channels, err := schedule.ResolveTargets(ctx, tx, targets, now)
 	if err != nil {
 		return err
 	}
@@ -159,6 +159,14 @@ func (e *Engine) runStep(ctx context.Context, tx tenancy.TenantTx, r incidentRow
 		}
 		eligible = []string{eligible[turn%int64(len(eligible))]}
 	}
+	for _, channel := range channels {
+		key := fmt.Sprintf("%s:%d:channel:%s:%d", r.ID, st.Index, channel, round)
+		if _, err := tx.Exec(ctx, `INSERT INTO notification(org_id,incident_id,kind,subject,urgency,step_index,idempotency_key,send_after)
+ VALUES($1,$2,'slack',$3,$4,$5,$6,now()) ON CONFLICT(org_id,idempotency_key) DO NOTHING`,
+			tx.OrgID(), r.ID, channel, r.Urgency, st.Index, key); err != nil {
+			return err
+		}
+	}
 	for _, u := range eligible {
 		for _, p := range plans[u] {
 			key := fmt.Sprintf("%s:%d:%s:%s:%d", r.ID, st.Index, u, p.RuleID, round)
@@ -175,7 +183,7 @@ func (e *Engine) runStep(ctx context.Context, tx tenancy.TenantTx, r incidentRow
 	if _, err := tx.Exec(ctx, `SELECT pg_notify('notification_due', '')`); err != nil {
 		return err
 	}
-	return addEvent(ctx, tx, r.ID, "escalated", "system", map[string]any{"step": st.Index, "round": round, "users": eligible})
+	return addEvent(ctx, tx, r.ID, "escalated", "system", map[string]any{"step": st.Index, "round": round, "users": eligible, "channels": channels})
 }
 
 // raiseExhausted never gives up silently: it raises an incident on the org's

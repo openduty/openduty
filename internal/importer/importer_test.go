@@ -402,3 +402,29 @@ func mintTestToken(ctx context.Context, tx tenancy.TenantTx, serviceID string) (
 	_, err := tx.Exec(ctx, `INSERT INTO service_token (org_id, service_id, token_hash) VALUES ($1::uuid, $2::uuid, $3)`, tx.OrgID(), serviceID, sum[:])
 	return tok, err
 }
+
+func TestGrafanaChannelFallback(t *testing.T) {
+	st, org := setup(t)
+	ctx := t.Context()
+	var id string
+	if err := st.InTenant(ctx, org, "", func(tx tenancy.TenantTx) error {
+		return tx.QueryRow(ctx, `INSERT INTO escalation_channel(org_id,name,destination) VALUES($1,'ops','sealed') RETURNING id::text`, org).Scan(&id)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw := strings.Replace(string(grafanaBundle(t, "weekly", 7*86400, nil)), `"type":"trigger_action"`, `"type":"trigger_action","openduty_channel_id":"`+id+`"`, 1)
+	m, err := ParseGrafanaOnCall([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := uniqueModel(t)
+	policy := &model.Policies[0]
+	policy.Steps = m.Policies[0].Steps
+	if _, err := Apply(ctx, st, org, model, mintTestToken); err == nil || !strings.Contains(err.Error(), "must end") {
+		t.Fatal(err)
+	}
+	policy.Steps = append(policy.Steps, Step{TargetKind: "user", TargetExt: "U1"})
+	if _, err := Apply(ctx, st, org, model, mintTestToken); err != nil {
+		t.Fatal(err)
+	}
+}
