@@ -3,6 +3,9 @@ import { ADMIN, admin } from "./api";
 
 export async function signIn(page: Page, next?: string) {
   await page.goto(next ? `/app/login/?next=${encodeURIComponent(next)}` : "/app/login/");
+  // The email field takes focus when the page has started up. Typing before that loses the email: the page
+  // resets the field when it takes over (seen on WebKit in CI as an empty email next to a filled password).
+  await expect(page.getByLabel("Email")).toBeFocused();
   await page.getByLabel("Email").fill(ADMIN.email);
   await page.getByLabel("Password").fill(ADMIN.password);
   await page.getByRole("button", { name: "Sign in" }).click();
