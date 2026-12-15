@@ -28,7 +28,7 @@ touch "$work/site/.nojekyll"
 cat >"$work/site/index.html" <<HTML
 <!doctype html><meta charset="utf-8"><title>OpenDuty package repositories</title>
 <h1>OpenDuty package repositories</h1>
-<p>Signed apt and dnf repositories for <code>openduty-agent</code>. Instructions:
+<p>Signed apt and dnf repositories for <code>openduty-agent</code> and <a href="https://github.com/openduty/openduty/blob/main/guides/probe.md">openduty-probe</a>. Instructions:
 <a href="https://github.com/openduty/openduty/blob/main/guides/install.md">guides/install.md</a>.</p>
 <p>Repository key fingerprint: <code>$(cat "$work/out/FINGERPRINT")</code></p>
 HTML

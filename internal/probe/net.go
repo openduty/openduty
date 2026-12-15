@@ -62,7 +62,8 @@ func runTLS(ctx context.Context, s Spec) Result {
 	_, verr := leaf.Verify(opts)
 	days := time.Until(leaf.NotAfter).Hours() / 24
 	detail := map[string]any{
-		"not_after": leaf.NotAfter.UTC().Format(time.RFC3339), "days_left": int(days), "issuer": leaf.Issuer.CommonName,
+		"not_before": leaf.NotBefore.UTC().Format(time.RFC3339),
+		"not_after":  leaf.NotAfter.UTC().Format(time.RFC3339), "days_left": int(days), "issuer": leaf.Issuer.CommonName,
 		"subject": leaf.Subject.CommonName, "san": leaf.DNSNames,
 		"self_signed": leaf.Issuer.String() == leaf.Subject.String() && leaf.CheckSignatureFrom(leaf) == nil,
 		"chain_len":   len(st.PeerCertificates), "tls_version": tlsVersion(st.Version),

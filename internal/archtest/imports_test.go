@@ -47,6 +47,11 @@ type rule struct {
 
 var rules = []rule{
 	{
+		why:    "regional checks cannot access customer state or send pages",
+		from:   "cmd/openduty-probe",
+		forbid: []string{"internal/api", "internal/db", "internal/incident", "internal/tenancy", "internal/notify", "internal/schedule", "github.com/jackc/pgx", "database/sql"},
+	},
+	{
 		why:    "check and notify must not reach into incident internals; use interfaces in internal/core",
 		from:   "internal/check",
 		forbid: []string{"internal/incident"},

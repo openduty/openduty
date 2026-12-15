@@ -1,31 +1,28 @@
-# Builds the openduty-agent .deb and .rpm from a binary the release already built, signed and checksummed.
+# Builds the openduty-@ROLE@ .deb and .rpm from a binary the release already built, signed and checksummed.
 # The @NAME@ placeholders (VERSION without a leading v, ARCH amd64 or arm64, BIN the binary, UNIT the unit file, ENVFILE the config template) are
 # filled in by build-packages.sh, which also rewrites the unit's ExecStart path for /usr/bin.
-name: openduty-agent
+name: openduty-@ROLE@
 arch: @ARCH@
 platform: linux
 version: @VERSION@
 section: admin
 priority: optional
 maintainer: OpenDuty contributors <noreply@openduty.invalid>
-description: |
-  OpenDuty check agent: an outbound-only vantage point that runs HTTP, TCP, TLS, DNS, ping and host checks for an
-  OpenDuty server. It listens on no port, holds no database credentials, runs as an unprivileged user with no
-  capabilities, and never updates itself: upgrade it with your package manager.
+description: "@DESCRIPTION@"
 homepage: https://github.com/openduty/openduty
 license: MIT
 contents:
   - src: @BIN@
-    dst: /usr/bin/openduty-agent
+    dst: /usr/bin/openduty-@ROLE@
     file_info:
       mode: 0755
   - src: @UNIT@
-    dst: /usr/lib/systemd/system/openduty-agent.service
+    dst: /usr/lib/systemd/system/openduty-@ROLE@.service
     file_info:
       mode: 0644
   # A config file: an upgrade never overwrites local edits (dpkg conffile, rpm %config(noreplace)).
   - src: @ENVFILE@
-    dst: /etc/openduty/agent.env
+    dst: /etc/openduty/@ROLE@.env
     type: config|noreplace
     file_info:
       mode: 0600
@@ -34,6 +31,6 @@ contents:
     file_info:
       mode: 0755
 scripts:
-  postinstall: deploy/packaging/postinstall.sh
-  preremove: deploy/packaging/preremove.sh
-  postremove: deploy/packaging/postremove.sh
+  postinstall: @WORK@/postinstall.sh
+  preremove: @WORK@/preremove.sh
+  postremove: @WORK@/postremove.sh

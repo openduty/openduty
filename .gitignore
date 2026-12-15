@@ -5,3 +5,6 @@ web/out/
 internal/ui/dist/*
 !internal/ui/dist/placeholder.html
 result
+
+/dist/probe/
+/openduty-probe

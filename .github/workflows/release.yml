@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        artifact: [openduty, openduty-notify, openduty-agent, openduty-relay]
+        artifact: [openduty, openduty-notify, openduty-agent, openduty-relay, openduty-probe]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -26,7 +26,7 @@ jobs:
       - run: go install golang.org/x/vuln/cmd/govulncheck@latest
       - run: govulncheck -mode=binary "bin/${{ matrix.artifact }}"
 
-  # Created once, here, so the four binary jobs below only ever upload to it.
+  # Created once, here, so the binary jobs below only ever upload to it.
   release:
     needs: vulncheck
     runs-on: ubuntu-latest
@@ -45,7 +45,7 @@ jobs:
       id-token: write   # keyless signing
     strategy:
       matrix:
-        artifact: [openduty, openduty-notify, openduty-agent, openduty-relay]
+        artifact: [openduty, openduty-notify, openduty-agent, openduty-relay, openduty-probe]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -73,7 +73,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.ref_name }}" dist/* --clobber
 
-  # Native packages for the agent, built from the very binaries the job above signed and checksummed (nothing is
+  # Native packages for the agent and probe, built from the very binaries the job above signed and checksummed (nothing is
   # compiled again), then added to the signed apt and dnf repositories on the Pages branch.
   packages:
     needs: binaries
@@ -96,26 +96,33 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p in
-          gh release download "$TAG" --repo "${{ github.repository }}" --dir in --pattern 'openduty-agent_*_linux_*' --pattern 'openduty-agent_SHA256SUMS'
-          (cd in && grep '_linux_' openduty-agent_SHA256SUMS | sha256sum -c -)
-          for arch in amd64 arm64; do
-            cosign verify-blob --bundle "in/openduty-agent_${TAG}_linux_${arch}.sigstore.json" \
-              --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}" \
-              --certificate-oidc-issuer https://token.actions.githubusercontent.com "in/openduty-agent_${TAG}_linux_${arch}"
+          for name in openduty-agent openduty-probe; do
+            gh release download "$TAG" --repo "${{ github.repository }}" --dir in --pattern "${name}_*_linux_*" --pattern "${name}_SHA256SUMS"
+            (cd in && grep '_linux_' "${name}_SHA256SUMS" | sha256sum -c -)
+            for arch in amd64 arm64; do
+              bin="in/${name}_${TAG}_linux_${arch}"
+              cosign verify-blob --bundle "$bin.sigstore.json" \
+                --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}" \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com "$bin"
+            done
           done
       - name: Build the packages
         env:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          chmod +x in/openduty-agent_"${TAG}"_linux_*
-          deploy/packaging/build-packages.sh "$TAG" pkgs "in/openduty-agent_${TAG}_linux_amd64" "in/openduty-agent_${TAG}_linux_arm64"
-          # The binary inside each package must be the signed one, byte for byte.
-          for arch in amd64 arm64; do
-            d=$(mktemp -d); dpkg-deb -x "pkgs/openduty-agent_${TAG#v}_${arch}.deb" "$d"
-            cmp "$d/usr/bin/openduty-agent" "in/openduty-agent_${TAG}_linux_${arch}"
+          for role in agent probe; do
+            name="openduty-$role"
+            prefix="in/${name}_${TAG}_linux"
+            chmod +x "${prefix}_amd64" "${prefix}_arm64"
+            deploy/packaging/build-packages.sh "$TAG" pkgs "${prefix}_amd64" "${prefix}_arm64" "$role"
+            for arch in amd64 arm64; do
+              d=$(mktemp -d)
+              dpkg-deb -x pkgs/"${name}"_*_"${arch}".deb "$d"
+              cmp "$d/usr/bin/$name" "${prefix}_${arch}"
+            done
+            (cd pkgs && sha256sum "./$name"*.deb "./$name"*.rpm > "${name}_packages_SHA256SUMS")
           done
-          (cd pkgs && sha256sum ./* > "openduty-agent_packages_SHA256SUMS")
       - name: Sign the packages (keyless) and attach them to the release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -154,6 +154,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: deploy/packaging/ci-test.sh
+      - run: deploy/packaging/test-probe.sh
       - name: Publishing keeps older releases
         run: |
           set -euo pipefail
@@ -172,7 +173,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        artifact: [openduty, openduty-notify, openduty-agent, openduty-relay, openduty-investigator]
+        artifact: [openduty, openduty-notify, openduty-agent, openduty-relay, openduty-investigator, openduty-probe]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -200,9 +201,9 @@ jobs:
       - name: Verify every unit
         run: |
           set -euo pipefail
-          for u in openduty openduty-agent openduty-migrate openduty-notify openduty-relay; do sudo useradd --system -M "$u" 2>/dev/null || true; done
-          for b in openduty openduty-notify openduty-agent openduty-relay; do printf '#!/bin/sh\n' | sudo tee "/usr/local/bin/$b" >/dev/null; sudo chmod +x "/usr/local/bin/$b"; done
-          sudo mkdir -p /etc/openduty; for f in openduty migrate agent relay notify; do sudo touch "/etc/openduty/$f.env"; done
+          for u in openduty openduty-agent openduty-probe openduty-migrate openduty-notify openduty-relay; do sudo useradd --system -M "$u" 2>/dev/null || true; done
+          for b in openduty openduty-notify openduty-agent openduty-probe openduty-relay; do printf '#!/bin/sh\n' | sudo tee "/usr/local/bin/$b" >/dev/null; sudo chmod +x "/usr/local/bin/$b"; done
+          sudo mkdir -p /etc/openduty; for f in openduty migrate agent probe relay notify; do sudo touch "/etc/openduty/$f.env"; done
           sudo cp deploy/systemd/*.service /etc/systemd/system/
           fail=0
           for u in deploy/systemd/*.service; do

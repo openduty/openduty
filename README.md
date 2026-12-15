@@ -66,6 +66,7 @@ The [wiki](https://github.com/openduty/openduty/wiki) is the map; these are the 
 - [Using OpenSRE alongside OpenDuty](guides/opensre.md)
 - [Root-cause drafts (optional, AI)](guides/root-cause-drafts.md)
 - [Install, releases and verifying signatures](guides/install.md)
+- [Regional probes for one-off checks](guides/probe.md)
 - [Notification channels and the delivery webhook](guides/integrations.md)
 - [Alert rules: drop, route, re-prioritise and group alerts](guides/alert-rules.md)
 - [Runbook links and post-incident reviews](guides/runbooks-and-reviews.md)

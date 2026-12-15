@@ -18,11 +18,14 @@ gpgq() { gpg --batch --yes --pinentry-mode loopback --passphrase "${GPG_PASSPHRA
 
 # ---- apt ----
 apt="$out/apt"; rm -rf "$apt"
-mkdir -p "$apt/pool/main/o/openduty-agent"
-cp "$pkgs"/*.deb "$apt/pool/main/o/openduty-agent/"
+for deb in "$pkgs"/*.deb; do
+ name=$(basename "$deb"); name=${name%%_*}
+ mkdir -p "$apt/pool/main/o/$name"
+ cp "$deb" "$apt/pool/main/o/$name/"
+done
 archs=()
 for a in amd64 arm64; do
-	ls "$apt"/pool/main/o/openduty-agent/*_"$a".deb >/dev/null 2>&1 && archs+=("$a")
+	ls "$apt"/pool/main/o/*/*_"$a".deb >/dev/null 2>&1 && archs+=("$a")
 done
 [ ${#archs[@]} -gt 0 ] || { echo "no .deb files in $pkgs" >&2; exit 1; }
 (

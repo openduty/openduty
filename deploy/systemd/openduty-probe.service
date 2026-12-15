@@ -1,0 +1,33 @@
+[Unit]
+Description=OpenDuty regional website probe
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=openduty-probe
+Group=openduty-probe
+EnvironmentFile=/etc/openduty/probe.env
+ExecStart=/usr/local/bin/openduty-probe
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
