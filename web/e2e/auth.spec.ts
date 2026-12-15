@@ -8,7 +8,8 @@ test.describe("signing in", () => {
     await page.getByLabel("Email").fill(ADMIN.email);
     await page.getByLabel("Password").fill("not-the-password");
     await page.getByRole("button", { name: "Sign in" }).click();
-    await expect(page.getByRole("alert")).toBeVisible();
+    // Next.js keeps its own (usually empty) route announcer with role=alert; the error is the other one.
+    await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toBeVisible();
     await expect(page).toHaveURL(/login/);
   });
 
