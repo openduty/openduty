@@ -434,3 +434,36 @@ func TestASecretInAResolutionNoteIsNotIndexed(t *testing.T) {
 		t.Fatalf("%+v", r.Results)
 	}
 }
+
+func TestIncidentBrowsing(t *testing.T) {
+	e := newEnv(t)
+	e.ownerExec(func(c *pgx.Conn) {
+		_, err := c.Exec(context.Background(), `INSERT INTO incident (org_id,service_id,fingerprint,title,source,state,urgency,escalation_policy_id,triggered_at)
+ SELECT $1::uuid,$2::uuid,sha256(g::text::bytea),'Replica lag','test','triggered','low',
+ (SELECT escalation_policy_id FROM service WHERE id=$2::uuid),now()
+ FROM generate_series(1,101) g`, e.org, e.svc)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, path := range []string{"/api/v1/incidents?", "/api/v1/incidents/search?q=%22replica+lag%22+-disk&"} {
+		for _, bad := range []string{"offset=-1", "offset=x", "service_id=no", "urgency=urgent", "state=broken"} {
+			e.call("GET", path+bad, e.token, nil, 400, nil)
+		}
+		read := func(query string) []incidentJSON {
+			var r struct{ Incidents, Results []incidentJSON }
+			e.call("GET", path+query, e.token, nil, 200, &r)
+			return append(r.Incidents, r.Results...)
+		}
+		for _, filter := range []string{"state=resolved", "service_id=" + e.org, "urgency=high"} {
+			if len(read(filter)) != 0 {
+				t.Fatal(path, filter)
+			}
+		}
+		query := "state=triggered&urgency=low&service_id=" + e.svc + "&limit=2&offset="
+		pair, last := read(query+"99"), read(query+"100")
+		if len(pair) != 2 || len(last) != 1 || pair[1].ID != last[0].ID || pair[0].ID <= pair[1].ID || last[0].Urgency != "low" {
+			t.Fatalf("%s: %v %v", path, pair, last)
+		}
+	}
+}

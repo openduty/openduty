@@ -127,6 +127,7 @@ func reindexBatch(ctx context.Context, tx tenancy.TenantTx, n int) (int, error) 
 type Match struct {
 	ID            string     `json:"id"`
 	Title         string     `json:"title"`
+	Urgency       string     `json:"urgency"`
 	ServiceID     string     `json:"service_id"`
 	Service       string     `json:"service"`
 	State         string     `json:"state"`
@@ -141,8 +142,14 @@ type Match struct {
 	RunbookURL    string     `json:"runbook_url,omitempty"`
 }
 
+type Filters struct {
+	State, ServiceID, Urgency string
+	Offset                    int
+}
+
 // Options bound a search.
 type Options struct {
+	Filters
 	Limit  int           // default 5, at most 20
 	Within time.Duration // how far back, default 180 days, at most 730
 }
@@ -167,12 +174,12 @@ func (o Options) within() time.Duration {
 	return o.Within
 }
 
-const matchCols = `i.id::text, i.title, i.service_id::text, s.name, i.state, i.triggered_at, i.resolved_at,
+const matchCols = `i.id::text, i.title, i.service_id::text, s.name, i.state, i.urgency, i.triggered_at, i.resolved_at,
 	coalesce(i.resolution_note,''), coalesce(left(r.body, 2000),''), coalesce(s.runbook_url,'')`
 
 func scanMatch(row pgx.Rows, m *Match, extra ...any) error {
 	var rev string
-	dest := append([]any{&m.ID, &m.Title, &m.ServiceID, &m.Service, &m.State, &m.TriggeredAt, &m.ResolvedAt, &m.Resolution, &rev, &m.RunbookURL}, extra...)
+	dest := append([]any{&m.ID, &m.Title, &m.ServiceID, &m.Service, &m.State, &m.Urgency, &m.TriggeredAt, &m.ResolvedAt, &m.Resolution, &rev, &m.RunbookURL}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return err
 	}
@@ -300,8 +307,12 @@ func Search(ctx context.Context, tx tenancy.TenantTx, text string, o Options) ([
 	    JOIN incident i ON i.org_id = x.org_id AND i.id = x.incident_id
 	    JOIN service s ON s.org_id = i.org_id AND s.id = i.service_id
 	    LEFT JOIN incident_review r ON r.org_id = i.org_id AND r.incident_id = i.id
-	   WHERE x.doc @@ q.tq AND i.state IN ('resolved','acknowledged','triggered') AND i.triggered_at > now() - make_interval(secs => $2::float8)
-	   ORDER BY score DESC, i.triggered_at DESC LIMIT $3`, text, o.within().Seconds(), o.limit())
+	   WHERE x.doc @@ q.tq AND i.triggered_at > now() - make_interval(secs => $2::float8)
+	     AND ($4 = '' OR i.state = $4)
+	     AND ($5 = '' OR i.service_id = NULLIF($5, '')::uuid)
+	     AND ($6 = '' OR i.urgency = $6)
+	   ORDER BY score DESC, i.triggered_at DESC, i.id DESC LIMIT $3 OFFSET $7`,
+		text, o.within().Seconds(), o.limit(), o.State, o.ServiceID, o.Urgency, o.Offset)
 	if err != nil {
 		return nil, err
 	}

@@ -251,8 +251,15 @@ func (s *Server) listIncidents(ctx context.Context, tx tenancy.TenantTx, _ strin
 		}
 		limit = n
 	}
-	state := r.URL.Query().Get("state")
-	rows, err := tx.Query(ctx, `SELECT `+incidentCols+` FROM incident WHERE ($1 = '' OR state = $1) ORDER BY triggered_at DESC LIMIT $2`, state, limit)
+	f, err := incidentFilters(r)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := tx.Query(ctx, `SELECT `+incidentCols+` FROM incident
+ WHERE ($1 = '' OR state = $1)
+   AND ($2 = '' OR service_id = NULLIF($2, '')::uuid)
+   AND ($3 = '' OR urgency = $3)
+ ORDER BY triggered_at DESC, id DESC LIMIT $4 OFFSET $5`, f.State, f.ServiceID, f.Urgency, limit, f.Offset)
 	if err != nil {
 		return nil, 0, err
 	}

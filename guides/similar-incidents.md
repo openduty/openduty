@@ -5,6 +5,17 @@ before** card lists past resolved incidents that share its words, with what reso
 and the service's runbook. It uses Postgres full-text search and nothing else: no model, no extension, nothing leaves
 your database.
 
+## Browse and share incidents
+
+On **Incidents**, combine a state tab, service and urgency with a search such as `"disk full" or timeout -staging`.
+Search covers the last 730 days and ranks matches by relevance. Clear the search to browse all dates, newest first.
+Use **Next** and **Previous** to page through results. Copy the URL to share the filters and page. The list refreshes
+every five seconds, so new incidents can shift page boundaries. Bulk selections stay on the current page only.
+
+Both `GET /api/v1/incidents` and `GET /api/v1/incidents/search` accept `state`, `service_id` (UUID), `urgency`
+(`high` or `low`) and a zero-based `offset` alongside `limit`. For example, `/api/v1/incidents?urgency=high&limit=100&offset=100`
+returns the second page of high-urgency incidents.
+
 ## What is searched
 
 The title, merged alert summaries, notes (including those written by agents), the resolution note and the

@@ -169,7 +169,7 @@ export function DataTable<T>({
   columns, rows, rowKey, pageSizes = [10, 25, 50, 100],
 }: { columns: Column<T>[]; rows: T[]; rowKey: (row: T) => string; pageSizes?: number[] }) {
   const [sort, setSort] = useState<{ col: number; dir: "asc" | "desc" } | null>(null);
-  const [size, setSize] = useState(pageSizes[0]);
+  const [size, setSize] = useState(pageSizes[0] ?? 1);
   const [page, setPage] = useState(0);
 
   const sorted = useMemo(() => {
@@ -186,7 +186,7 @@ export function DataTable<T>({
 
   const pages = Math.max(1, Math.ceil(sorted.length / size));
   const cur = Math.min(page, pages - 1); // rows can shrink under us when the list refreshes
-  const slice = sorted.slice(cur * size, (cur + 1) * size);
+  const slice = pageSizes.length ? sorted.slice(cur * size, (cur + 1) * size) : sorted;
 
   function cycle(i: number) {
     setPage(0);
@@ -225,7 +225,7 @@ export function DataTable<T>({
           </tbody>
         </table>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400">
+      {pageSizes.length > 0 && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400">
         <label className="flex items-center gap-3 whitespace-nowrap">
           Rows per page
           <select value={size} onChange={(e) => { setSize(Number(e.target.value)); setPage(0); }} className={clsx(control, "w-20 py-1.5")}>
@@ -239,7 +239,7 @@ export function DataTable<T>({
           <button className={nav} onClick={() => setPage(cur + 1)} disabled={cur >= pages - 1}>Next</button>
           <button className={nav} onClick={() => setPage(pages - 1)} disabled={cur >= pages - 1}>Last</button>
         </div>
-      </div>
+      </div>}
     </>
   );
 }

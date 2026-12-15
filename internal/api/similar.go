@@ -17,6 +17,30 @@ func (s *Server) similarRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/incidents/search", s.with(tenancy.ActionRead, s.searchIncidents))
 }
 
+func incidentFilters(r *http.Request) (incsearch.Filters, error) {
+	q := r.URL.Query()
+	f := incsearch.Filters{State: q.Get("state"), ServiceID: q.Get("service_id"), Urgency: q.Get("urgency")}
+	switch f.State {
+	case "", "triggered", "acknowledged", "resolved", "maintenance", "suppressed":
+	default:
+		return f, bad("invalid incident state")
+	}
+	if f.ServiceID != "" && !uuidRe.MatchString(f.ServiceID) {
+		return f, bad("invalid service_id")
+	}
+	if f.Urgency != "" && f.Urgency != "high" && f.Urgency != "low" {
+		return f, bad("urgency must be high or low")
+	}
+	if q.Has("offset") {
+		n, err := strconv.ParseUint(q.Get("offset"), 10, 31)
+		if err != nil {
+			return f, bad("invalid offset")
+		}
+		f.Offset = int(n)
+	}
+	return f, nil
+}
+
 func searchOptions(r *http.Request) (incsearch.Options, error) {
 	var o incsearch.Options
 	q := r.URL.Query()
@@ -64,6 +88,10 @@ func (s *Server) searchIncidents(ctx context.Context, tx tenancy.TenantTx, _ str
 		return nil, 0, bad("q is required, up to 200 characters")
 	}
 	o, err := searchOptions(r)
+	if err != nil {
+		return nil, 0, err
+	}
+	o.Filters, err = incidentFilters(r)
 	if err != nil {
 		return nil, 0, err
 	}
