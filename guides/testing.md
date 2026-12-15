@@ -27,6 +27,7 @@ What it covers today:
 | Dropdown styling and keyboard use | `dropdowns.spec.ts` |
 | Registration: closed by default, switched on and off in settings, a visitor gets an isolated organization, taken email refused; with email confirmation on, "check your email", the refused sign-in with a resend, the confirmation page and a bad link; the blocklist, default limits and administrators settings (Chromium only: it flips installation-wide switches) | `register.spec.ts` |
 | Roles: a viewer and a responder are not offered administration, an admin is, a viewer cannot act on an incident, a responder can, an admin changes a member's role | `roles.spec.ts` |
+| Sign-in polish (#118): the form fits at 360 and 320 px (the width 200% zoom leaves), keyboard-only sign-in with focus on arrival and a visible focus ring, one fixed-text alert for a refusal, all seven single sign-on return notices and a hostile one echoing nothing, the "took too long" end of a failed return, contrast with each notice showing in both themes, no looping animation under reduced motion. In all three engines (Safari leaves buttons out of the Tab order, so there Enter is used) | `signin.spec.ts` |
 | Accessibility (axe, WCAG 2 A/AA and 2.1 AA) on the sign-in screen and eleven pages, light and dark | `a11y.spec.ts` |
 | No sideways scrolling at phone width, acknowledging from a phone | `phone.spec.ts` |
 
