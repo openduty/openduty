@@ -13,6 +13,9 @@ touch Postgres.
 | Kubernetes | the Helm chart in `deploy/helm/openduty` |
 | A remote site to check from | `openduty-agent` alone: the `.deb` or `.rpm` package (below), an Arch package or the Nix flake (below), Homebrew on macOS, `deploy/systemd/openduty-agent.service`, or the `agent` Helm/compose option |
 
+Back up the database before you rely on any of these, and before every upgrade: see
+[Backup, restore and upgrade](backup-restore-upgrade.md).
+
 Postgres is not bundled in the chart. Create the three roles with
 `deploy/bootstrap.sql` once, then run `openduty migrate` (the chart does this as
 a pre-install/upgrade hook; the systemd set does it with `openduty-migrate.service`).
