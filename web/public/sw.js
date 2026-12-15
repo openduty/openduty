@@ -27,7 +27,7 @@ function describe(raw) {
   var p = {};
   try {
     p = raw && typeof raw === "object" ? raw : {};
-  } catch (e) {
+  } catch {
     p = {};
   }
   var high = p.urgency === "high";
@@ -60,7 +60,7 @@ function describe(raw) {
 function parse(event) {
   try {
     return event.data ? event.data.json() : {};
-  } catch (e) {
+  } catch {
     return {};
   }
 }

@@ -71,9 +71,8 @@ function load({ fetchImpl, windows = [], record, subscribe, idbFails = false } =
       getNotifications: ({ tag }) => Promise.resolve(shown.filter((s) => s.options.tag === tag).map((s) => ({ close: () => closed.push(s.options.tag) }))),
     },
   };
-  const module = { exports: {} };
   const ctx = vm.createContext({
-    self, module, URL, setTimeout: (f) => { f(); return 0; }, Promise, indexedDB: idb.indexedDB, atob, Uint8Array, JSON,
+    self, module: { exports: {} }, URL, setTimeout: (f) => { f(); return 0; }, Promise, indexedDB: idb.indexedDB, atob, Uint8Array, JSON,
     fetch: (u, o) => { fetched.push({ url: u, ...o }); return (fetchImpl || (() => Promise.resolve({ ok: true })))(u, o); },
   });
   vm.runInContext(src, ctx);
@@ -83,7 +82,7 @@ function load({ fetchImpl, windows = [], record, subscribe, idbFails = false } =
     for (const h of handlers[type] || []) h(event);
     await Promise.all(waits);
   };
-  return { handlers, shown, closed, opened, fetched, fire, api: module.exports, subscribed, idb: idb.data };
+  return { handlers, shown, closed, opened, fetched, fire, api: ctx.module.exports, subscribed, idb: idb.data };
 }
 
 const push = (payload) => ({ data: { json: () => (payload instanceof Error ? (() => { throw payload; })() : payload) } });
