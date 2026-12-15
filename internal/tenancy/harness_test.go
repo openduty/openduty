@@ -83,6 +83,7 @@ var registry = map[string]probe{
 	"status_subscriber":        {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"status_subscribe_attempt": {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"agent_assignment":         {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"agent_kind":               {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"check_agent_state":        {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"check_result":             {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"check_rollup_1m":          {`org_id = $1`, func(f fixture) string { return f.orgB }},

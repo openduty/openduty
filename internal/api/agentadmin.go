@@ -28,6 +28,7 @@ func (s *Server) agentRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/v1/checks/{id}/history", s.with(tenancy.ActionRead, s.checkHistory))
 	mux.HandleFunc("POST /api/v1/checks", s.with(tenancy.ActionManage, s.createCheck))
 	mux.HandleFunc("POST /api/v1/checks/{id}/baseline", s.with(tenancy.ActionManage, s.acceptBaseline))
+	s.customKindRoutes(mux)
 }
 
 func (s *Server) createEnrolment(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
@@ -129,6 +130,9 @@ type checkIn struct {
 }
 
 func validateTarget(kind, target string) error {
+	if checks.IsCustom(kind) {
+		return nil // the declaring agent's kind decides what a target means; validateCustomCheck bounds it
+	}
 	switch kind {
 	case "http", "journey":
 		u, err := url.Parse(target)
@@ -220,11 +224,17 @@ func (s *Server) createCheckFrom(ctx context.Context, tx tenancy.TenantTx, in ch
 	if in.Config == nil {
 		in.Config = map[string]any{}
 	}
-	if err := checks.ValidateConfig(in.Kind, in.Config); err != nil {
-		return nil, 0, bad(err.Error())
-	}
-	if err := s.validateSecrets(in.Kind, in.Secrets); err != nil {
-		return nil, 0, err
+	if checks.IsCustom(in.Kind) {
+		if err := s.validateCustomCheck(ctx, tx, in.Kind, in.Target, in.Config, in.Secrets, in.AgentSelector); err != nil {
+			return nil, 0, err
+		}
+	} else {
+		if err := checks.ValidateConfig(in.Kind, in.Config); err != nil {
+			return nil, 0, bad(err.Error())
+		}
+		if err := s.validateSecrets(in.Kind, in.Secrets); err != nil {
+			return nil, 0, err
+		}
 	}
 	if selectsHosted(in.AgentSelector) {
 		on := map[string]bool{}
@@ -377,16 +387,36 @@ func (s *Server) updateCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 	if err := tx.QueryRow(ctx, `SELECT kind FROM check_def WHERE id = $1::uuid`, id).Scan(&kind); err != nil {
 		return nil, 0, notFound("check not found")
 	}
-	if in.Config != nil {
-		if err := checks.ValidateConfig(kind, in.Config); err != nil {
-			return nil, 0, bad(err.Error())
+	if checks.IsCustom(kind) {
+		if in.Config != nil || in.Secrets != nil {
+			var target string
+			var selJSON []byte
+			var cur []byte
+			if err := tx.QueryRow(ctx, `SELECT target, agent_selector_json, config_json FROM check_def WHERE id = $1::uuid`, id).Scan(&target, &selJSON, &cur); err != nil {
+				return nil, 0, err
+			}
+			sel := map[string]string{}
+			_ = json.Unmarshal(selJSON, &sel)
+			cfg := in.Config
+			if cfg == nil {
+				_ = json.Unmarshal(cur, &cfg)
+			}
+			if err := s.validateCustomCheck(ctx, tx, kind, target, cfg, in.Secrets, sel); err != nil {
+				return nil, 0, err
+			}
+		}
+	} else {
+		if in.Config != nil {
+			if err := checks.ValidateConfig(kind, in.Config); err != nil {
+				return nil, 0, bad(err.Error())
+			}
+		}
+		if err := s.validateSecrets(kind, in.Secrets); err != nil {
+			return nil, 0, err
 		}
 	}
 	if in.IntervalSeconds != nil && *in.IntervalSeconds < checks.MinInterval(kind) {
 		return nil, 0, bad(fmt.Sprintf("%s checks must run at most every %d seconds", kind, checks.MinInterval(kind)))
-	}
-	if err := s.validateSecrets(kind, in.Secrets); err != nil {
-		return nil, 0, err
 	}
 	cfg := []byte(nil)
 	if in.Config != nil {

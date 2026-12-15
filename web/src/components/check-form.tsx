@@ -4,7 +4,8 @@ import { useState } from "react";
 import useSWR from "swr";
 import { Button, ErrorNote, Field, Input, Select, Textarea } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
-import type { Agent, Check, HostedLocations, Service } from "@/lib/api";
+import type { Agent, Check, CustomKind, HostedLocations, Service } from "@/lib/api";
+import { CustomFields, customConfig, customSecrets, initialCustom } from "@/components/custom-kind-fields";
 import { parseLabels, tooOldFor } from "@/lib/hostchecks";
 
 type Row = { name: string; value: string };
@@ -12,15 +13,16 @@ type Row = { name: string; value: string };
 // again; the server enforces the same rule, this just routes them correctly.
 const sensitive = /(auth|token|secret|key|password|cookie|session|credential)/i;
 
-const placeholder: Record<Check["kind"], string> = {
+type BuiltinKind = Exclude<Check["kind"], `custom:${string}`>;
+const placeholder: Record<BuiltinKind, string> = {
   http: "https://example.com/health", tcp: "db.example.com:5432", tls: "example.com:443", dns: "example.com",
   icmp: "db.internal", host: "cpu", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com", libp2p: "bootstrap.example.org", journey: "https://shop.example.com", external: "nightly backup job (optional note)",
 };
-const kindLabels: Record<Check["kind"], string> = {
+const kindLabels: Record<BuiltinKind, string> = {
   http: "HTTP(S)", tcp: "TCP", tls: "TLS certificate", dns: "DNS", icmp: "Ping (ICMP)", smtp: "SMTP mail server", grpc: "gRPC health",
   postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry", host: "Host usage", libp2p: "libp2p peers", journey: "Multi-step HTTP journey (login, then more)", external: "Pushed result (script, cron job, function)",
 };
-const kindHelp: Partial<Record<Check["kind"], string>> = {
+const kindHelp: Partial<Record<BuiltinKind, string>> = {
   icmp: "A hostname or IP, with no port. Needs the agent host to allow unprivileged ping; the agent never uses raw sockets.",
   smtp: "Connects, reads the greeting and says EHLO. It never sends mail.",
   grpc: "Calls the standard grpc.health.v1 Health/Check.",
@@ -90,6 +92,10 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
     steps: JSON.stringify(Array.isArray(cfg.steps) ? cfg.steps : journeyExample, null, 2),
     expectHeaders: Object.entries((cfg.expect_headers ?? {}) as Record<string, string>).map(([k, v]) => `${k}: ${v}`).join("\n"),
   });
+  const { data: customData } = useSWR<{ enabled: boolean; kinds: CustomKind[] }>("/custom-kinds", fetcher);
+  const customKind = f.kind.startsWith("custom:") ? customData?.kinds.find((k) => `custom:${k.name}` === f.kind) : undefined;
+  const [custom, setCustom] = useState(() => initialCustom(cfg));
+  const [customSecretVals, setCustomSecretVals] = useState<Record<string, string>>({});
   const { data: hostedData } = useSWR<HostedLocations>(existing ? null : "/hosted/locations", fetcher);
   const { data: agentList } = useSWR<{ agents: Agent[] }>(!existing && f.kind === "host" ? "/agents" : null, fetcher);
   const oldAgent = f.kind === "host" && !existing ? tooOldFor(f.hostMetric, parseLabels(f.agentLabels), agentList?.agents ?? []) : "";
@@ -117,6 +123,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       if (!Number.isInteger(n) || n < lo || n > hi) throw new Error(`${label} must be a whole number from ${lo} to ${hi}`);
       return n;
     };
+    if (customKind) Object.assign(config, customConfig(customKind, custom));
     if (journey) {
       let steps: unknown;
       try { steps = JSON.parse(f.steps); } catch { throw new Error("The steps are not valid JSON"); }
@@ -219,6 +226,10 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
         if (auth === "bearer") secrets.bearer_token = cred.token;
         if (Object.keys(secretHeaders).length) secrets.headers = secretHeaders;
       }
+      if (customKind) {
+        const vars = customSecrets(customKind, customSecretVals);
+        if (Object.keys(vars).length) secrets.vars = vars;
+      }
       const body: Record<string, unknown> = { name: f.name, interval_seconds: Number(f.interval), config };
       if (Object.keys(secrets).length) body.secrets = secrets;
       if (existing) {
@@ -239,6 +250,14 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
             sel[part.slice(0, i).trim()] = part.slice(i + 1).trim();
           }
           if (Object.keys(sel).length === 0) throw new Error("Give the label that identifies the machine, for example host=db1");
+          extra.agent_selector = sel;
+        } else if (customKind) {
+          const sel: Record<string, string> = {};
+          for (const part of f.agentLabels.split(",").map((s) => s.trim()).filter(Boolean)) {
+            const i = part.indexOf("=");
+            if (i < 1 || i === part.length - 1) throw new Error(`Label "${part}" should look like key=value`);
+            sel[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+          }
           extra.agent_selector = sel;
         } else if (f.runFrom === "hosted") {
           extra.agent_selector = { hosted: "true" };
@@ -277,7 +296,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       {err !== null && <ErrorNote error={err} />}
       <Field label="Name">{(id) => <Input id={id} required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />}</Field>
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Type">{(id) => <Select id={id} disabled={!!existing} value={f.kind} onChange={(e) => { const kind = e.target.value as Check["kind"]; setF({ ...f, kind, interval: kind === "domain" ? "86400" : f.kind === "domain" ? "60" : f.interval }); }}>{(Object.keys(kindLabels) as Check["kind"][]).map((k) => <option key={k} value={k}>{kindLabels[k]}</option>)}</Select>}</Field>
+        <Field label="Type">{(id) => <Select id={id} disabled={!!existing} value={f.kind} onChange={(e) => { const kind = e.target.value as Check["kind"]; setF({ ...f, kind, interval: kind === "domain" ? "86400" : f.kind === "domain" ? "60" : f.interval }); }}>{(Object.keys(kindLabels) as BuiltinKind[]).map((k) => <option key={k} value={k}>{kindLabels[k]}</option>)}{((customData?.kinds.length ?? 0) > 0 || customKind || (existing && f.kind.startsWith("custom:"))) && <optgroup label="From custom agents">{(customData?.kinds ?? []).map((k) => <option key={k.name} value={`custom:${k.name}`}>{k.title}</option>)}{existing && f.kind.startsWith("custom:") && !customKind && <option value={f.kind}>{f.kind}</option>}</optgroup>}</Select>}</Field>
         <Field label={f.kind === "external" ? "Expect a result every (seconds)" : "Every (seconds)"}>{(id) => <Input id={id} type="number" min={f.kind === "domain" ? 3600 : f.kind === "external" ? 30 : 10} value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })} />}</Field>
       </div>
       {f.kind === "host" && !existing ? (
@@ -291,11 +310,11 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
           <p className="text-xs text-slate-500">{kindHelp.host}</p>
         </div>
       ) : (
-      <Field label={f.kind === "external" ? "Note" : "Target"} hint={existing ? "The target cannot be changed; create a new check instead." : http ? "Do not put credentials in the URL; use Authentication below." : kindHelp[f.kind]}>
-        {(id) => <Input id={id} required={f.kind !== "external"} disabled={!!existing} placeholder={placeholder[f.kind]} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />}
+      <Field label={f.kind === "external" ? "Note" : customKind?.target_label || "Target"} hint={existing ? "The target cannot be changed; create a new check instead." : http ? "Do not put credentials in the URL; use Authentication below." : kindHelp[f.kind as BuiltinKind]}>
+        {(id) => <Input id={id} required={f.kind !== "external"} disabled={!!existing} placeholder={customKind ? customKind.target_placeholder : placeholder[f.kind as BuiltinKind]} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />}
       </Field>
       )}
-      {!existing && f.kind !== "host" && f.kind !== "libp2p" && f.kind !== "external" && hostedData && hostedData.locations.length > 0 && (
+      {!existing && f.kind !== "host" && f.kind !== "libp2p" && f.kind !== "external" && !f.kind.startsWith("custom:") && hostedData && hostedData.locations.length > 0 && (
         <Field label="Run from" hint={f.runFrom === "own" ? "Your own agents, or any agent that can reach the target." : "Shared locations only reach public addresses you have verified, at most once a minute. Turn locations on and verify domains from the Agents page."}>
           {(id) => (
             <Select id={id} value={f.runFrom} onChange={(e) => setF({ ...f, runFrom: e.target.value })}>
@@ -353,6 +372,10 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
         <Field label="Warn when fewer than (days) remain" hint="Default 30.">{(id) => <Input id={id} inputMode="numeric" placeholder="30" value={f.warnDays} onChange={(e) => setF({ ...f, warnDays: e.target.value })} />}</Field>
       )}
 
+      {customKind && (
+        <CustomFields kind={customKind} values={custom} onChange={setCustom} secretValues={customSecretVals} onSecretChange={setCustomSecretVals}
+          labels={existing ? undefined : f.agentLabels} onLabels={(v) => setF({ ...f, agentLabels: v })} hasSecrets={!!existing?.secrets?.var_names?.length} />
+      )}
       {journey && (
         <>
           <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">

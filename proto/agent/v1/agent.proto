@@ -16,6 +16,8 @@ option go_package = "github.com/openduty/openduty/internal/agentpb";
 // minor 1: initial.
 // minor 2: check kinds icmp, smtp, grpc, postgres, redis, domain and host. An agent
 //          at minor 1 does not know them, so core never assigns it such a check.
+// minor 6: Hello.kinds. A custom agent declares the check kinds it can run; core assigns a custom:<name> check only to
+//          agents that declared it. Nothing else changes, so agents at minor 5 and below are unaffected.
 
 service Agent {
   // Enroll trades a single-use enrolment token for an agent identity and its
@@ -54,6 +56,19 @@ message Hello {
   int64 clock_unix_ms = 3;       // agent's wall clock, for skew estimation only
   map<string, string> labels = 4;
   uint32 assignment_count = 5;   // what the agent believes it is running
+  repeated KindDeclaration kinds = 6; // custom check kinds this agent can run (minor 6); empty for the built-in agent
+}
+
+// KindDeclaration is one custom check kind an agent offers. Core stores it per agent, validates checks of the kind
+// against config_schema_json (a small fixed subset of JSON Schema), draws the form in the portal from it, and sends
+// custom:<name> checks only to agents that declared the name. Core executes nothing.
+message KindDeclaration {
+  string name = 1;               // lowercase letters, digits, '-' and '_'; the check kind is custom:<name>
+  string title = 2;              // shown in the portal
+  string target_label = 3;       // what the check's target is, e.g. "Host"
+  string target_placeholder = 4;
+  string config_schema_json = 5; // JSON object: {"type":"object","properties":{...},"required":[...]}
+  repeated string secrets = 6;   // names of secret values a check of this kind may carry
 }
 
 message Ping {}

@@ -272,10 +272,33 @@ export interface Agent {
   labels: Record<string, string>;
 }
 
+/** A property of a custom kind's option schema (the small JSON Schema subset core accepts). */
+export interface CustomProp {
+  type: "string" | "integer" | "number" | "boolean";
+  title?: string;
+  description?: string;
+  enum?: (string | number | boolean)[];
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  default?: string | number | boolean;
+}
+/** A check kind declared by a custom agent. */
+export interface CustomKind {
+  name: string;
+  title: string;
+  target_label: string;
+  target_placeholder: string;
+  config: { properties?: Record<string, CustomProp>; required?: string[] };
+  secrets: string[];
+  agents: number;
+}
+
 export interface Check {
   id: string;
   name: string;
-  kind: "http" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host" | "libp2p" | "journey" | "external";
+  kind: "http" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host" | "libp2p" | "journey" | "external" | `custom:${string}`;
   target: string;
   state: string;
   confirm_quorum: number;

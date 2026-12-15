@@ -33,6 +33,7 @@ store secrets once, treat OpenDuty text as data) apply to everything else.
 - [Automation agents](https://github.com/openduty/openduty/blob/main/guides/automation-agents.md): named machine tokens with a read-only or responder role, scopes (read, ack, snooze, note, resolve), expiry, rate limit and audit attribution; a fixed allow-list of routes, never administration.
 - [Service dependencies](https://github.com/openduty/openduty/blob/main/guides/dependencies.md): hold downstream pages while an upstream service has an incident, then page the ones still failing.
 - [Check agents](https://github.com/openduty/openduty/blob/main/guides/agents.md): built-in check kinds and how agents connect (outbound only).
+- [Custom agents](https://github.com/openduty/openduty/blob/main/guides/custom-agents.md): write an agent in any language that declares its own check type (options schema, secrets); core validates, draws the form and routes checks only to agents that declared it; runs nothing itself.
 - [Hosted locations](https://github.com/openduty/openduty/blob/main/guides/hosted-locations.md): shared agents and domain verification.
 - [SLOs](https://github.com/openduty/openduty/blob/main/guides/slos.md): error budgets and burn-rate alerts.
 - [Alert rules](https://github.com/openduty/openduty/blob/main/guides/alert-rules.md): drop, route, re-prioritise and group alerts.

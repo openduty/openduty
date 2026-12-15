@@ -3,6 +3,7 @@
 import { Globe, Plus, ServerOff } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
+import type { CustomKind } from "@/lib/api";
 import { Badge, Button, Card, CopyField, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, useToast, DataTable } from "@/components/ui";
 import { api, fetcher } from "@/lib/api";
 import type { Agent, HostedDomains, HostedLocations, Service } from "@/lib/api";
@@ -19,6 +20,14 @@ export default function Agents() {
   const [err, setErr] = useState<unknown>(null);
   const { data: hosted, mutate: reloadHosted } = useSWR<HostedLocations>("/hosted/locations", fetcher, { refreshInterval: 15000 });
   const { data: dom, mutate: reloadDomains } = useSWR<HostedDomains>(hosted && hosted.locations.length > 0 ? "/hosted/domains" : null, fetcher);
+  const { data: custom, mutate: reloadCustom } = useSWR<{ enabled: boolean; kinds: CustomKind[] }>("/custom-kinds", fetcher, { refreshInterval: 15000 });
+  async function setCustomEnabled(enabled: boolean) {
+    try {
+      await api("PUT", "/custom-kinds/settings", { enabled });
+      reloadCustom();
+      toast(enabled ? "Custom check types are on" : "Custom check types are off");
+    } catch (x) { toast(x instanceof Error ? x.message : "Failed", "err"); }
+  }
   const [newDomain, setNewDomain] = useState("");
   async function addDomain(e: React.FormEvent) {
     e.preventDefault();
@@ -119,6 +128,26 @@ export default function Agents() {
           ]} />
         )}
       </Card>
+      {custom && (custom.kinds.length > 0 || !custom.enabled) && (
+        <Card className="mt-6">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 p-4 dark:border-slate-800">
+            <div className="min-w-0">
+              <h2 className="font-semibold">Custom check types</h2>
+              <p className="break-words text-sm text-slate-500">Agents you run can offer their own check types. OpenDuty only stores the options and passes checks to agents that offer the type; it runs nothing itself.</p>
+            </div>
+            {me.can.manage && (
+              <Button variant="secondary" size="sm" onClick={() => setCustomEnabled(!custom.enabled)}>{custom.enabled ? "Turn off" : "Turn on"}</Button>
+            )}
+          </div>
+          {custom.enabled ? (
+            <DataTable rows={custom.kinds} rowKey={(k) => k.name} columns={[
+              { header: "Type", sort: (k) => k.title, cell: (k) => <><p className="font-medium">{k.title}</p><p className="font-mono text-xs text-slate-500">custom:{k.name}</p></> },
+              { header: "Options", cell: (k) => <span className="font-mono text-xs">{Object.keys(k.config.properties ?? {}).join(", ") || "none"}</span> },
+              { header: "Agents", sort: (k) => k.agents, cell: (k) => k.agents },
+            ]} />
+          ) : <p className="p-4 text-sm text-slate-500">Off: no custom check is handed to any agent and no new ones can be created. Existing checks are kept and run again when you turn this back on.</p>}
+        </Card>
+      )}
       {hosted && hosted.locations.length > 0 && (
         <Card className="mt-6">
           <div className="border-b border-slate-200 p-4 dark:border-slate-800">

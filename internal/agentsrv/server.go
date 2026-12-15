@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -26,7 +27,7 @@ import (
 
 // Protocol versions. Core accepts agents up to two minors behind.
 const (
-	CurrentMinor = 5
+	CurrentMinor = 6
 	MaxLag       = 2
 )
 
@@ -201,7 +202,16 @@ func (s *Server) Connect(stream grpc.BidiStreamingServer[agentpb.AgentMessage, a
 				}
 				// An upgraded agent may now be eligible for checks of kinds it could not
 				// run before, so recompute assignments before sending them.
-				if err := s.Store.InTenant(ctx, orgID, "", func(tx tenancy.TenantTx) error { return checks.Reconcile(ctx, tx) }); err != nil {
+				decls, refused := parseDeclarations(h.Kinds)
+				if refused != "" {
+					_ = stream.Send(&agentpb.ServerMessage{Body: &agentpb.ServerMessage_Notice{Notice: &agentpb.Notice{Text: refused}}})
+				}
+				if err := s.Store.InTenant(ctx, orgID, "", func(tx tenancy.TenantTx) error {
+					if err := checks.StoreDeclarations(ctx, tx, agentID, decls); err != nil {
+						return err
+					}
+					return checks.Reconcile(ctx, tx)
+				}); err != nil {
 					s.log().Error("reconcile on hello", "agent", agentID, "err", err)
 					return status.Error(codes.Internal, "internal error")
 				}
@@ -248,4 +258,28 @@ func (s *Server) handleBatch(ctx context.Context, stream grpc.BidiStreamingServe
 		return err
 	}
 	return stream.Send(&agentpb.ServerMessage{Body: &agentpb.ServerMessage_Ack{Ack: &agentpb.BatchAck{BatchSeq: pb.BatchSeq}}})
+}
+
+// parseDeclarations validates the kinds an agent declared in Hello. A bad declaration is dropped and named in a
+// notice back to the agent; the rest still count, so one typo does not take a custom agent's other kinds away.
+func parseDeclarations(in []*agentpb.KindDeclaration) (ok []checks.Declaration, refused string) {
+	var msgs []string
+	seen := map[string]bool{}
+	for i, k := range in {
+		if i >= 10 {
+			msgs = append(msgs, "at most 10 kinds per agent; the rest were ignored")
+			break
+		}
+		d, err := checks.ParseDeclaration(k.Name, k.Title, k.TargetLabel, k.TargetPlaceholder, k.ConfigSchemaJson, k.Secrets)
+		switch {
+		case err != nil:
+			msgs = append(msgs, fmt.Sprintf("kind %q refused: %v", trim(k.Name, 40), err))
+		case seen[d.Name]:
+			msgs = append(msgs, fmt.Sprintf("kind %q declared twice; the first was kept", d.Name))
+		default:
+			seen[d.Name] = true
+			ok = append(ok, d)
+		}
+	}
+	return ok, trim(strings.Join(msgs, "; "), 500)
 }
