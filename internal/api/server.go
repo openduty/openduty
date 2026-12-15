@@ -90,6 +90,9 @@ type Server struct {
 	SessionTTL  time.Duration   // default 7 days
 	GitHub      *github.Handler // nil disables /webhooks/github
 	SlackSecret string          // Slack signing secret for interactivity callbacks
+
+	EmailDomain, EmailBridgeSecret string
+
 	// HostedVerify requires a verified domain before a check may run from a hosted location.
 	HostedVerify bool
 
@@ -141,6 +144,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v2/enqueue", s.handleEnqueue)
 	mux.HandleFunc("POST /v1/traces", s.handleOTLP)
 	mux.HandleFunc("POST /v1/metrics", s.handleOTLP)
+	mux.HandleFunc("POST /api/v1/inbound-email", s.handleInboundEmail)
 	mux.HandleFunc("POST /api/v1/alerts", s.handleNativeAlert)
 	mux.HandleFunc("POST /api/v1/alertmanager", s.handleAlertmanager)
 	// Acknowledgement from the notification itself

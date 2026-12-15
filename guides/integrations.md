@@ -125,6 +125,43 @@ POST /api/v1/inbound-mappings
 Each source's payload is its own: check the field names against a real delivery from that system
 before relying on a mapping.
 
+## Inbound email for legacy senders
+
+Use a dedicated mail domain with a provider that can transform inbound mail into an HTTPS webhook,
+or run a trusted adapter that verifies the provider signature first. OpenDuty does not run an SMTP
+server. This contract was tested with local HTTP fixtures only.
+
+1. Set `OPENDUTY_INBOUND_EMAIL_DOMAIN` (lowercase, e.g. `alerts.example.org`) and
+   `OPENDUTY_INBOUND_EMAIL_SECRET` (a separate random bearer secret of at least 32 bytes)
+   on every API replica. Without both, the bridge is disabled.
+2. With a manager session, `POST /api/v1/services/{id}/email-address` with no body.
+   Save the returned `address` once and configure the legacy sender. Only its hash is stored.
+   Repeating the POST replaces the service's one active address immediately. DELETE on the same
+   path revokes it. Neither operation changes service tokens.
+3. At the provider, restrict senders, filter spam and automatic replies, and use the actual SMTP
+   envelope recipient, never To or Cc headers. Anyone able to deliver to this address can page
+   the service. Keep addresses and authorization headers out of logs. For each envelope recipient,
+   send `POST /api/v1/inbound-email` with `Authorization: Bearer <bridge secret>` and JSON like
+
+   ```json
+   {"recipient":"<issued address>","delivery_id":"provider-event-482","subject":"Disk full on db1"}
+   ```
+
+Use a provider-assigned ID stable across retries and unique per message, never a sender-controlled
+Message-ID. Send only these fields. The request limit is 16 KiB or the server limit if smaller.
+ID and subject must be nonblank single lines of at most 256 and 1024 bytes respectively.
+The address alone selects the organization and initial service. An email triggers a high-urgency
+critical alert with source `email` through normal alert rules. Resolve it in OpenDuty.
+
+Only the subject becomes visible in incidents and notifications. OpenDuty masks address aliases and
+common credential patterns, but personal data and unrecognized secrets can survive. Sanitize the
+subject upstream. Bodies, headers, attachments and extra fields are discarded. The alert stores a
+hash of service ID and delivery ID. While that alert exists, retries return 202 without another
+alert, even after resolution or rule changes. Distinct deliveries can still group via alert rules.
+
+Expect 202 for acceptance. Retry 429 and 5xx with backoff and honor Retry-After. Check credentials
+on 401, the recipient and fields on 400, message size on 413 and archived services on 409.
+
 ## Maintenance windows
 
 Schedule planned work under **Maintenance** (or `POST /api/v1/maintenance-windows`) so expected alerts do not page anyone.
