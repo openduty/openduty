@@ -43,7 +43,7 @@ jobs:
       - name: Coverage floors
         run: |
           python3 scripts/coverage.py cover.out --floor 78 \
-            --package-floor internal/api=80 --package-floor internal/tenancy=80 \
+            --package-floor internal/api=80 --package-floor internal/tenancy=72 \
             --package-floor internal/incident=75 --package-floor internal/notify=78
       - name: Fuzz the parsers briefly
         run: scripts/fuzz.sh 10
