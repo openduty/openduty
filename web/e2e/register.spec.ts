@@ -75,6 +75,7 @@ test("the administrator turns it off again and the page closes", async ({ page }
   await box.click();
   await expect(box).not.toBeChecked();
   await page.context().clearCookies();
+  await page.context().clearCookies();
   await page.evaluate(() => sessionStorage.clear());
   await page.goto("/app/register/");
   await expect(page.getByRole("status")).toContainText("turned off");
@@ -147,6 +148,7 @@ test("an administrator sees the confirmation, blocklist, limits and administrato
   await expect(admins.getByRole("button", { name: "Remove" })).toBeDisabled();
   done();
 
+  await page.context().clearCookies();
   await page.context().clearCookies();
   await page.evaluate(() => sessionStorage.clear());
   await page.goto("/app/register/");

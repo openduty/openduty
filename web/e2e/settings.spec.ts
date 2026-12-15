@@ -15,6 +15,8 @@ test("add a contact method and a notification rule, then remove them", async ({ 
   await page.getByRole("button", { name: "Add", exact: true }).click();
   await expect(page.getByText("Contact method added")).toBeVisible();
   await expect(page.getByRole("button", { name: "Remove email" })).toBeVisible();
+  await page.getByRole("button", { name: "Send test", exact: true }).click();
+  await expect(page.getByText("Queued for delivery")).toBeVisible();
 
   await page.getByLabel("After (min)").fill("5");
   await page.getByRole("button", { name: "Add rule" }).click();

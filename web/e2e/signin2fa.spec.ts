@@ -82,6 +82,7 @@ test("a recovery code signs in once and is refused the second time", async ({ pa
   await page.getByRole("button", { name: "Verify" }).click();
   await expect(page).toHaveURL(/\/app\/(incidents|$)/);
   await context.clearCookies();
+  await page.context().clearCookies();
   await page.evaluate(() => sessionStorage.clear());
   await toCodeStep(page, m.email);
   await page.getByLabel("Code").fill(m.recovery[0]);

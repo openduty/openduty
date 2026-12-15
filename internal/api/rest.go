@@ -88,7 +88,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (userID, o
 			httpErr(w, http.StatusInternalServerError, "internal error")
 			return "", "", false
 		}
-		if len(orgs) != 1 {
+		if len(orgs) != 1 && !(browserRequest(r) && len(orgs) > 0 && r.Method == "GET" && r.URL.Path == "/api/v1/me") {
 			httpErr(w, http.StatusBadRequest, "X-OpenDuty-Org header is required")
 			return "", "", false
 		}
@@ -205,6 +205,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if browserRequest(r) {
+		s.sessionCookie(w, r, "", -1)
+	}
 	if tok := bearer(r); tok != "" {
 		_ = s.Store.Logout(r.Context(), tok)
 	}
@@ -608,10 +611,11 @@ func (s *Server) createSchedule(ctx context.Context, tx tenancy.TenantTx, _ stri
 
 func (s *Server) addLayer(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
 	var in struct {
-		RotationKind       string    `json:"rotation_kind"`
-		ShiftLengthSeconds int       `json:"shift_length_seconds"`
-		HandoffAt          time.Time `json:"handoff_at"`
-		Users              []string  `json:"users"`
+		Windows            []schedule.Window `json:"windows"`
+		RotationKind       string            `json:"rotation_kind"`
+		ShiftLengthSeconds int               `json:"shift_length_seconds"`
+		HandoffAt          time.Time         `json:"handoff_at"`
+		Users              []string          `json:"users"`
 	}
 	if err := decodeBody(r, &in); err != nil || len(in.Users) == 0 || in.HandoffAt.IsZero() {
 		return nil, 0, bad("rotation_kind, handoff_at and users are required")
@@ -629,9 +633,9 @@ func (s *Server) addLayer(ctx context.Context, tx tenancy.TenantTx, _ string, r 
 		users += strconv.Quote(u)
 	}
 	users += "]"
-	if _, err := tx.Exec(ctx, `INSERT INTO schedule_layer (org_id, schedule_id, layer_index, rotation_kind, shift_length_seconds, handoff_at_utc, users_json)
-	                            VALUES ($1::uuid,$2::uuid,$3,$4,nullif($5,0),$6,$7::jsonb)`,
-		tx.OrgID(), id, next, in.RotationKind, in.ShiftLengthSeconds, in.HandoffAt, users); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO schedule_layer (org_id, schedule_id, layer_index, rotation_kind, shift_length_seconds, handoff_at_utc, users_json, windows)
+	                            VALUES ($1::uuid,$2::uuid,$3,$4,nullif($5,0),$6,$7::jsonb,coalesce($8::jsonb,'[]'))`,
+		tx.OrgID(), id, next, in.RotationKind, in.ShiftLengthSeconds, in.HandoffAt, users, in.Windows); err != nil {
 		return nil, 0, bad("invalid layer")
 	}
 	if err := schedule.Regenerate(ctx, tx, id, time.Now()); err != nil {

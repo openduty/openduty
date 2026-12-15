@@ -70,6 +70,11 @@ func (s *Server) authConfig(w http.ResponseWriter, r *http.Request) {
 // sessionResponse is what a finished sign-in returns.
 func (s *Server) sessionResponse(w http.ResponseWriter, r *http.Request, token, uid string) {
 	orgs, _ := s.Store.ListUserOrgs(r.Context(), uid)
+	if browserRequest(r) {
+		s.sessionCookie(w, r, token, s.sessionTTL())
+		writeJSON(w, http.StatusOK, map[string]any{"user_id": uid, "orgs": orgs, "show_org_switcher": len(orgs) > 1})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user_id": uid, "orgs": orgs, "show_org_switcher": len(orgs) > 1})
 }
 

@@ -15,20 +15,23 @@ import (
 // Routes that are meant to answer without a login (or carry their own credential in the URL, body or a signature).
 // Anything not on this list must refuse a caller with no credentials.
 var openRoutes = map[string]string{
-	"GET /api/v1/openapi.json":        "public description",
-	"GET /api/v1/auth/config":         "sign-in page needs it",
-	"POST /api/v1/auth/login":         "sign-in",
-	"POST /api/v1/auth/register":      "open registration (gated by the setting)",
-	"POST /api/v1/auth/verify":        "the signed link in the email is the proof; answers the same for a bad link",
-	"POST /api/v1/auth/verify/resend": "answers the same whether or not the address has an account; limited per client and per address",
-	"GET /ping/{token}":               "heartbeat token in the URL",
-	"POST /ping/{token}":              "heartbeat token in the URL",
-	"HEAD /ping/{token}":              "heartbeat token in the URL",
-	"POST /v2/enqueue":                "routing key in the body",
-	"GET /api/v1/auth/oidc/start":     "starts single sign-on; redirects to the identity provider",
-	"GET /api/v1/auth/oidc/callback":  "single sign-on return; validates state and code itself",
-	"POST /api/v1/auth/logout":        "ending a session needs no proof; an unknown token is a no-op",
-	"POST /api/v1/webpush/renew":      "signed token in the body is the proof",
+	"GET /api/v1/openapi.json":          "public description",
+	"GET /api/v1/auth/config":           "sign-in page needs it",
+	"POST /api/v1/auth/login":           "sign-in",
+	"POST /api/v1/auth/invite":          "one-time invitation",
+	"POST /api/v1/auth/forgot-password": "rate limited, generic reply",
+	"POST /api/v1/auth/reset-password":  "single-use email proof",
+	"POST /api/v1/auth/register":        "open registration (gated by the setting)",
+	"POST /api/v1/auth/verify":          "the signed link in the email is the proof; answers the same for a bad link",
+	"POST /api/v1/auth/verify/resend":   "answers the same whether or not the address has an account; limited per client and per address",
+	"GET /ping/{token}":                 "heartbeat token in the URL",
+	"POST /ping/{token}":                "heartbeat token in the URL",
+	"HEAD /ping/{token}":                "heartbeat token in the URL",
+	"POST /v2/enqueue":                  "routing key in the body",
+	"GET /api/v1/auth/oidc/start":       "starts single sign-on; redirects to the identity provider",
+	"GET /api/v1/auth/oidc/callback":    "single sign-on return; validates state and code itself",
+	"POST /api/v1/auth/logout":          "ending a session needs no proof; an unknown token is a no-op",
+	"POST /api/v1/webpush/renew":        "signed token in the body is the proof",
 }
 
 var pathParam = regexp.MustCompile(`\{[^}]+\}`)
@@ -98,14 +101,17 @@ func TestEveryRouteRefusesACallerWithNoCredentials(t *testing.T) {
 // A viewer may change things about themselves (their own contact methods, sessions, devices) and nothing else.
 // These routes act on the caller's own account, so a viewer succeeding on them is expected.
 var viewerMayWrite = map[string]bool{
-	"POST /api/v1/auth/logout":        true,
-	"POST /api/v1/auth/login":         true,
-	"POST /api/v1/auth/register":      true,
-	"POST /api/v1/auth/verify":        true,
-	"POST /api/v1/auth/verify/resend": true,
-	"POST /api/v1/webpush/renew":      true,
-	"POST /v2/enqueue":                true,
-	"POST /ping/{token}":              true,
+	"POST /api/v1/auth/logout":          true,
+	"POST /api/v1/auth/login":           true,
+	"POST /api/v1/auth/invite":          true,
+	"POST /api/v1/auth/forgot-password": true,
+	"POST /api/v1/auth/reset-password":  true,
+	"POST /api/v1/auth/register":        true,
+	"POST /api/v1/auth/verify":          true,
+	"POST /api/v1/auth/verify/resend":   true,
+	"POST /api/v1/webpush/renew":        true,
+	"POST /v2/enqueue":                  true,
+	"POST /ping/{token}":                true,
 }
 
 // TestAViewerCannotChangeAnythingOnAnyRoute logs in as a viewer and sends an empty write to every operation that

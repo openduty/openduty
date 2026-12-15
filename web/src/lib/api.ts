@@ -1,7 +1,4 @@
-// A small typed client for the OpenDuty REST API. The session token lives in
-// sessionStorage: it is gone when the tab closes, and is never put in a URL.
-
-const TOKEN = "od.token";
+// The API holds the session in a persistent HttpOnly cookie.
 const ORG = "od.org";
 
 export class ApiError extends Error {
@@ -16,13 +13,6 @@ export class ApiError extends Error {
 }
 
 export const session = {
-  get token(): string | null {
-    return typeof window === "undefined" ? null : window.sessionStorage.getItem(TOKEN);
-  },
-  set token(v: string | null) {
-    if (v) window.sessionStorage.setItem(TOKEN, v);
-    else window.sessionStorage.removeItem(TOKEN);
-  },
   get org(): string | null {
     return typeof window === "undefined" ? null : window.sessionStorage.getItem(ORG);
   },
@@ -40,7 +30,7 @@ export function setUnauthorizedHandler(fn: () => void) {
 export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  if (session.token) headers["Authorization"] = `Bearer ${session.token}`;
+  headers["X-OpenDuty-Web"] = "1";
   if (session.org) headers["X-OpenDuty-Org"] = session.org;
   let res: Response;
   try {
@@ -67,7 +57,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 /** Fetches a file the API protects (a failure screenshot) with the session, as an object URL for an <img>. */
 export async function fetchBlobUrl(path: string): Promise<string> {
   const headers: Record<string, string> = {};
-  if (session.token) headers["Authorization"] = `Bearer ${session.token}`;
+  headers["X-OpenDuty-Web"] = "1";
   if (session.org) headers["X-OpenDuty-Org"] = session.org;
   let res: Response;
   try { res = await fetch(`/api/v1${path}`, { headers }); } catch { throw new ApiError(0, "Cannot reach the server"); }
@@ -80,7 +70,7 @@ export async function fetchBlobUrl(path: string): Promise<string> {
 /** Downloads the full export of the organization (administrators) and hands it to the browser as a file. */
 export async function downloadExport(format: "json" | "csv"): Promise<string> {
   const headers: Record<string, string> = {};
-  if (session.token) headers["Authorization"] = `Bearer ${session.token}`;
+  headers["X-OpenDuty-Web"] = "1";
   if (session.org) headers["X-OpenDuty-Org"] = session.org;
   let res: Response;
   try { res = await fetch(`/api/v1/export?format=${format}`, { headers }); } catch { throw new ApiError(0, "Cannot reach the server"); }

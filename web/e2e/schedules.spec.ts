@@ -22,7 +22,9 @@ test("create a schedule, add a rotation, add an override, then remove it", async
   await card.getByRole("button", { name: "Add rotation" }).click();
   const add = page.getByRole("button", { name: "Add", exact: true });
   await expect(add).toBeDisabled(); // nobody chosen yet
-  await page.getByRole("checkbox").first().check();
+  await page.getByLabel("Limit coverage by day and time").check();
+  await expect(page.getByLabel("Start", { exact: true })).toHaveValue("09:00");
+  await page.getByRole("group", { name: "People, in order" }).getByRole("checkbox").first().check();
   await expect(add).toBeEnabled();
   await add.click();
   await expect(page.getByText("Rotation added")).toBeVisible();

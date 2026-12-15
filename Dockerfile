@@ -1,4 +1,4 @@
-# One Dockerfile, three artifacts:  docker build --build-arg CMD=openduty-agent .
+# One Dockerfile, four release images:  docker build --build-arg CMD=openduty-agent .
 # The web UI is a static export embedded into the core binary only.
 FROM node:24-slim AS ui
 WORKDIR /web

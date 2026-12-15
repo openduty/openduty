@@ -170,6 +170,7 @@ func (s *Server) Handler() http.Handler {
 	s.exportRoutes(mux)
 	s.smsRoutes(mux)
 	s.meRoutes(mux)
+	s.accountRoutes(mux)
 	s.inboundRoutes(mux)
 	s.maintenanceRoutes(mux)
 	s.alertRuleRoutes(mux)
@@ -194,7 +195,7 @@ func (s *Server) Handler() http.Handler {
 		s.Extra(std) // routes added by the caller are not in the API description
 	}
 	s.spec = buildSpec(mux.patterns)
-	return securityHeaders(std)
+	return securityHeaders(browserSessions(std))
 }
 
 func securityHeaders(h http.Handler) http.Handler {

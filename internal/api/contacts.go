@@ -2,12 +2,15 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/openduty/openduty/internal/notify"
+	"github.com/openduty/openduty/internal/redact"
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
@@ -16,6 +19,8 @@ import (
 // enforces it); addresses are never returned in full.
 
 func (s *Server) contactRoutes(mux *routeMux) {
+	mux.HandleFunc("POST /api/v1/me/contact-methods/{id}/test", s.with(tenancy.ActionRead, s.testContact))
+	mux.HandleFunc("GET /api/v1/me/contact-methods/{id}/test/{delivery}", s.with(tenancy.ActionRead, s.testResult))
 	mux.HandleFunc("GET /api/v1/me/contact-methods", s.with(tenancy.ActionRead, s.listContacts))
 	mux.HandleFunc("POST /api/v1/me/contact-methods", s.with(tenancy.ActionRead, s.createContact))
 	mux.HandleFunc("DELETE /api/v1/me/contact-methods/{id}", s.with(tenancy.ActionRead, s.deleteContact))
@@ -256,4 +261,31 @@ func (s *Server) deleteRule(ctx context.Context, tx tenancy.TenantTx, _ string, 
 		return nil, 0, err
 	}
 	return map[string]string{"status": "deleted"}, http.StatusOK, nil
+}
+
+func (s *Server) testContact(ctx context.Context, tx tenancy.TenantTx, uid string, r *http.Request) (any, int, error) {
+	var id string
+	var wait int
+	if err := tx.QueryRow(ctx, `SELECT signup_allow($1,10,3600)`, s.limitKey("contact-test", uid)).Scan(&wait); err != nil {
+		return nil, 0, err
+	}
+	if wait > 0 {
+		return nil, 0, apiError{429, "test limit reached, try later"}
+	}
+	err := tx.QueryRow(ctx, `INSERT INTO notification(org_id,user_id,contact_method_id,kind,idempotency_key,send_after,purpose,message,max_attempts)
+ SELECT $1,user_id,id,kind,$2,now(),'contact_test','OpenDuty test notification. No action needed.',1 FROM contact_method WHERE id=$3 AND user_id=$4 RETURNING id::text`,
+		tx.OrgID(), newToken("test:"), r.PathValue("id"), uid).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, apiError{404, "contact not found"}
+	}
+	return map[string]string{"id": id}, 202, err
+}
+
+func (s *Server) testResult(ctx context.Context, tx tenancy.TenantTx, uid string, r *http.Request) (any, int, error) {
+	var state, msg string
+	err := tx.QueryRow(ctx, `SELECT state,coalesce(last_error,'') FROM notification WHERE id=$1 AND contact_method_id=$2 AND user_id=$3 AND purpose='contact_test'`, r.PathValue("delivery"), r.PathValue("id"), uid).Scan(&state, &msg)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, apiError{404, "test not found"}
+	}
+	return map[string]string{"state": state, "error": redact.String(msg)}, 200, err
 }

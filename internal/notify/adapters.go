@@ -122,6 +122,12 @@ func (w Webhook) Send(ctx context.Context, d Delivery) (string, error) {
 		},
 		"actions": map[string]any{"ack_url": m.AckURL, "snooze_url": m.Snooze1hURL, "resolve_url": m.ResolveURL},
 	}
+	if d.Notification.Purpose == "contact_test" {
+		body["event"] = "contact.test"
+		body["message"] = m.Body
+		delete(body, "incident")
+		delete(body, "actions")
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return "", err

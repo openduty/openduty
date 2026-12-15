@@ -43,7 +43,7 @@ test("people who cannot manage the organization are not offered it, and the serv
   await expect(page.getByRole("heading", { name: "Team" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Export your data" })).toHaveCount(0);
   const status = await page.evaluate(async () => {
-    const r = await fetch("/api/v1/export", { headers: { Authorization: `Bearer ${window.sessionStorage.getItem("od.token")}` } });
+    const r = await fetch("/api/v1/export", { headers: { "X-OpenDuty-Web": "1" } });
     return r.status;
   });
   expect(status).toBe(403);

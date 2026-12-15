@@ -149,6 +149,7 @@ function LoginForm() {
                 <Button type="submit" loading={busy} className="w-full">Sign in</Button>
               </form>
             )}
+            {passwords && !challenge && <Link className="block text-sm text-blue-600 dark:text-blue-400" href="/account/">Forgot your password?</Link>}
             {cfg?.registration && passwords && !challenge && (
               <p className="text-center text-sm text-slate-600 dark:text-slate-400">
                 New here? <Link href="/register/" className="font-medium text-brand-700 underline dark:text-brand-400">Create an account</Link>

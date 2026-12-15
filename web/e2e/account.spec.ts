@@ -1,0 +1,38 @@
+import { test, expect } from "@playwright/test";
+import { signedIn } from "./helpers";
+
+test("invite a responder, reopen the app and change the password", async ({ page, context }, info) => {
+  const email = `invite-${info.project.name}-${Date.now()}@example.test`;
+  await signedIn(page, "/app/team/");
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByRole("button", { name: "Create invite link" }).click();
+  const link = await page.locator("code").filter({ hasText: "#invite=" }).innerText();
+  await context.clearCookies();
+  await page.goto(link);
+  await page.getByLabel("Name", { exact: true }).fill("On call");
+  await page.getByLabel("New password").fill("invited-password");
+  await page.getByRole("button", { name: "Accept invitation" }).click();
+  await expect(page.getByText(/Account created/)).toBeVisible();
+  await page.goto("/app/login/");
+  await expect(page.getByLabel("Email")).toBeFocused();
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill("invited-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).toHaveURL(/incidents/);
+  const cookie = (await context.cookies()).find(c => c.name === "od_web");
+  expect(cookie?.httpOnly).toBe(true);
+  expect(cookie?.expires).toBeGreaterThan(Date.now() / 1000);
+  expect(await page.evaluate(() => sessionStorage.getItem("od.token"))).toBeNull();
+  const reopened = await context.newPage();
+  await page.close();
+  await reopened.goto("/app/settings/");
+  await reopened.getByLabel("Current password").fill("invited-password");
+  await reopened.getByLabel("New password").fill("changed-password");
+  await reopened.getByRole("button", { name: "Change password" }).click();
+  await expect(reopened).toHaveURL(/login/);
+  await reopened.getByRole("link", { name: "Forgot your password?" }).click();
+  await expect(reopened.getByRole("heading", { name: "Forgot your password?" })).toBeVisible();
+  await reopened.getByLabel("Email").fill(email);
+  await reopened.getByRole("button", { name: "Send reset link" }).click();
+  await expect(reopened.getByText(/a reset link is on its way/)).toBeVisible();
+});

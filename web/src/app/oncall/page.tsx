@@ -249,6 +249,10 @@ function AddLayer({ schedule, onClose }: { schedule: Schedule | null; onClose: (
   const toast = useToast();
   const [kind, setKind] = useState("weekly");
   const [users, setUsers] = useState<string[]>([]);
+  const [limited, setLimited] = useState(false);
+  const [days, setDays] = useState([1, 2, 3, 4, 5]);
+  const [start, setStart] = useState("09:00");
+  const [end, setEnd] = useState("17:00");
   const [handoff, setHandoff] = useState(() => new Date().toISOString().slice(0, 16));
   const [err, setErr] = useState<unknown>(null);
   return (
@@ -256,12 +260,23 @@ function AddLayer({ schedule, onClose }: { schedule: Schedule | null; onClose: (
       <form className="space-y-4" onSubmit={async (e) => {
         e.preventDefault(); setErr(null);
         try {
-          await api("POST", `/schedules/${schedule!.id}/layers`, { rotation_kind: kind, handoff_at: new Date(handoff).toISOString(), users, ...(kind === "custom" ? { shift_length_seconds: 12 * 3600 } : {}) });
+          await api("POST", `/schedules/${schedule!.id}/layers`, { rotation_kind: kind, windows: limited ? [{ days, start, end }] : [], handoff_at: new Date(handoff).toISOString(), users, ...(kind === "custom" ? { shift_length_seconds: 12 * 3600 } : {}) });
           toast("Rotation added"); setUsers([]); mutate(`/schedules/${schedule!.id}/shifts`); mutate(`/oncall?schedule=${schedule!.id}`); onClose();
         } catch (x) { setErr(x); }
       }}>
         {err !== null && <ErrorNote error={err} />}
         <Field label="Rotation">{(id) => <Select id={id} value={kind} onChange={(e) => setKind(e.target.value)}><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="custom">Every 12 hours</option></Select>}</Field>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={limited} onChange={e => setLimited(e.target.checked)} />Limit coverage by day and time</label>
+        {limited && <fieldset className="space-y-2 text-sm">
+          <legend>Coverage in {schedule?.timezone}</legend>
+          <div className="flex flex-wrap gap-2">{["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day, i) =>
+            <label key={day}><input type="checkbox" checked={days.includes(i)} onChange={e => setDays(e.target.checked ? [...days, i] : days.filter(d => d !== i))} /> {day}</label>)}</div>
+          <div className="flex gap-3">
+            <Field label="Start">{id => <Input id={id} type="time" required value={start} onChange={e => setStart(e.target.value)} />}</Field>
+            <Field label="End">{id => <Input id={id} type="time" required value={end} onChange={e => setEnd(e.target.value)} />}</Field>
+          </div>
+          <p>Earlier end times run overnight. Equal times cover a full day. Outside this window, lower layers apply or coverage is empty.</p>
+        </fieldset>}
         <Field label="First handoff">{(id) => <Input id={id} type="datetime-local" required value={handoff} onChange={(e) => setHandoff(e.target.value)} />}</Field>
         <fieldset>
           <legend className="mb-1 text-sm font-medium">People, in order</legend>
@@ -274,7 +289,7 @@ function AddLayer({ schedule, onClose }: { schedule: Schedule | null; onClose: (
             ))}
           </div>
         </fieldset>
-        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" disabled={users.length === 0}>Add</Button></div>
+        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" disabled={users.length === 0 || (limited && !days.length)}>Add</Button></div>
       </form>
     </Modal>
   );

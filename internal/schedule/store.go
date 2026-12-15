@@ -37,7 +37,7 @@ func Regenerate(ctx context.Context, tx tenancy.TenantTx, scheduleID string, now
 	if err != nil {
 		return fmt.Errorf("schedule timezone %q: %w", tz, err)
 	}
-	rows, err := tx.Query(ctx, `SELECT layer_index, rotation_kind, coalesce(shift_length_seconds,0), handoff_at_utc, users_json
+	rows, err := tx.Query(ctx, `SELECT layer_index, rotation_kind, coalesce(shift_length_seconds,0), handoff_at_utc, users_json, windows
 	                              FROM schedule_layer WHERE schedule_id = $1::uuid ORDER BY layer_index`, scheduleID)
 	if err != nil {
 		return err
@@ -47,7 +47,7 @@ func Regenerate(ctx context.Context, tx tenancy.TenantTx, scheduleID string, now
 		var l Layer
 		var secs int
 		var users []byte
-		if err := rows.Scan(&l.Index, &l.Kind, &secs, &l.Anchor, &users); err != nil {
+		if err := rows.Scan(&l.Index, &l.Kind, &secs, &l.Anchor, &users, &l.Windows); err != nil {
 			rows.Close()
 			return err
 		}

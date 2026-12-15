@@ -12,6 +12,7 @@ import (
 
 // Layer is one rotation. Where layers overlap, the higher Index wins.
 type Layer struct {
+	Windows     []Window
 	Index       int
 	Kind        string        // daily | weekly | custom
 	ShiftLength time.Duration // custom only
@@ -99,6 +100,10 @@ func Generate(loc *time.Location, layers []Layer, overrides []Override, from, to
 	var all []interval
 	for _, l := range layers {
 		iv, err := layerShifts(l, loc, from, to)
+		if err != nil {
+			return nil, err
+		}
+		iv, err = restrict(iv, l.Windows, loc, from, to)
 		if err != nil {
 			return nil, err
 		}

@@ -123,7 +123,13 @@ type prepared struct {
 
 func (w *Worker) deliver(ctx context.Context, n Notification) {
 	var p prepared
-	err := w.Store.InTenant(ctx, n.OrgID, "", func(tx tenancy.TenantTx) (err error) {
+	// A user can test a new contact before attaching it to a paging rule.
+	// Use the requesting user's contact RLS only for their own test.
+	var requester string
+	if n.Purpose == "contact_test" {
+		requester = n.UserID
+	}
+	err := w.Store.InTenant(ctx, n.OrgID, requester, func(tx tenancy.TenantTx) (err error) {
 		var title, incState string
 		var owned bool
 		err = tx.QueryRow(ctx, `SELECT true FROM notification
@@ -146,6 +152,31 @@ func (w *Worker) deliver(ctx context.Context, n Notification) {
 			}
 		}()
 		switch n.Purpose {
+		case "password_reset":
+			addr, token, err := tx.IssueReset(ctx, n.ID)
+			if err != nil {
+				return err
+			}
+			if addr == "" {
+				p.skip = true
+				_, err = tx.Exec(ctx, `UPDATE notification SET state='cancelled' WHERE id=$1`, n.ID)
+				return err
+			}
+			link := strings.TrimRight(w.Cfg.BaseURL, "/") + "/app/account/#reset=" + token
+			p.d = Delivery{Notification: n, Address: addr, Message: Message{Title: n.Subject, Subject: n.Subject, Body: n.Message + "\n\n" + link, ViewURL: link, Urgency: "low"}}
+			return nil
+		case "contact_test":
+			var addr string
+			err = tx.QueryRow(ctx, `SELECT address FROM contact_method WHERE id=$1 AND user_id=$2 AND kind=$3 AND user_in_org($2,$4)`, n.ContactMethodID, n.UserID, n.Kind, n.OrgID).Scan(&addr)
+			if errors.Is(err, pgx.ErrNoRows) {
+				p.failed = "contact method is no longer reachable"
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			p.d = Delivery{Notification: n, Address: addr, Message: Message{Title: n.Message, Subject: n.Message, Body: n.Message, ViewURL: strings.TrimRight(w.Cfg.BaseURL, "/") + "/app/settings/", Urgency: "high"}}
+			return nil
 		case PurposeShiftReminder:
 			return w.prepareReminder(ctx, tx, n, &p)
 		case PurposeStatusConfirm, PurposeStatusUpdate:

@@ -1,7 +1,7 @@
 "use client";
 
 import useSWR from "swr";
-import { Badge, Button, Card, ErrorNote, PageHeader, Select, Spinner, DataTable, useToast } from "@/components/ui";
+import { Badge, Button, Card, CopyField, Input, Field, ErrorNote, PageHeader, Select, Spinner, DataTable, useToast } from "@/components/ui";
 import { useState } from "react";
 import { api, downloadExport, fetcher } from "@/lib/api";
 import type { Member, Role } from "@/lib/api";
@@ -14,6 +14,7 @@ export default function Team() {
   const toast = useToast();
   const { data, error, mutate } = useSWR<{ members: Member[] }>("/members", fetcher);
   const manage = me.can.manage;
+  const [invite, setInvite] = useState("");
   // Administrators cannot touch owners, and cannot make new ones.
   const isOwner = me.role === "owner";
 
@@ -30,6 +31,27 @@ export default function Team() {
   return (
     <>
       <PageHeader title="Team" description="People in this organization and their role." />
+      {manage && <Card>
+        <form method="post" className="space-y-3 p-4" onChange={() => setInvite("")} onSubmit={async e => {
+          e.preventDefault();
+          setInvite("");
+          try {
+            const result = await api<{ url: string }>("POST", "/members/invites", Object.fromEntries(new FormData(e.currentTarget)));
+            setInvite(result.url);
+          } catch (x) { toast(x instanceof Error ? x.message : "Could not invite member", "err"); }
+        }}>
+          <h2 className="font-semibold">Invite member</h2>
+          <div className="flex flex-wrap items-end gap-3">
+            <Field label="Email">{id => <Input name="email" id={id} type="email" required />}</Field>
+            <Field label="Role">{id => <Select id={id} name="role" defaultValue="responder">{roles.filter(r => r !== "owner").map(r => <option key={r}>{r}</option>)}</Select>}</Field>
+            <Button type="submit">Create invite link</Button>
+          </div>
+          {invite && <>
+            <p className="text-sm">Share privately with the invited person. This single-use link expires in 48 hours and replaces any earlier invitation for this address.</p>
+            <CopyField value={invite} />
+          </>}
+        </form>
+      </Card>}
       <Card>
         {error ? <div className="p-4"><ErrorNote error={error} /></div> : !data ? <Spinner /> : (
           <DataTable rows={data.members} rowKey={(m) => m.id} columns={[
