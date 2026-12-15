@@ -12,10 +12,13 @@
       environmentFile = "/etc/openduty-agent.env";
       extraEnvironment.OPENDUTY_INSECURE = "true";
     };
-    environment.etc."openduty-agent.env" = { text = "OPENDUTY_ENROL_TOKEN=odenr_secret_test_token\n"; mode = "0600"; };
     systemd.services.listener = {
       wantedBy = [ "multi-user.target" ];
       before = [ "openduty-agent.service" ];
+      preStart = ''
+        umask 077
+        echo "OPENDUTY_ENROL_TOKEN=odenr_$(cat /proc/sys/kernel/random/uuid)" > /etc/openduty-agent.env
+      '';
       serviceConfig.ExecStart = "${pkgs.socat}/bin/socat TCP-LISTEN:9099,fork,reuseaddr SYSTEM:'sleep 3600'";
     };
   };
@@ -36,7 +39,9 @@
         machine.succeed(f"systemctl show openduty-agent.service | grep -qx '{prop}'")
     machine.succeed("test -d /var/lib/openduty-agent")
     # The token was read from the file, and the store does not hold it.
-    machine.fail("grep -r odenr_secret_test_token /nix/store/*openduty* 2>/dev/null | grep -q .")
+    token = machine.succeed("cut -d= -f2 /etc/openduty-agent.env").strip()
+    assert token.startswith("odenr_")
+    machine.fail(f"grep -rF '{token}' /nix/store/*openduty* 2>/dev/null | grep -q .")
     machine.succeed("systemctl cat openduty-agent.service | grep -q '^EnvironmentFile=/etc/openduty-agent.env'")
     # No update machinery: the agent never updates itself.
     machine.fail("systemctl list-timers --all | grep -i openduty")

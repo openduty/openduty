@@ -2,9 +2,7 @@
 
 All notable changes to OpenDuty. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-**Versions.** The only release so far is `v0.0.1`. Everything after it is under *Unreleased* and runs from `main`; until
-the next tag, the commit you deployed is your version (`openduty --version` prints it, and the server logs it at
-start). Database changes are numbered migrations (`internal/db/migrations`); they apply by themselves when the server
+Database changes are numbered migrations (`internal/db/migrations`); they apply by themselves when the server
 starts and only move forward, so **take a backup before every upgrade**: see
 [Backup, restore and upgrade](guides/backup-restore-upgrade.md).
 
@@ -12,10 +10,13 @@ Entries that need you to do something are marked **Action**.
 
 ## Unreleased
 
-The target for the next self-hosted release is `v0.1.0`. Keep using the source
-build for these features until the release is published. The release workflow
-pins the standalone Compose download to the tag.
+## 0.1.0 - 2026-12-15
 
+- Manage ingest tokens, webhook integrations and escalation policies from the web app.
+- Declare, search, assign and escalate incidents. Add responders, designate a commander and set priority independently of urgency.
+- Route alerts from inbound email, group them in optional time windows and page Slack channels alongside responders.
+- Find similar incidents using PostgreSQL full-text search. Search results may be incomplete while the index rebuilds.
+- Configure retention for completed deliveries. The default is 90 days.
 - Single-use team invitations, password change and recovery, and a local
   `openduty auth reset-password EMAIL` command. See [authentication](guides/authentication.md).
 - Persistent web and PWA sessions. Sign in once after upgrading. Use HTTPS
@@ -27,8 +28,7 @@ pins the standalone Compose download to the tag.
 
 - **Action:** none are needed for the database: migrations 0032 onwards apply at start.
 - The Terraform provider moved to its own repository, `openduty/terraform-provider-openduty` (the in-repo copy is gone).
-  Its compatibility tests against this server stay here. A published OpenDuty release that matches the provider is
-  still to come ([#125](https://github.com/openduty/openduty/issues/125)).
+  The first compatible server and agent release is `v0.1.0`. See the [Terraform guide](guides/terraform.md).
 - `/` and the old plain-page addresses now open the styled web app. The old pages remain behind
   `OPENDUTY_CLASSIC_UI=true`.
 - Registration is **closed** by default. Opening it, and the email confirmation and limits that go with it, are in

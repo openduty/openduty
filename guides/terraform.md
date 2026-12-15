@@ -10,7 +10,7 @@ The provider `terraform-provider-openduty` manages three things:
 
 The [Terraform provider](https://github.com/openduty/terraform-provider-openduty)
 has its own repository and release cycle. It uses the REST API of an existing
-OpenDuty server. OpenDuty v0.0.1 predates the required API changes.
+OpenDuty server. The minimum compatible server release is **v0.1.0**. Pin the Linux agent to the same tag.
 
 Follow the [installation and configuration guide](https://github.com/openduty/terraform-provider-openduty#local-installation)
 for development builds, credentials, examples and import instructions. The

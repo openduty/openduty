@@ -3,4 +3,4 @@ name: openduty
 description: Self-hosted on-call paging. Postgres is the only datastore.
 type: application
 version: 0.1.0
-appVersion: "0.0.0-dev"
+appVersion: "v0.1.0"

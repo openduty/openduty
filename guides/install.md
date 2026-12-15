@@ -34,7 +34,7 @@ boot, `metrics-token`, `twilio-*`, `llm-api-key`).
 Save [compose.release.yaml](../compose.release.yaml) by itself in an empty
 directory. Use Docker Compose with support for inline `configs.content`.
 The file includes the Postgres role setup. No source tree or GHCR login is
-needed. The repository copy selects `v0.0.1`. For releases with a
+needed. The repository copy selects `v0.1.0`. For releases with a
 `compose.release.yaml` attachment, that file defaults to the matching tag.
 
 ```sh
