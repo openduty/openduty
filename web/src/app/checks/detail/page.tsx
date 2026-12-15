@@ -149,12 +149,12 @@ function BaselinePreview({ checkId }: { checkId: string }) {
                   {data.summary.judged} hours judged, {data.summary.learning} still learning, {data.summary.missing + data.summary.sparse} without enough results.
                   The baseline flagged <b>{data.summary.anomalous_hours}</b> hours{fixed ? <>; the fixed limit flagged <b>{data.summary.fixed_breach_hours}</b> (both: {data.summary.both}, only the baseline: {data.summary.only_adaptive}, only the fixed limit: {data.summary.only_fixed})</> : null}.
                 </p>
-                {data.windows.length === 0 ? <p className="text-slate-500">No slowdowns found.</p> : (
+                {(data.windows ?? []).length === 0 ? <p className="text-slate-500">No slowdowns found.</p> : (
                   <ul className="space-y-1">
-                    {data.windows.map((w) => (
+                    {(data.windows ?? []).map((w) => (
                       <li key={w.start} className="rounded border border-slate-200 px-3 py-2 dark:border-slate-800">
                         <span className="font-medium">{fullTime(w.start)}</span> <span className="text-slate-500">for {w.hours} h{w.ongoing ? ", still going" : ""}</span>
-                        <div className="text-xs text-slate-600 dark:text-slate-400">{w.reason}. {data.points.find((p) => p.anomaly && p.start === w.start)?.reason}</div>
+                        <div className="text-xs text-slate-600 dark:text-slate-400">{w.reason}. {(data.points ?? []).find((p) => p.anomaly && p.start === w.start)?.reason}</div>
                       </li>
                     ))}
                   </ul>

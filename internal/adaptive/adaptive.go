@@ -218,7 +218,7 @@ func Analyze(hours []Hour, start, end time.Time, o Options) Result {
 // windows merges consecutive anomalous hours. A missing or sparse hour ends a window: silence is not evidence
 // that a slowdown went on.
 func windows(ps []Point) []Window {
-	var out []Window
+	out := []Window{} // never nil: a check with no slowdowns must send [], not null
 	var cur *Window
 	flush := func() {
 		if cur != nil {

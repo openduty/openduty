@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -106,6 +107,11 @@ func TestThePreviewHandlesNoDataAndMissingHoursAndLeavesNothingChanged(t *testin
 	r := e.latencyPreview(c.ID, "", 200)
 	if r.Summary.Missing != 21*24 || r.Summary.Judged != 0 || len(r.Windows) != 0 {
 		t.Fatalf("%+v", r.Summary)
+	}
+	// The screen calls .length on these lists: they must be [] and never null when there is nothing to show.
+	raw := e.call("GET", "/api/v1/checks/"+c.ID+"/latency-preview", e.token, nil, 200, nil)
+	if !bytes.Contains(raw, []byte(`"windows":[]`)) || bytes.Contains(raw, []byte(`"points":null`)) {
+		t.Fatalf("empty lists must be [] not null: %s", raw)
 	}
 	// Half the hours missing: they are counted, not judged.
 	e.seedLatency(c.ID, 21, func(i int, tm time.Time) float64 {
