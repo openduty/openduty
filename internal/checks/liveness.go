@@ -85,6 +85,12 @@ func MaintenanceHandler(st *tenancy.Store) timerq.Handler {
 		if _, _, err := st.CheckMaintenance(ctx); err != nil {
 			return timerq.Done, err
 		}
+		if err := st.PurgeExpiredAuth(ctx); err != nil {
+			slog.Error("purging expired authentication data", "err", err)
+		}
+		if err := st.PurgeDeliveryHistory(ctx); err != nil {
+			slog.Error("purging delivery history", "err", err)
+		}
 		// Expired change events go once a day. A failure is retried with the next run and does not hold up the rest.
 		if time.Since(lastPurge) >= 24*time.Hour {
 			failed := false
