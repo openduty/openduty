@@ -79,6 +79,7 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	if s.SingleOrg {
 		mux.HandleFunc("GET /status/{slug}", s.serve)
 		mux.HandleFunc("GET /status/{slug}/json", s.serve)
+		s.assetRoutes(mux)
 		s.subscribeRoutes(mux)
 	}
 }
@@ -93,9 +94,22 @@ func (s *Server) HostHandler(next http.Handler, primaryHost string) http.Handler
 				return
 			}
 			asJSON := strings.HasSuffix(r.URL.Path, "/json") || r.URL.Path == "/json"
+			kind := assetKind(r.URL.Path)
 			if page, ok, err := s.load(r.Context(), "", h); err == nil && ok {
+				if kind != "" {
+					s.serveAsset(w, r, page, kind, "/")
+					return
+				}
 				s.write(w, r, page, asJSON, false)
 				return
+			}
+			if kind != "" && r.Method == http.MethodGet {
+				// A members-only page has no badge or widget: it answers like a page that does not exist.
+				var id, org string
+				if s.Pool.QueryRow(r.Context(), `SELECT page_id::text, org_id::text FROM status_private_target('', $1)`, h).Scan(&id, &org) == nil {
+					notFound(w)
+					return
+				}
 			}
 			// A members-only page answers here too, but only to a signed-in member of its organization.
 			if s.private(w, r, "", h, asJSON, true) {

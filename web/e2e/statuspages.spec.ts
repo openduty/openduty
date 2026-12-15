@@ -21,7 +21,7 @@ test("a status page is a draft until published, then shows its components to any
   await section.getByLabel("Service").selectOption({ label: svc.name });
   await section.getByLabel("Public name").fill("Checkout");
   await section.getByRole("button", { name: "Add" }).first().click();
-  await expect(section.getByText("Checkout")).toBeVisible();
+  await expect(section.locator("li", { hasText: "Checkout" })).toBeVisible(); // the component's row (the badge picker also lists it)
 
   const url = `/status/${slug}`;
   // A visitor with no session: not there while unpublished.

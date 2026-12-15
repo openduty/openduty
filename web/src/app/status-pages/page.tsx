@@ -147,7 +147,10 @@ function PageCard({ p, services, singleOrg, subsAvailable, canManage, run }: { p
           {members ? (
             <p className="mt-6 text-xs text-slate-500"><Lock className="mr-1 inline h-3 w-3" aria-hidden />Members-only pages have no subscribers. {p.audience_count} {p.audience_count === 1 ? "person" : "people"} in this organization can read it, signed in.</p>
           ) : (
-            <Subscribers p={p} base={base} available={subsAvailable} canManage={canManage} run={run} />
+            <>
+              <Subscribers p={p} base={base} available={subsAvailable} canManage={canManage} run={run} />
+              <Embed url={url} published={p.published} title={p.title} components={p.components.map((c) => c.display_name)} />
+            </>
           )}
         </section>
 
@@ -245,5 +248,38 @@ function SubscriberList({ p, base, onClose, run }: { p: StatusPage; base: string
         </span>
       </div>
     </Modal>
+  );
+}
+
+// Badges for a README and a widget for a site. They show only what the public page shows.
+function Embed({ url, published, title, components }: { url: string | null; published: boolean; title: string; components: string[] }) {
+  const [comp, setComp] = useState("");
+  if (!url) return null;
+  const root = url.replace(/\/$/, "");
+  const q = comp ? `?component=${encodeURIComponent(comp)}` : "";
+  const snippets = [
+    { label: "Badge for a README (Markdown)", text: `[![${title} status](${root}/badge.svg${q})](${url})` },
+    { label: "Badge for a web page (HTML)", text: `<a href="${url}"><img src="${root}/badge.svg${q}" alt="${title} status"></a>` },
+    { label: "90-day uptime badge (Markdown)", text: `![${title} uptime](${root}/uptime.svg${q})` },
+    { label: "Widget (adds a small status pill where you paste it)", text: `<script src="${root}/widget.js" async></script>` },
+  ];
+  return (
+    <>
+      <h3 className="mb-2 mt-6 text-sm font-semibold">Badges and widget</h3>
+      {!published && <p role="note" className="mb-2 text-xs text-slate-500">Nothing is served until this page is published.</p>}
+      <p className="mb-2 text-xs text-slate-500">They show only what the public page shows. Add <code>?label=…</code> to rename a badge or <code>&amp;style=flat-square</code> to flatten it.</p>
+      {components.length > 0 && (
+        <Field label="Show" hint="The whole page, or one component.">
+          {(id) => <Select id={id} value={comp} onChange={(e) => setComp(e.target.value)}><option value="">The whole page</option>{components.map((c) => <option key={c} value={c}>{c}</option>)}</Select>}
+        </Field>
+      )}
+      <div className="mt-2 space-y-2">
+        {snippets.map((x) => (
+          <Field key={x.label} label={x.label}>
+            {(id) => <Input id={id} readOnly className="font-mono text-xs" value={x.text} onFocus={(e) => e.currentTarget.select()} />}
+          </Field>
+        ))}
+      </div>
+    </>
   );
 }
