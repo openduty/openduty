@@ -1,0 +1,20 @@
+{
+ "data": [
+  {
+   "id": "700001",
+   "type": "heartbeat",
+   "attributes": {
+    "name": "Nightly backup",
+    "url": "https://uptime.betterstack.com/api/v1/heartbeat/HEARTBEAT-SECRET-TOKEN",
+    "period": 86400,
+    "grace": 300,
+    "paused": false,
+    "status": "up",
+    "team_name": "Platform"
+   }
+  }
+ ],
+ "pagination": {
+  "next": null
+ }
+}

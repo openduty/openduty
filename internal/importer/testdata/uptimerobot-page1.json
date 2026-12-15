@@ -1,0 +1,80 @@
+{
+ "stat": "ok",
+ "pagination": {
+  "offset": 0,
+  "limit": 50,
+  "total": 12
+ },
+ "monitors": [
+  {
+   "id": 801000001,
+   "friendly_name": "Marketing site",
+   "url": "https://www.example.com/",
+   "type": 1,
+   "sub_type": "",
+   "keyword_type": 0,
+   "keyword_case_type": 0,
+   "keyword_value": "",
+   "http_username": "",
+   "http_password": "",
+   "port": "",
+   "interval": 300,
+   "timeout": 30,
+   "status": 2
+  },
+  {
+   "id": 801000002,
+   "friendly_name": "Pricing keyword",
+   "url": "https://www.example.com/pricing",
+   "type": 2,
+   "sub_type": "",
+   "keyword_type": 1,
+   "keyword_case_type": 0,
+   "keyword_value": "Start free trial",
+   "interval": 300,
+   "timeout": 30,
+   "status": 2
+  },
+  {
+   "id": 801000003,
+   "friendly_name": "Absent error text",
+   "url": "https://www.example.com/app",
+   "type": 2,
+   "keyword_type": 2,
+   "keyword_case_type": 1,
+   "keyword_value": "Internal error",
+   "interval": 600,
+   "timeout": 30,
+   "status": 2
+  },
+  {
+   "id": 801000004,
+   "friendly_name": "Mail relay",
+   "url": "mail.example.com",
+   "type": 4,
+   "sub_type": 99,
+   "port": "2525",
+   "interval": 300,
+   "status": 2
+  },
+  {
+   "id": 801000005,
+   "friendly_name": "SMTP service",
+   "url": "mail.example.com",
+   "type": 4,
+   "sub_type": 4,
+   "port": "25",
+   "interval": 300,
+   "status": 2
+  },
+  {
+   "id": 801000006,
+   "friendly_name": "Paused blog",
+   "url": "https://blog.example.com/",
+   "type": 1,
+   "interval": 300,
+   "timeout": 30,
+   "status": 0
+  }
+ ]
+}

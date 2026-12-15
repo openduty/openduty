@@ -71,6 +71,8 @@ var exportSets = []exportSet{
 	{Name: "maintenance_windows", Table: "maintenance_window", Cols: cols("id service_id name starts_at ends_at recurrence repeat_until timezone public_note cancelled_at created_by created_at"), Order: "starts_at, id"},
 	{Name: "checks", Table: "check_def", Cols: cols("id service_id name kind target interval_seconds timeout_seconds config_json agent_selector_json confirm_quorum confirm_window_seconds recovery_quorum recovery_window_seconds enabled state paused_by_archive created_at"),
 		Withheld: cols("version secret_enc result_token_hash resumed_at"), Order: "created_at, id"},
+	{Name: "monitor_import_runs", Table: "monitor_import_run", Cols: cols("id provider source_instance plan_digest accepted service_slug agent_selector created_by created_at rolled_back_at"), Order: "created_at, id"},
+	{Name: "monitor_import_items", Table: "monitor_import_item", Cols: cols("provider source_instance team object_id run_id check_id source_name source_status source_paused created_digest rolled_back_at rollback_note"), Order: "run_id, object_id"},
 	{Name: "check_hourly_rollups", Table: "check_rollup_1h", Cols: cols("check_id agent_id bucket total failed latency_sum_ms latency_max_ms"), Order: "bucket, check_id, agent_id"},
 	{Name: "slos", Table: "slo", Cols: cols("id check_id name target window_days enabled state created_by created_at"), Order: "created_at, id"},
 	{Name: "heartbeats", Table: "heartbeat", Cols: cols("id service_id name interval_seconds grace_seconds max_duration_seconds state last_ping_at paused_by_archive created_at"),

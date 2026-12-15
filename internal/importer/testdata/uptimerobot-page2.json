@@ -1,0 +1,74 @@
+{
+ "stat": "ok",
+ "pagination": {
+  "offset": 50,
+  "limit": 50,
+  "total": 12
+ },
+ "monitors": [
+  {
+   "id": 801000007,
+   "friendly_name": "Basic-auth admin",
+   "url": "https://admin.example.com/",
+   "type": 1,
+   "http_username": "ops",
+   "http_password": "pa55-w0rd",
+   "interval": 300,
+   "timeout": 30,
+   "status": 2
+  },
+  {
+   "id": 801000008,
+   "friendly_name": "Custom headers",
+   "url": "https://api.example.com/",
+   "type": 1,
+   "interval": 300,
+   "timeout": 30,
+   "status": 2,
+   "custom_http_headers": {
+    "X-Api-Key": "hdr-secret-123"
+   }
+  },
+  {
+   "id": 801000009,
+   "friendly_name": "Ping gateway",
+   "url": "gw.example.com",
+   "type": 3,
+   "interval": 300,
+   "status": 2
+  },
+  {
+   "id": 801000010,
+   "friendly_name": "Nightly job",
+   "url": "https://heartbeat.example.invalid/ping/TOKEN-DO-NOT-KEEP",
+   "type": 5,
+   "interval": 86400,
+   "status": 2
+  },
+  {
+   "id": 801000011,
+   "friendly_name": "Custom status rules",
+   "url": "https://www.example.com/legacy",
+   "type": 1,
+   "interval": 300,
+   "timeout": 30,
+   "status": 2,
+   "custom_http_statuses": [
+    {
+     "404": "1"
+    }
+   ]
+  },
+  {
+   "id": 801000012,
+   "friendly_name": "Posting check",
+   "url": "https://api.example.com/post",
+   "type": 1,
+   "http_method": 3,
+   "post_value": "a=1",
+   "interval": 300,
+   "timeout": 30,
+   "status": 2
+  }
+ ]
+}

@@ -1,0 +1,19 @@
+{
+  "version": "1.23.16",
+  "notificationList": [{"id": 1, "name": "Ops Slack", "config": "{\"slackwebhookURL\":\"https://hooks.example.invalid/REDACTED\"}", "active": 1}],
+  "monitorList": [
+    {"id": 1, "name": "Production", "type": "group", "parent": null, "active": 1, "interval": 60},
+    {"id": 2, "name": "Shop homepage", "type": "http", "parent": 1, "url": "https://shop.example.com/", "method": "GET", "interval": 60, "timeout": 48, "retryInterval": 60, "maxretries": 0, "maxredirects": 10, "accepted_statuscodes": ["200-299"], "ignoreTls": false, "upsideDown": false, "active": 1, "headers": null, "body": null, "authMethod": null, "basic_auth_user": null, "basic_auth_pass": null, "proxyId": null},
+    {"id": 3, "name": "Shop health", "type": "http", "parent": 1, "url": "https://shop.example.com/health", "method": "GET", "interval": 30, "timeout": 20, "maxretries": 3, "maxredirects": 0, "accepted_statuscodes": ["200", "204"], "ignoreTls": false, "active": 1},
+    {"id": 4, "name": "Status keyword", "type": "keyword", "parent": 1, "url": "https://status.example.com/", "method": "GET", "keyword": "All systems operational", "invertKeyword": false, "interval": 120, "timeout": 30, "maxredirects": 10, "accepted_statuscodes": ["200-399"], "active": 1},
+    {"id": 5, "name": "Error banner absent", "type": "keyword", "parent": null, "url": "https://app.example.com/", "keyword": "Maintenance", "invertKeyword": true, "interval": 300, "timeout": 30, "maxredirects": 10, "accepted_statuscodes": ["200-399"], "active": 1},
+    {"id": 6, "name": "Postgres", "type": "port", "parent": 1, "hostname": "db.example.com", "port": 5432, "interval": 60, "timeout": 10, "active": 1},
+    {"id": 7, "name": "Paused legacy", "type": "http", "parent": null, "url": "https://old.example.com/", "method": "GET", "interval": 60, "timeout": 30, "maxredirects": 10, "accepted_statuscodes": ["200-399"], "active": 0},
+    {"id": 8, "name": "Internal API", "type": "http", "parent": null, "url": "https://user:hunter2@api.example.com/v1/ping?api_key=s3cr3t-key", "method": "GET", "interval": 60, "timeout": 30, "maxredirects": 10, "accepted_statuscodes": ["200-399"], "active": 1, "authMethod": "basic", "basic_auth_user": "svc", "basic_auth_pass": "pa55word", "headers": "{\"Authorization\": \"Bearer abc.def.ghi\"}"},
+    {"id": 9, "name": "Create order", "type": "http", "parent": null, "url": "https://api.example.com/orders", "method": "POST", "body": "{\"probe\":true}", "interval": 60, "timeout": 30, "maxredirects": 10, "accepted_statuscodes": ["200-299"], "active": 1},
+    {"id": 10, "name": "Gateway ping", "type": "ping", "parent": null, "hostname": "gw.example.com", "interval": 60, "active": 1},
+    {"id": 11, "name": "Cron heartbeat", "type": "push", "parent": null, "pushToken": "SECRETPUSHTOKEN0123456789abcdef", "interval": 3600, "active": 1},
+    {"id": 12, "name": "Flipped", "type": "http", "parent": null, "url": "https://flip.example.com/", "upsideDown": true, "interval": 60, "timeout": 30, "maxredirects": 10, "accepted_statuscodes": ["200-399"], "active": 1},
+    {"id": 13, "name": "Sub-second", "type": "http", "parent": null, "url": "https://fast.example.com/", "interval": 5, "timeout": 3, "maxredirects": 10, "accepted_statuscodes": ["200-399"], "active": 1}
+  ]
+}

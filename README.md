@@ -29,7 +29,9 @@ The public status page, rendered on the server with no script, and its 90-day hi
 
 OpenDuty can run its own [checks](guides/agents.md) or receive alerts from
 existing monitors. Manage policies, services and checks with
-[`openduty apply -f`](guides/apply.md) or [Terraform](guides/terraform.md).
+[`openduty apply -f`](guides/apply.md) or [Terraform](guides/terraform.md). Moving
+from Uptime Kuma, UptimeRobot or Better Stack? [Import their monitors](guides/monitor-import.md)
+as disabled checks after a plan that writes nothing.
 
 See the [architecture overview](ARCHITECTURE.md) for all release binaries and the delivery path.
 

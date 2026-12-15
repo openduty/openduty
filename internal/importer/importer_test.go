@@ -2,6 +2,8 @@ package importer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"strings"
@@ -10,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/openduty/openduty/internal/api"
 	"github.com/openduty/openduty/internal/db"
 	"github.com/openduty/openduty/internal/schedule"
 	"github.com/openduty/openduty/internal/tenancy"
@@ -217,7 +218,7 @@ func TestApplyCreatesEverythingIsIdempotentAndGivesTheSameOnCall(t *testing.T) {
 	st, org := setup(t)
 	ctx := context.Background()
 	m := uniqueModel(t)
-	sum, err := Apply(ctx, st, org, m, api.MintServiceToken)
+	sum, err := Apply(ctx, st, org, m, mintTestToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +270,7 @@ func TestApplyCreatesEverythingIsIdempotentAndGivesTheSameOnCall(t *testing.T) {
 		t.Fatalf("on call: %q", onCall)
 	}
 	// Re-running changes nothing and says so.
-	sum2, err := Apply(ctx, st, org, m, api.MintServiceToken)
+	sum2, err := Apply(ctx, st, org, m, mintTestToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +332,7 @@ func TestApplyPersistsRestrictedCoverage(t *testing.T) {
 	layer.Anchor = start.Add(-time.Hour)
 	layer.Timezone = "UTC"
 	layer.Windows = []schedule.Window{{Days: week, Start: start.Format("15:04"), End: start.Add(time.Hour).Format("15:04")}}
-	if _, err := Apply(ctx, st, org, m, api.MintServiceToken); err != nil {
+	if _, err := Apply(ctx, st, org, m, mintTestToken); err != nil {
 		t.Fatal(err)
 	}
 	err := st.InTenant(ctx, org, "", func(tx tenancy.TenantTx) error {
@@ -373,7 +374,7 @@ func TestGrafanaSimultaneousUsers(t *testing.T) {
 		st, org := setup(t)
 		model := uniqueModel(t)
 		model.Policies[0].Steps = steps
-		if _, err := Apply(t.Context(), st, org, model, api.MintServiceToken); err != nil {
+		if _, err := Apply(t.Context(), st, org, model, mintTestToken); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.InTenant(t.Context(), org, "", func(tx tenancy.TenantTx) error {
@@ -391,4 +392,13 @@ func TestGrafanaSimultaneousUsers(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// mintTestToken stands in for the API's token minting, which this package cannot import (the API imports this
+// package for monitor imports). It stores a hashed token for the service, as the real one does.
+func mintTestToken(ctx context.Context, tx tenancy.TenantTx, serviceID string) (string, error) {
+	tok := "odk_test_" + hex.EncodeToString([]byte(serviceID))[:16]
+	sum := sha256.Sum256([]byte(tok))
+	_, err := tx.Exec(ctx, `INSERT INTO service_token (org_id, service_id, token_hash) VALUES ($1::uuid, $2::uuid, $3)`, tx.OrgID(), serviceID, sum[:])
+	return tok, err
 }

@@ -1,0 +1,105 @@
+{
+ "data": [
+  {
+   "id": "900006",
+   "type": "monitor",
+   "attributes": {
+    "url": "https://www.example.com/",
+    "pronounceable_name": "Paused one",
+    "monitor_type": "status",
+    "check_frequency": 60,
+    "request_timeout": 15,
+    "paused": true,
+    "status": "paused",
+    "follow_redirects": true,
+    "verify_ssl": true,
+    "team_name": "Platform",
+    "request_headers": [],
+    "request_body": "",
+    "http_method": "GET",
+    "expected_status_codes": [],
+    "required_keyword": "",
+    "port": null
+   }
+  },
+  {
+   "id": "900007",
+   "type": "monitor",
+   "attributes": {
+    "url": "https://www.example.com/",
+    "pronounceable_name": "Auth",
+    "monitor_type": "status",
+    "check_frequency": 60,
+    "request_timeout": 15,
+    "paused": false,
+    "status": "up",
+    "follow_redirects": true,
+    "verify_ssl": true,
+    "team_name": "Platform",
+    "request_headers": [
+     {
+      "id": "1",
+      "name": "Authorization",
+      "value": "Bearer hdr-secret"
+     }
+    ],
+    "request_body": "",
+    "http_method": "GET",
+    "expected_status_codes": [],
+    "required_keyword": "",
+    "port": null,
+    "auth_username": "ops"
+   }
+  },
+  {
+   "id": "900008",
+   "type": "monitor",
+   "attributes": {
+    "url": "https://www.example.com/",
+    "pronounceable_name": "No redirects",
+    "monitor_type": "status",
+    "check_frequency": 60,
+    "request_timeout": 15,
+    "paused": false,
+    "status": "up",
+    "follow_redirects": false,
+    "verify_ssl": false,
+    "team_name": "Platform",
+    "request_headers": [],
+    "request_body": "",
+    "http_method": "GET",
+    "expected_status_codes": [],
+    "required_keyword": "",
+    "port": null
+   }
+  },
+  {
+   "id": "900009",
+   "type": "monitor",
+   "attributes": {
+    "url": "https://www.example.com/",
+    "pronounceable_name": "Post",
+    "monitor_type": "status",
+    "check_frequency": 60,
+    "request_timeout": 15,
+    "paused": false,
+    "status": "up",
+    "follow_redirects": true,
+    "verify_ssl": true,
+    "team_name": "Platform",
+    "request_headers": [],
+    "request_body": "x=1",
+    "http_method": "POST",
+    "expected_status_codes": [],
+    "required_keyword": "",
+    "port": null
+   }
+  }
+ ],
+ "pagination": {
+  "first": "https://uptime.betterstack.com/api/v2/monitors?page=1",
+  "last": "https://uptime.betterstack.com/api/v2/monitors?page=2",
+  "prev": "https://uptime.betterstack.com/api/v2/monitors?page=1",
+  "next": null
+ }
+}

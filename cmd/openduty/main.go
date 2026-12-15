@@ -70,6 +70,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "import" {
 		os.Exit(runImport(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "import-monitors" {
+		os.Exit(runImportMonitors(os.Args[2:]))
+	}
 	role := flag.String("role", "", "comma-separated roles: api,web,timer,watchdog (default: api,web,timer)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	healthcheck := flag.Bool("healthcheck", false, "probe the local /healthz endpoint and exit 0/1 (for container health probes)")

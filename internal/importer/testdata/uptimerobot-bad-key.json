@@ -1,0 +1,9 @@
+{
+ "stat": "fail",
+ "error": {
+  "type": "invalid_parameter",
+  "parameter_name": "api_key",
+  "passed_value": "u1234567-REDACTEDKEY",
+  "message": "api_key is invalid"
+ }
+}

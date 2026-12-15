@@ -1,0 +1,123 @@
+{
+ "data": [
+  {
+   "id": "900001",
+   "type": "monitor",
+   "attributes": {
+    "url": "https://www.example.com/",
+    "pronounceable_name": "Marketing site",
+    "monitor_type": "status",
+    "check_frequency": 60,
+    "request_timeout": 15,
+    "paused": false,
+    "status": "up",
+    "follow_redirects": true,
+    "verify_ssl": true,
+    "team_name": "Platform",
+    "request_headers": [],
+    "request_body": "",
+    "http_method": "GET",
+    "expected_status_codes": [],
+    "required_keyword": "",
+    "port": null
+   }
+  },
+  {
+   "id": "900002",
+   "type": "monitor",
+   "attributes": {
+    "url": "https://api.example.com/health",
+    "pronounceable_name": "Health",
+    "monitor_type": "expected_status_code",
+    "check_frequency": 60,
+    "request_timeout": 15,
+    "paused": false,
+    "status": "up",
+    "follow_redirects": true,
+    "verify_ssl": true,
+    "team_name": "Platform",
+    "request_headers": [],
+    "request_body": "",
+    "http_method": "GET",
+    "expected_status_codes": [
+     200,
+     204
+    ],
+    "required_keyword": "",
+    "port": null
+   }
+  },
+  {
+   "id": "900003",
+   "type": "monitor",
+   "attributes": {
+    "url": "https://www.example.com/",
+    "pronounceable_name": "Keyword",
+    "monitor_type": "keyword",
+    "check_frequency": 60,
+    "request_timeout": 15,
+    "paused": false,
+    "status": "up",
+    "follow_redirects": true,
+    "verify_ssl": true,
+    "team_name": "Platform",
+    "request_headers": [],
+    "request_body": "",
+    "http_method": "GET",
+    "expected_status_codes": [],
+    "required_keyword": "Welcome",
+    "port": null
+   }
+  },
+  {
+   "id": "900004",
+   "type": "monitor",
+   "attributes": {
+    "url": "db.example.com",
+    "pronounceable_name": "Postgres",
+    "monitor_type": "tcp",
+    "check_frequency": 60,
+    "request_timeout": 5,
+    "paused": false,
+    "status": "up",
+    "follow_redirects": true,
+    "verify_ssl": true,
+    "team_name": "Platform",
+    "request_headers": [],
+    "request_body": "",
+    "http_method": "GET",
+    "expected_status_codes": [],
+    "required_keyword": "",
+    "port": "5432"
+   }
+  },
+  {
+   "id": "900005",
+   "type": "monitor",
+   "attributes": {
+    "url": "gw.example.com",
+    "pronounceable_name": "Gateway",
+    "monitor_type": "ping",
+    "check_frequency": 60,
+    "request_timeout": 15,
+    "paused": false,
+    "status": "up",
+    "follow_redirects": true,
+    "verify_ssl": true,
+    "team_name": "Platform",
+    "request_headers": [],
+    "request_body": "",
+    "http_method": "GET",
+    "expected_status_codes": [],
+    "required_keyword": "",
+    "port": null
+   }
+  }
+ ],
+ "pagination": {
+  "first": "https://uptime.betterstack.com/api/v2/monitors?page=1",
+  "last": "https://uptime.betterstack.com/api/v2/monitors?page=2",
+  "prev": null,
+  "next": "https://uptime.betterstack.com/api/v2/monitors?page=2"
+ }
+}
