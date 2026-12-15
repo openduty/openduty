@@ -1,6 +1,9 @@
 import { test, expect } from "@playwright/test";
 import { signedInAs, watchErrors } from "./helpers";
 
+// The tests in this file share one member per browser, so within a browser they take turns.
+test.describe.configure({ mode: "serial" });
+
 // Each browser uses its own seeded member (see serve.sh), so parallel runs never see each other's contact methods.
 test("add a contact method and a notification rule, then remove them", async ({ page }, info) => {
   const done = watchErrors(page);
@@ -36,12 +39,15 @@ test("a malformed address is refused with a reason, and nothing is added", async
 
 test("two-factor setup shows a secret and asks for a code before turning on", async ({ page }, info) => {
   await signedInAs(page, `target-${info.project.name}`, "/app/settings/");
-  await page.getByRole("button", { name: "Set up" }).click();
-  const code = page.getByLabel("Code", { exact: true });
+  // Scoped to its own card: the shift-reminder card also has a "Turn on" button once a contact method exists, and the
+  // test above adds one in parallel.
+  const card = page.getByRole("heading", { name: "Two-factor authentication" }).locator("xpath=ancestor::div[.//button][1]");
+  await card.getByRole("button", { name: "Set up" }).click();
+  const code = card.getByLabel("Code", { exact: true });
   await expect(code).toBeVisible();
   await code.fill("000000");
-  await page.getByRole("button", { name: "Turn on" }).click();
-  await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)').first()).toBeVisible(); // a wrong code does not enable it
-  await page.getByRole("button", { name: "Cancel" }).click();
-  await expect(page.getByRole("button", { name: "Set up" })).toBeVisible();
+  await card.getByRole("button", { name: "Turn on" }).click();
+  await expect(card.locator('[role="alert"]').first()).toBeVisible(); // a wrong code does not enable it
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await expect(card.getByRole("button", { name: "Set up" })).toBeVisible();
 });

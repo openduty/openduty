@@ -18,8 +18,8 @@ ver=9.8.7
 # The source package is built from a copy of the working tree (without the web app, which the agent does not use), so the
 # test also runs before a commit.
 mkdir -p "$w/openduty-$ver"
-rsync -a --exclude .git --exclude web --exclude 'data' --exclude node_modules "$root/" "$w/openduty-$ver/"
-tar -czf "$w/openduty-agent-$ver.tar.gz" -C "$w" "openduty-$ver"
+rsync -a --exclude .git --exclude /web --exclude /data --exclude node_modules "$root/" "$w/openduty-$ver/"
+COPYFILE_DISABLE=1 tar --no-xattrs -czf "$w/openduty-agent-$ver.tar.gz" -C "$w" "openduty-$ver"
 mkdir -p "$w/in" && cp "$root/LICENSE" "$w/in/LICENSE"
 for p in openduty-agent openduty-agent-bin; do "$root/deploy/arch/make-aur.sh" "$p" "$w/$p" >/dev/null; done
 cp "$w/openduty-agent-$ver.tar.gz" "$w/openduty-agent/" && cp "$w/in/LICENSE" "$w/openduty-agent-bin/LICENSE"
@@ -62,8 +62,12 @@ for p in openduty-agent openduty-agent-bin; do
 	[ "$(d "stat -c %a /etc/openduty/agent.env")" = 600 ] || fail "$p: agent.env is not mode 600"
 	[ "$(d "stat -c %a /usr/bin/openduty-agent")" = 755 ] || fail "$p: the binary is not mode 755"
 	out=$(d "systemd-analyze verify /usr/lib/systemd/system/openduty-agent.service 2>&1" || true)
-	# A container has no udev or dbus; the only acceptable output is nothing about the unit itself.
-	[ -z "$(echo "$out" | grep -i 'openduty-agent.service' || true)" ] || fail "$p: systemd-analyze verify: $out"
+	# A container has no udev or dbus; the only acceptable output is nothing about the unit itself. When Docker is running the
+	# amd64 image under emulation (an Apple-silicon laptop), systemd's executability check (AT_EXECVE_CHECK) is not supported
+	# and answers "Invalid argument" for any binary: that single message is then ignored. A native run (CI) allows nothing.
+	unit_out=$(echo "$out" | grep -i 'openduty-agent.service' || true)
+	if [ "$(docker info --format '{{.Architecture}}')" != x86_64 ]; then unit_out=$(echo "$unit_out" | grep -v 'is not executable: Invalid argument' || true); fi
+	[ -z "$unit_out" ] || fail "$p: systemd-analyze verify: $out"
 	d 'grep -q "^ExecStart=/usr/bin/openduty-agent$" /usr/lib/systemd/system/openduty-agent.service' || fail "$p: ExecStart is not the packaged path"
 	# The sandbox must be the same one the deb ships: every hardening line of the repository's unit is in the packaged unit.
 	grep -E '^(NoNewPrivileges|ProtectSystem|ProtectHome|PrivateTmp|PrivateDevices|ProtectKernel|ProtectControlGroups|RestrictAddressFamilies|RestrictNamespaces|LockPersonality|MemoryDenyWriteExecute|RestrictRealtime|SystemCallArchitectures|CapabilityBoundingSet|AmbientCapabilities|UMask|User|Group)' "$w/unit.orig" | while read -r line; do
@@ -71,7 +75,7 @@ for p in openduty-agent openduty-agent-bin; do
 	done
 	[ -z "$(d 'ls /usr/lib/systemd/system/*.timer /etc/systemd/system/*.timer 2>/dev/null | grep -i openduty' || true)" ] || fail "$p: an update timer was installed"
 	[ "$(d 'systemctl is-enabled openduty-agent 2>&1 || true')" != enabled ] || fail "$p: the service is enabled after install"
-	d 'pacman -Qkk openduty-agent* 2>&1 | grep -v "^openduty-agent.*: [0-9]* total files, 0 altered files"' && fail "$p: pacman -Qkk reports altered files" || true
+	if d "pacman -Qkk $p 2>&1 | grep -v ': [0-9]* total files, 0 altered files'"; then fail "$p: pacman -Qkk reports altered files"; fi
 
 	echo "== upgrade keeps local edits to agent.env ($p)"
 	d 'echo "OPENDUTY_SERVER=core.example.com:9090" >>/etc/openduty/agent.env'
@@ -80,7 +84,7 @@ for p in openduty-agent openduty-agent-bin; do
 
 	echo "== remove keeps the user and the identity ($p)"
 	d 'mkdir -p /var/lib/openduty-agent && echo id >/var/lib/openduty-agent/identity'
-	d 'pacman -Rns --noconfirm openduty-agent* >/dev/null 2>&1' || fail "$p: removal failed"
+	d "pacman -Rns --noconfirm $p >/dev/null 2>&1" || fail "$p: removal failed"
 	d 'getent passwd openduty-agent' >/dev/null || fail "$p: removal deleted the user"
 	d 'test -f /var/lib/openduty-agent/identity' || fail "$p: removal deleted the agent's identity"
 	d 'test ! -e /usr/bin/openduty-agent' || fail "$p: the binary is still there after removal"

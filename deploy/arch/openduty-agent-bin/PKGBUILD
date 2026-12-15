@@ -13,7 +13,7 @@ provides=("$_name=$pkgver")
 conflicts=("$_name")
 backup=('etc/openduty/agent.env')
 install=openduty-agent.install
-options=('!strip')   # stripping would change the signed binary
+options=('!strip' '!debug')   # stripping would change the signed binary
 _rel="https://github.com/openduty/openduty/releases/download/v$pkgver"
 source=('openduty-agent.sysusers'
         'agent.env'

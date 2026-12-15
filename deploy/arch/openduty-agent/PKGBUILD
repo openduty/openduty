@@ -8,7 +8,7 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/openduty/openduty'
 license=('MIT')
 makedepends=('go')
-depends=('glibc')   # the binary is static; this keeps the dependency list honest for tools that expect one
+depends=()   # the binary is static (CGO_ENABLED=0): it needs nothing from the system
 backup=('etc/openduty/agent.env')
 install=openduty-agent.install
 source=("$pkgname-$pkgver.tar.gz::https://github.com/openduty/openduty/archive/refs/tags/v$pkgver.tar.gz"
@@ -18,7 +18,7 @@ sha256sums=('SKIP'   # run deploy/arch/update-pkgbuild.sh <tag> to fill these in
             'SKIP'
             'SKIP')
 conflicts=('openduty-agent-bin')
-options=('!lto')
+options=('!lto' '!debug')   # a static Go binary has no separate debug info worth a -debug package (it is built with -s -w, as the release is)
 
 build() {
 	cd "openduty-$pkgver"
