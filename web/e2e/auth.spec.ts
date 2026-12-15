@@ -38,8 +38,10 @@ test.describe("signing in", () => {
 
   test("a hostile next address is not followed", async ({ page }) => {
     await signIn(page, "https://evil.example/steal");
-    await expect(page).not.toHaveURL(/evil\.example/);
-    await expect(page).toHaveURL(/127\.0\.0\.1/);
+    // The login address itself carries the hostile value in its query, so wait until sign-in has moved on, then
+    // check where it landed: still our own origin, never the one in next.
+    await expect(page).toHaveURL((u) => !u.pathname.includes("/login"));
+    expect(new URL(page.url()).hostname).toBe("127.0.0.1");
   });
 });
 
