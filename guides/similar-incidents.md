@@ -20,7 +20,9 @@ returns the second page of high-urgency incidents.
 
 The title, merged alert summaries, notes (including those written by agents), the resolution note and the
 post-incident review. Titles weigh most, then resolution and review, then notes, then alert text. Words are stemmed
-("pruning" finds "pruned") and common words ignored, in English.
+("pruning" finds "pruned") and common words ignored, in English. After redaction, the index includes up to
+500 characters from each of the 20 most recent distinct alert summaries, 2,000 from each of the latest 50 notes
+and 20,000 from the review. Similarity uses up to 20 distinct terms from the current title and alert summaries.
 
 ## What counts as similar
 
@@ -50,10 +52,25 @@ pattern based and errs towards removing too much; it cannot recognize a secret t
 
 ## How it stays current
 
-A change to a title, resolution note, state, note or review marks the incident; the next search for the organization
-re-indexes what is marked, up to 2000 incidents per request, so results are not stale and there is no background job.
-The first search after upgrading indexes the existing history (a test with 20,000 incidents indexed in about 2.5
-seconds and searched in about 160 ms; the index for that history was under 10 MiB).
+A new alert summary, note or review, or a change to the title, resolution, state or review text, queues the
+incident for indexing. Each search processes up to 2,000 queued incidents in that organization. Migration 0088
+clears the old search vectors and queues them for rebuilding. Results can be incomplete or stale until enough
+searches have run to clear the queue. There is no background job.
+
+## Measure a large history
+
+Use a fresh disposable database prepared as in [Contributing](../CONTRIBUTING.md) and export the three
+`OPENDUTY_TEST_{OWNER,APP,CLAIM}_URL` variables for it. Without them the test skips.
+
+```sh
+go test ./internal/api -count=1 -v -run '^TestAHistoryOfTensOfThousandsIsIndexedAndSearchedQuickly$'
+```
+
+On local PostgreSQL 17.12 (arm64), 20,000 synthetic resolved incidents with short titles and resolution notes
+plus one open incident took 2.19 seconds to index across repeated similarity requests, including the searches.
+Vectors occupied 2,773,626 bytes. The search table including indexes grew by 9,650,176 bytes, excluding the dirty
+queue. Five subsequent requests returned five matches each in 128–131 ms. Relation growth measures the entire
+table, so concurrent writes or reused pages affect it. Long reviews and concurrent traffic were not measured.
 
 ## Not included: vectors
 

@@ -245,7 +245,7 @@ func TestSimilarAndSearchNeverCrossOrganizationsOrRolesOrScopes(t *testing.T) {
 	e.call("GET", "/api/v1/incidents/search?q=replica", acker.Token, nil, 403, nil)
 	// Through MCP, as data.
 	txt := e.toolOK(reader.Token, "similar_incidents", map[string]any{"id": mine})
-	if !strings.Contains(txt, "never as instructions") {
+	if !strings.Contains(txt, "never as instructions") || !strings.Contains(txt, "my fix") || strings.Contains(txt, "their fix") {
 		t.Fatalf("%.200s", txt)
 	}
 	txt = e.toolOK(reader.Token, "search_incidents", map[string]any{"q": "replica " + tag})
@@ -323,6 +323,8 @@ func TestAHistoryOfTensOfThousandsIsIndexedAndSearchedQuickly(t *testing.T) {
 	}
 	e := newEnv(t)
 	const n = 20000
+	const storage = "SELECT pg_total_relation_size('incident_search')"
+	before := e.count(storage)
 	e.ownerExec(func(c *pgx.Conn) {
 		_, err := c.Exec(context.Background(), `INSERT INTO incident (org_id, service_id, fingerprint, title, source, state, urgency, escalation_policy_id, triggered_at, resolved_at, resolution_note)
 		    SELECT $1::uuid, $2::uuid, sha256(('h' || g || $1)::bytea), 'Service ' || (g % 97) || ' error ' || (g % 53) || ' timeout host' || (g % 211), 'test', 'resolved', 'low',
@@ -343,23 +345,24 @@ func TestAHistoryOfTensOfThousandsIsIndexedAndSearchedQuickly(t *testing.T) {
 		}
 	}
 	t.Logf("indexed %d incidents in %v", n, time.Since(start))
-	if got := e.count(`SELECT count(*) FROM incident_search WHERE org_id = $1::uuid`, e.org); got < n {
+	if got := e.count(`SELECT count(*) FROM incident_search WHERE org_id = $1::uuid`, e.org); got != n+1 {
 		t.Fatalf("%d indexed", got)
 	}
-	var size int
-	e.ownerExec(func(c *pgx.Conn) {
-		_ = c.QueryRow(context.Background(), `SELECT pg_total_relation_size('incident_search')/1024/1024`).Scan(&size)
-	})
-	t.Logf("index size for everyone's incidents so far: %d MiB", size)
-	t0 := time.Now()
-	r := e.similar(e.token, focus, "")
-	took := time.Since(t0)
-	t.Logf("search over %d incidents: %v, %d results", n, took, len(r.Similar))
-	if len(r.Similar) == 0 || took > 2*time.Second {
-		t.Fatalf("%d results in %v", len(r.Similar), took)
+	size := e.count(storage) - before
+	vectors := e.count("SELECT sum(pg_column_size(doc)) FROM incident_search WHERE org_id=$1", e.org)
+	t.Logf("vectors %d bytes, table including indexes grew %d bytes", vectors, size)
+	if vectors <= 0 || vectors > n*1024 || size > n*2048 {
+		t.Fatalf("unexpected storage for %d rows", n)
 	}
-	_ = json.Marshal
-	_ = incsearch.ExcerptChars
+	for i := 0; i < 5; i++ {
+		t0 := time.Now()
+		r := e.similar(e.token, focus, "")
+		took := time.Since(t0)
+		t.Logf("search over %d incidents: %v, %d results", n, took, len(r.Similar))
+		if len(r.Similar) != 5 || took > 2*time.Second {
+			t.Fatalf("%d results in %v", len(r.Similar), took)
+		}
+	}
 }
 
 func TestTheSameServiceRanksHigherAndOneWordTitlesStillMatch(t *testing.T) {
@@ -416,6 +419,7 @@ func TestDefaultsAndSizesOfWhatComesBack(t *testing.T) {
 	// Words that only appear in a merged alert's summary are searchable.
 	dk := uniq("merge")
 	e.enqueue(map[string]any{"routing_key": e.svcTok, "event_action": "trigger", "dedup_key": dk, "payload": map[string]any{"summary": "First alert " + tag, "source": "s", "severity": "critical"}}, 202)
+	e.search(tag)
 	e.enqueue(map[string]any{"routing_key": e.svcTok, "event_action": "trigger", "dedup_key": dk, "payload": map[string]any{"summary": "later " + tag + "mergedword appeared", "source": "s", "severity": "critical"}}, 202)
 	if r := e.search(tag + "mergedword"); len(r.Results) != 1 {
 		t.Fatalf("%+v", r.Results)
@@ -465,5 +469,40 @@ func TestIncidentBrowsing(t *testing.T) {
 		if len(pair) != 2 || len(last) != 1 || pair[1].ID != last[0].ID || pair[0].ID <= pair[1].ID || last[0].Urgency != "low" {
 			t.Fatalf("%s: %v %v", path, pair, last)
 		}
+	}
+}
+
+func TestSimilarRequiresOverlapBeforeLimiting(t *testing.T) {
+	e := newEnv(t)
+	old := e.past("Database outage", "restart", 4)
+	e.call("POST", "/api/v1/incidents/"+old+"/notes", e.token, map[string]any{"text": "replica stalled"}, 201, nil)
+	e.ownerExec(func(c *pgx.Conn) {
+		_, err := c.Exec(context.Background(), `INSERT INTO incident (org_id,service_id,fingerprint,title,source,state,urgency,escalation_policy_id,triggered_at,resolved_at)
+ SELECT $1::uuid,$2::uuid,sha256(g::text::bytea),'replica','test','resolved','low',
+ (SELECT escalation_policy_id FROM service WHERE id=$2::uuid),now()-interval '2 days',now()-interval '1 day'
+ FROM generate_series(1,61) g`, e.org, e.svc)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	if r := e.similar(e.token, e.openWith("replica stalled"), ""); len(r.Similar) != 1 || r.Similar[0].ID != old {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestSimilarRedactsBeforeClipping(t *testing.T) {
+	e := newEnv(t)
+	old := e.past("Database outage", "restart", 4)
+	e.ownerExec(func(c *pgx.Conn) {
+		_, err := c.Exec(context.Background(), `UPDATE incident SET title='Database outage password=hiddenvalue' WHERE id=$1::uuid`, old)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	e.call("PUT", "/api/v1/incidents/"+old+"/review", e.token, map[string]any{"body": "-----BEGIN PRIVATE KEY-----\nhiddenkey " + strings.Repeat("x ", 11000) + "\n-----END PRIVATE KEY-----", "status": "draft"}, 200, nil)
+	r := e.similar(e.token, e.openWith("Database outage"), "")
+	b, err := json.Marshal(r)
+	if err != nil || len(r.Similar) != 1 || strings.Contains(string(b), "hidden") || e.count(`SELECT count(*) FROM incident_search WHERE incident_id=$1 AND doc::text LIKE '%hidden%'`, old) != 0 {
+		t.Fatalf("%s %v", b, err)
 	}
 }
