@@ -19,8 +19,8 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-// ProtocolMinor is the protocol revision that carries Hello.kinds.
-const ProtocolMinor = 6
+// ProtocolMinor is the protocol revision spoken by this example.
+const ProtocolMinor = 9
 
 // Kind is what this agent declares. The target is a host:port; the options say which text the first line the server
 // sends must contain. A secret named "token" is optional: when the check carries one, it is sent as "AUTH <token>"

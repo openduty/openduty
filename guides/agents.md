@@ -244,4 +244,4 @@ A `libp2p` check takes a hostname (turned into `/dnsaddr/<hostname>`), a `/dnsad
 
 Limits: only TCP (with Noise and yamux) is dialled. A peer that publishes only QUIC, WebTransport or websocket addresses is shown as *unsupported*, not down, and does not count for or against `min_up`; if no peer in the list can be dialled, the check fails rather than passing vacuously. There is no baseline comparison of the peer count over time: use `min_peers`. Run the check from agents in more than one region to separate a peer that is down from a path that is broken.
 
-The current agent protocol is minor 7. Core accepts minors 5 through 7 and warns at 5. Upgrade agents on minor 4 or earlier before upgrading core. Agents on 5 and 6 keep running older checks. Only minor 7 agents receive Docker, UDP and MQTT checks. Minor 6 introduced [custom agents](custom-agents.md).
+The current agent protocol is minor 9. Core accepts agents up to two minors behind and warns at 7. Upgrade agents on minor 6 or earlier before upgrading core. Docker, UDP and MQTT need minor 7, Celestia needs 8 and [AI checks](ai-checks.md) need 9. Minor 6 introduced [custom agents](custom-agents.md).

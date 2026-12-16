@@ -221,7 +221,7 @@ func hostedCheckProblem(kind, target string, cfg map[string]any, interval int, s
 		return "turn on at least one hosted location first"
 	}
 	switch kind {
-	case "host", "libp2p", "docker", "udp", "mqtt":
+	case "langfuse", "helicone", "llm", "host", "libp2p", "docker", "udp", "mqtt":
 		return kind + " checks cannot run from hosted locations"
 	}
 	if r, ok := cfg["resolvers"].([]any); ok && len(r) > 0 {

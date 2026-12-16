@@ -139,6 +139,8 @@ func validateTarget(kind, target string) error {
 		return nil // the declaring agent's kind decides what a target means; validateCustomCheck bounds it
 	}
 	switch kind {
+	case "langfuse", "helicone", "llm":
+		return check.AITarget(target)
 	case "celestia_validator":
 		_, _, err := check.CelestiaAddress(target)
 		return err
@@ -382,6 +384,9 @@ func (s *Server) checkAgents(ctx context.Context, tx tenancy.TenantTx, in checkI
  AND (NOT (labels ? 'hosted') OR $1::jsonb ?| array['hosted','hosted_location'])`, sel, checks.MinProtocolFor(in.Kind, in.Target)).Scan(&matching, &tooOld); err != nil {
 		return 0, 0, err
 	}
+	if check.IsAI(in.Kind) && matching == 0 && tooOld > 0 {
+		return 0, 0, bad("upgrade a matching private agent to protocol 9 for AI checks")
+	}
 	if (in.Kind == "celestia_validator" || in.Kind == "celestia_node") && matching == 0 && tooOld > 0 {
 		return 0, 0, bad("upgrade a matching agent to protocol 8 for Celestia checks")
 	}
@@ -402,11 +407,22 @@ func (s *Server) checkAgents(ctx context.Context, tx tenancy.TenantTx, in checkI
 }
 
 func (s *Server) validateSecrets(kind string, sec *checks.Secrets) error {
-	if sec == nil || sec.Empty() {
+	if check.IsAI(kind) {
+		if sec == nil || len(sec.Headers) > 0 || len(sec.Vars) > 0 {
+			return bad("provide only the required AI provider credentials")
+		}
+		if kind == "langfuse" {
+			if sec.BasicAuth == nil || strings.TrimSpace(sec.BasicAuth.Username) == "" || strings.TrimSpace(sec.BasicAuth.Password) == "" {
+				return bad("Langfuse requires secrets.basic_auth with public and secret keys")
+			}
+		} else if strings.TrimSpace(sec.BearerToken) == "" {
+			return bad("this check requires secrets.bearer_token")
+		}
+	} else if sec == nil || sec.Empty() {
 		return nil
 	}
-	if kind != "http" && kind != "journey" {
-		return bad("credentials are only supported on http and journey checks")
+	if !check.IsAI(kind) && kind != "http" && kind != "journey" {
+		return bad("credentials are only supported on http, journey and AI checks")
 	}
 	if kind == "journey" && (sec.BasicAuth != nil || sec.BearerToken != "" || len(sec.Headers) > 0) {
 		return bad("a journey keeps its credentials in secrets.vars and uses them in steps as {{secret.name}}")
@@ -473,8 +489,13 @@ func (s *Server) updateCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 				return nil, 0, bad(err.Error())
 			}
 		}
-		if err := s.validateSecrets(kind, in.Secrets); err != nil {
-			return nil, 0, err
+		if check.IsAI(kind) && in.ClearSecrets {
+			return nil, 0, bad("AI checks require credentials")
+		}
+		if in.Secrets != nil {
+			if err := s.validateSecrets(kind, in.Secrets); err != nil {
+				return nil, 0, err
+			}
 		}
 	}
 	if in.IntervalSeconds != nil && *in.IntervalSeconds < checks.MinInterval(kind) {

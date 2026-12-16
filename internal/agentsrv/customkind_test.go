@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/openduty/openduty/internal/agentpb"
+	"github.com/openduty/openduty/internal/agentsrv"
 	"github.com/openduty/openduty/internal/checks"
 	"github.com/openduty/openduty/internal/tenancy"
 	"google.golang.org/grpc"
@@ -25,7 +26,7 @@ func (e *env) rawAgent(labels string, kinds []*agentpb.KindDeclaration) *rawAgen
 	e.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	e.t.Cleanup(cancel)
-	resp, err := agentpb.NewAgentClient(e.conn()).Enroll(ctx, &agentpb.EnrollRequest{EnrolmentToken: e.enrolmentToken(labels), ProtocolMinor: 6, Name: "raw"})
+	resp, err := agentpb.NewAgentClient(e.conn()).Enroll(ctx, &agentpb.EnrollRequest{EnrolmentToken: e.enrolmentToken(labels), ProtocolMinor: agentsrv.CurrentMinor, Name: "raw"})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -33,7 +34,7 @@ func (e *env) rawAgent(labels string, kinds []*agentpb.KindDeclaration) *rawAgen
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if err := st.Send(&agentpb.AgentMessage{Body: &agentpb.AgentMessage_Hello{Hello: &agentpb.Hello{AgentVersion: "raw", ProtocolMinor: 6, ClockUnixMs: time.Now().UnixMilli(), Kinds: kinds}}}); err != nil {
+	if err := st.Send(&agentpb.AgentMessage{Body: &agentpb.AgentMessage_Hello{Hello: &agentpb.Hello{AgentVersion: "raw", ProtocolMinor: agentsrv.CurrentMinor, ClockUnixMs: time.Now().UnixMilli(), Kinds: kinds}}}); err != nil {
 		e.t.Fatal(err)
 	}
 	return &rawAgent{stream: st, cancel: cancel, id: resp.AgentId}

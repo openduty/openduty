@@ -337,3 +337,76 @@ func TestHistoryShowsEachJourneyStepOfAFailure(t *testing.T) {
 		t.Fatalf("each failure should carry its own steps, and a plain failure none: %+v", h.Failures)
 	}
 }
+
+func TestAIPrivateAssignmentsAndCredentials(t *testing.T) {
+	e := newEnv(t)
+	labels := map[string]string{"zone": uniq("ai")}
+	e.enrolAgentAt(labels, 8)
+	body := map[string]any{"service_id": e.svc, "name": uniq("ai"), "kind": "helicone", "target": "https://api.helicone.ai", "agent_selector": labels,
+		"config": map[string]any{"metric": "cost_usd", "threshold": 10, "window_minutes": 30}, "secrets": map[string]any{"bearer_token": secretVal}}
+	const path = "/api/v1/checks"
+	e.call("POST", path, e.token, body, 400, nil)
+	id := e.enrolAgentAt(labels, 9)
+	var c struct{ ID string }
+	e.call("POST", path, e.token, body, 201, &c)
+	if got := e.assignedAgents(c.ID); len(got) != 1 || !got[id] {
+		t.Fatalf("assignments %v", got)
+	}
+	for _, patch := range []map[string]any{{"clear_secrets": true}, {"secrets": map[string]any{}}, {"agent_selector": map[string]string{"hosted": "true"}}, {"config": map[string]any{"bearer_token": secretVal}}} {
+		e.call("PATCH", path+"/"+c.ID, e.token, patch, 400, nil)
+	}
+	e.call("PATCH", path+"/"+c.ID, e.token, map[string]any{"interval_seconds": 120}, 200, nil)
+	e.call("PATCH", path+"/"+c.ID, e.token, map[string]any{"secrets": map[string]string{"bearer_token": secretVal + "2"}}, 200, nil)
+	if strings.Contains(string(e.call("GET", path, e.token, nil, 200, nil)), secretVal) {
+		t.Fatal("secret returned")
+	}
+	ctx := context.Background()
+	if err := e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+		specs, _, err := checks.AssignmentsForBox(ctx, tx, id, e.s.Secrets)
+		if err == nil && (len(specs) != 1 || !strings.Contains(specs[0].ConfigJSON, secretVal+"2")) {
+			t.Error("missing rotated secret")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body["kind"] = "langfuse"
+	body["name"] = uniq("lf")
+	e.call("POST", path, e.token, body, 400, nil)
+	body["secrets"] = map[string]any{"basic_auth": map[string]string{"username": "pk", "password": secretVal}}
+	e.call("POST", path, e.token, body, 201, nil)
+	body["kind"] = "llm"
+	body["name"] = uniq("llm")
+	body["config"] = map[string]string{"model": "test", "prompt": "ping", "expect_contains": "pong"}
+	delete(body, "secrets")
+	e.call("POST", path, e.token, body, 400, nil)
+	body["secrets"] = map[string]string{"bearer_token": secretVal}
+	e.call("POST", path, e.token, body, 201, nil)
+}
+
+func TestAIValidation(t *testing.T) {
+	for _, target := range []string{"http://test", "https://user:pass@test", "https://test?key=value", "https://test#secret", "https://:443"} {
+		if validateTarget("llm", target) == nil {
+			t.Errorf("accepted %q", target)
+		}
+	}
+	for _, cfg := range []map[string]any{
+		{"metric": "tokens", "threshold": 1.0, "window_minutes": 1.0},
+		{"metric": "cost_usd", "window_minutes": 1.0},
+		{"metric": "cost_usd", "threshold": -1.0, "window_minutes": 1.0},
+		{"metric": "cost_usd", "threshold": 1.0, "window_minutes": 1.5},
+		{"metric": "cost_usd", "threshold": 1.0, "window_minutes": 1441.0},
+		{"metric": "error_percent", "threshold": 101.0, "window_minutes": 1.0},
+		{"metric": "spend_ratio", "threshold": 1.0, "window_minutes": 1.0, "min_spend_usd": 0.0},
+		{"metric": "spend_ratio", "threshold": 1.0, "window_minutes": 1.0},
+	} {
+		if checks.ValidateConfig("helicone", cfg) == nil {
+			t.Errorf("accepted %v", cfg)
+		}
+	}
+	for _, prompt := range []string{"  ", strings.Repeat("x", 4097)} {
+		if checks.ValidateConfig("llm", map[string]any{"model": "test", "prompt": prompt, "expect_contains": "ok"}) == nil {
+			t.Error("accepted invalid prompt")
+		}
+	}
+}
