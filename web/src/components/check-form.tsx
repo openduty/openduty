@@ -14,12 +14,14 @@ type Row = { name: string; value: string };
 const sensitive = /(auth|token|secret|key|password|cookie|session|credential)/i;
 
 type BuiltinKind = Exclude<Check["kind"], `custom:${string}`>;
+const aiKinds = { langfuse: "Langfuse", helicone: "Helicone", llm: "Synthetic LLM" };
 const placeholder: Record<BuiltinKind, string> = {
+  langfuse: "https://cloud.langfuse.com", helicone: "https://api.helicone.ai", llm: "https://api.openai.com/v1",
   celestia_validator: "celestiavalcons1…", celestia_node: "http://127.0.0.1:26657",
   http: "https://example.com/health", tcp: "db.example.com:5432", docker: "web-1", udp: "echo.internal:7", mqtt: "broker.internal:1883", tls: "example.com:443", dns: "example.com",
   icmp: "db.internal", host: "cpu", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com", libp2p: "bootstrap.example.org", journey: "https://shop.example.com", external: "nightly backup job (optional note)",
 };
-const kindLabels: Record<BuiltinKind, string> = {
+const kindLabels: Record<Exclude<BuiltinKind, keyof typeof aiKinds>, string> = {
   celestia_validator: "Celestia · Validator signing", celestia_node: "Celestia · Consensus node",
   http: "HTTP(S)", tcp: "TCP", docker: "Docker container", udp: "UDP", mqtt: "MQTT", tls: "TLS certificate", dns: "DNS", icmp: "Ping (ICMP)", smtp: "SMTP mail server", grpc: "gRPC health",
   postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry", host: "Host usage", libp2p: "libp2p peers", journey: "Multi-step HTTP journey (login, then more)", external: "Pushed result (script, cron job, function)",
@@ -107,7 +109,8 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
     expectHeaders: Object.entries((cfg.expect_headers ?? {}) as Record<string, string>).map(([k, v]) => `${k}: ${v}`).join("\n"),
   });
   const { data: customData } = useSWR<{ enabled: boolean; kinds: CustomKind[] }>("/custom-kinds", fetcher);
-  const showAgentLabels = f.runFrom === "own" && f.kind !== "external" && !f.kind.startsWith("custom:") && (f.kind !== "host" || !!existing);
+  const ai = Object.hasOwn(aiKinds, f.kind);
+  const showAgentLabels = (ai || f.runFrom === "own") && f.kind !== "external" && !f.kind.startsWith("custom:") && (f.kind !== "host" || !!existing);
   const customKind = f.kind.startsWith("custom:") ? customData?.kinds.find((k) => `custom:${k.name}` === f.kind) : undefined;
   const [custom, setCustom] = useState(() => initialCustom(cfg));
   const [customSecretVals, setCustomSecretVals] = useState<Record<string, string>>({});
@@ -127,10 +130,16 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [varRows, setVarRows] = useState<Row[]>([]);
+  const metrics = {
+    cost_usd: "Cost (USD)", latency_ms: "Latency (ms)",
+    ...(f.kind === "langfuse" ? { tokens: "Tokens" } : { error_percent: "Error rate (%)" }),
+    spend_ratio: "Spend ratio (×)",
+  };
+  const [metric, setMetric] = useState(String(cfg.metric ?? "cost_usd"));
   const http = f.kind === "http";
   const journey = f.kind === "journey";
 
-  function build() {
+  function build(data: FormData) {
     const config: Record<string, unknown> = { ...cfg };
     for (const k of managedKeys[f.kind] ?? []) delete config[k];
     const whole = (label: string, v: string, lo: number, hi: number) => {
@@ -138,6 +147,30 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       if (!Number.isInteger(n) || n < lo || n > hi) throw new Error(`${label} must be a whole number from ${lo} to ${hi}`);
       return n;
     };
+    if (ai) {
+      const url = URL.canParse(f.target) ? new URL(f.target) : null;
+      if (!url || url.protocol !== "https:" || !/^https:\/\//i.test(f.target) || url.username || url.password || /[?#]/.test(f.target))
+        throw new Error("Use an HTTPS base URL without credentials, query or fragment.");
+      if (f.kind === "llm") {
+        for (const key of ["model", "prompt", "expect_contains"]) {
+          const value = String(data.get(key) ?? "");
+          if (!value.trim()) throw new Error("Enter a model, prompt and expected response text.");
+          config[key] = value;
+        }
+      } else {
+        const threshold = String(data.get("threshold") ?? "");
+        if (!Object.hasOwn(metrics, metric) || !threshold || !Number.isFinite(Number(threshold))) throw new Error("Choose a metric and enter a numeric maximum.");
+        config.metric = metric;
+        config.threshold = Number(threshold);
+        config.window_minutes = whole("Window", String(data.get("window_minutes")), 1, 1440);
+        delete config.min_spend_usd;
+        if (metric === "spend_ratio") {
+          const floor = Number(data.get("min_spend_usd"));
+          if (!Number.isFinite(floor) || floor <= 0) throw new Error("Minimum spend must be greater than zero.");
+          config.min_spend_usd = floor;
+        }
+      }
+    }
     if (f.kind === "celestia_validator" || f.kind === "celestia_node") {
       config.max_age_seconds = whole("Maximum block age", f.maxAge, 5, 86400);
       if (f.kind === "celestia_validator") {
@@ -238,13 +271,22 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
     return { config, secretHeaders };
   }
 
-  async function submit(e: React.FormEvent) {
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setBusy(true);
     setErr(null);
     try {
-      const { config, secretHeaders } = build();
+      const { config, secretHeaders } = build(new FormData(e.currentTarget));
       const secrets: Record<string, unknown> = {};
+      if (ai && replaceCreds) {
+        if (f.kind === "langfuse") {
+          if (!cred.user.trim() || !cred.pass.trim()) throw new Error("Enter both Langfuse keys.");
+          secrets.basic_auth = { username: cred.user.trim(), password: cred.pass.trim() };
+        } else {
+          if (!cred.token.trim()) throw new Error("Enter an API key.");
+          secrets.bearer_token = cred.token.trim();
+        }
+      }
       if (journey && replaceCreds) {
         const vars: Record<string, string> = {};
         for (const r of varRows.filter((r) => r.name.trim())) vars[r.name.trim()] = r.value;
@@ -261,10 +303,10 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       }
       const body: Record<string, unknown> = { name: f.name, interval_seconds: Number(f.interval), config };
       if (Object.keys(secrets).length) body.secrets = secrets;
-      if (f.kind !== "external" && (!existing || f.runFrom !== initialRunFrom || f.agentLabels !== initialLabels)) {
-        if (f.runFrom === "hosted") {
+      if (f.kind !== "external" && (!existing || (ai && initialRunFrom !== "own") || f.runFrom !== initialRunFrom || f.agentLabels !== initialLabels)) {
+        if (!ai && f.runFrom === "hosted") {
           body.agent_selector = { hosted: "true" };
-        } else if (f.runFrom.startsWith("loc:")) {
+        } else if (!ai && f.runFrom.startsWith("loc:")) {
           body.agent_selector = { hosted_location: f.runFrom.slice(4) };
         } else {
           const sel: Record<string, string> = {};
@@ -274,6 +316,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
             sel[part.slice(0, i).trim()] = part.slice(i + 1).trim();
           }
           if (f.kind === "host" && !Object.keys(sel).length) throw new Error("Give the label that identifies the machine, for example host=db1");
+          if (ai && ("hosted" in sel || "hosted_location" in sel)) throw new Error("AI checks require private agents.");
           body.agent_selector = sel;
         }
       }
@@ -320,7 +363,18 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       {err !== null && <ErrorNote error={err} />}
       <Field label="Name">{(id) => <Input id={id} required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />}</Field>
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Type">{(id) => <Select id={id} disabled={!!existing} value={f.kind} onChange={(e) => { const kind = e.target.value as Check["kind"]; setF({ ...f, kind, interval: kind === "domain" ? "86400" : f.kind === "domain" ? "60" : f.interval }); }}>{(Object.keys(kindLabels) as BuiltinKind[]).map((k) => <option key={k} value={k}>{kindLabels[k]}</option>)}{((customData?.kinds.length ?? 0) > 0 || customKind || (existing && f.kind.startsWith("custom:"))) && <optgroup label="From custom agents">{(customData?.kinds ?? []).map((k) => <option key={k.name} value={`custom:${k.name}`}>{k.title}</option>)}{existing && f.kind.startsWith("custom:") && !customKind && <option value={f.kind}>{f.kind}</option>}</optgroup>}</Select>}</Field>
+        <Field label="Type">{(id) => <Select id={id} disabled={!!existing} value={f.kind} onChange={(e) => {
+          const kind = e.target.value as Check["kind"];
+          const reset = ai || Object.hasOwn(aiKinds, kind);
+          if (reset) {
+            setCred({ user: "", pass: "", token: "" });
+            setMetric("cost_usd");
+          }
+          setF({ ...f, kind, ...(reset && { target: "", runFrom: "own" }), interval: kind === "domain" ? "86400" : f.kind === "domain" ? "60" : f.interval });
+        }}>
+          {Object.entries(kindLabels).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+          <optgroup label="AI monitoring">{Object.entries(aiKinds).map(([k, label]) => <option key={k} value={k}>{label}</option>)}</optgroup>
+          {((customData?.kinds.length ?? 0) > 0 || customKind || (existing && f.kind.startsWith("custom:"))) && <optgroup label="From custom agents">{(customData?.kinds ?? []).map((k) => <option key={k.name} value={`custom:${k.name}`}>{k.title}</option>)}{existing && f.kind.startsWith("custom:") && !customKind && <option value={f.kind}>{f.kind}</option>}</optgroup>}</Select>}</Field>
         <Field label={f.kind === "external" ? "Expect a result every (seconds)" : "Every (seconds)"}>{(id) => <Input id={id} type="number" min={f.kind === "domain" ? 3600 : f.kind === "external" ? 30 : 10} value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })} />}</Field>
       </div>
       {f.kind === "host" && !existing ? (
@@ -334,14 +388,14 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
           <p className="text-xs text-slate-500">{kindHelp.host}</p>
         </div>
       ) : (
-      <Field label={f.kind === "external" ? "Note" : customKind?.target_label || "Target"} hint={existing ? "The target cannot be changed; create a new check instead." : http ? "Do not put credentials in the URL; use Authentication below." : kindHelp[f.kind as BuiltinKind]}>
+      <Field label={f.kind === "external" ? "Note" : customKind?.target_label || "Target"} hint={existing ? "The target cannot be changed; create a new check instead." : ai ? "HTTPS base URL without credentials. For OpenAI, include /v1." : http ? "Do not put credentials in the URL; use Authentication below." : kindHelp[f.kind as BuiltinKind]}>
         {(id) => <Input id={id} required={f.kind !== "external"} disabled={!!existing} placeholder={customKind ? customKind.target_placeholder : placeholder[f.kind as BuiltinKind]} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />}
       </Field>
       )}
       {showAgentLabels && (
         <Field label="Agent labels" hint={f.kind === "docker" ? "Select exactly one agent." : "Optional. Separate labels with commas."}>{(id) => <Input id={id} required={f.kind === "docker"} placeholder="host=db1" value={f.agentLabels} onChange={(e) => setF({ ...f, agentLabels: e.target.value })} />}</Field>
       )}
-      {!["docker", "udp", "mqtt"].includes(f.kind) && f.kind !== "host" && f.kind !== "libp2p" && f.kind !== "external" && !f.kind.startsWith("custom:") && hostedData && hostedData.locations.length > 0 && (
+      {!ai && !["docker", "udp", "mqtt"].includes(f.kind) && f.kind !== "host" && f.kind !== "libp2p" && f.kind !== "external" && !f.kind.startsWith("custom:") && hostedData && hostedData.locations.length > 0 && (
         <Field label="Run from" hint={!hostedOn.length ? "Enable hosted locations on the Agents page to use them here." : f.kind === "celestia_validator" ? "Select agents that support Celestia. Hosted validators use public mainnet data." : f.runFrom === "own" ? "Your own agents, or any agent that can reach the target." : "Shared locations only reach public addresses you have verified, at most once a minute. Turn locations on and verify domains from the Agents page."}>
           {(id) => (
             <Select id={id} value={f.runFrom} onChange={(e) => setF({ ...f, runFrom: e.target.value })}>
@@ -357,6 +411,31 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
         <Field label="Service" hint="Incidents from this check open on this service.">{(id) => <Select id={id} value={f.service || services[0]?.id || ""} onChange={(e) => setF({ ...f, service: e.target.value })}>{services.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>}</Field>
       )}
 
+      {ai && (
+        <fieldset key={f.kind} className="space-y-3">
+          <legend className="text-sm font-medium">Private agents only</legend>
+          {f.kind === "llm" ? <>
+            <p className="text-sm">Each run sends the prompt to the provider and may incur costs. Keep secrets out of the prompt and expected text.</p>
+            <Field label="Model">{(id) => <Input id={id} name="model" required defaultValue={String(cfg.model ?? "")} />}</Field>
+            <Field label="Test prompt">{(id) => <Textarea id={id} name="prompt" required defaultValue={String(cfg.prompt ?? "")} />}</Field>
+            <Field label="Response must contain">{(id) => <Textarea id={id} name="expect_contains" required defaultValue={String(cfg.expect_contains ?? "")} />}</Field>
+          </> : <>
+            <Field label="Metric">{(id) => <Select id={id} value={metric} onChange={(e) => setMetric(e.target.value)}>
+              {Object.entries(metrics).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </Select>}</Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Maximum" hint={metric === "spend_ratio" ? "2 means twice the spend of the previous equal window." : undefined}>{(id) => <Input key={metric} id={id} name="threshold" type="number" step="any" required defaultValue={metric === cfg.metric ? String(cfg.threshold ?? "") : ""} />}</Field>
+              <Field label="Window (minutes)">{(id) => <Input id={id} name="window_minutes" type="number" min={1} max={1440} required defaultValue={String(cfg.window_minutes ?? 60)} />}</Field>
+            </div>
+            {metric === "spend_ratio" && <Field label="Minimum spend (USD)">{(id) => <Input id={id} name="min_spend_usd" type="number" step="any" required defaultValue={String(cfg.min_spend_usd ?? "")} />}</Field>}
+          </>}
+          {hasCreds && <label className="text-sm"><input type="checkbox" checked={replaceCreds} onChange={(e) => setReplaceCreds(e.target.checked)} /> Replace saved credentials</label>}
+          {replaceCreds && (f.kind === "langfuse" ? <>
+            <Field label="Public key">{(id) => <Input id={id} required autoComplete="off" value={cred.user} onChange={(e) => setCred({ ...cred, user: e.target.value })} />}</Field>
+            <Field label="Secret key">{(id) => <Input id={id} required type="password" autoComplete="new-password" value={cred.pass} onChange={(e) => setCred({ ...cred, pass: e.target.value })} />}</Field>
+          </> : <Field label="API key">{(id) => <Input id={id} required type="password" autoComplete="new-password" value={cred.token} onChange={(e) => setCred({ ...cred, token: e.target.value })} />}</Field>)}
+        </fieldset>
+      )}
       {f.kind === "icmp" && (
         <div className="grid grid-cols-3 gap-3">
           <Field label="Packets per probe" hint="1–10, default 3.">{(id) => <Input id={id} inputMode="numeric" placeholder="3" value={f.count} onChange={(e) => setF({ ...f, count: e.target.value })} />}</Field>

@@ -20,3 +20,11 @@ Design notes
 - `GET /api/v1/me` reports the role; the UI hides what the role cannot do, and the
   server still enforces every action.
 - Pages poll (5–10 s) rather than hold a stream open, so a restart of core is invisible.
+
+## AI monitoring
+
+In Checks, choose a type under **AI monitoring** and select trusted private agents with labels. Enter the HTTPS base URL without credentials or query parameters. Use Langfuse public and secret keys, or a Helicone or LLM API key. Editing keeps saved credentials unless you select **Replace saved credentials**. Create a new check to change the type or URL.
+
+Langfuse and Helicone support maximum spend (USD) and latency (ms) over 1–1440 minutes. Langfuse also supports token counts and Helicone supports error rate (%). For a spike alert, choose spend ratio. A maximum of 2 over 60 minutes compares the last hour with the preceding hour. Set a positive minimum spend in USD.
+
+Synthetic LLM checks use an OpenAI-compatible base URL (include /v1 for OpenAI), a model, a test prompt and a required response substring. Each run may incur charges. Use non-sensitive test content because the prompt and substring are stored in check configuration.
