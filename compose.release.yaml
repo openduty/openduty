@@ -36,7 +36,7 @@ services:
       retries: 20
 
   openduty:
-    image: ghcr.io/openduty/openduty:${OPENDUTY_VERSION:-v0.1.0}
+    image: ghcr.io/openduty/openduty:${OPENDUTY_VERSION:-v0.1.1}
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
@@ -62,7 +62,7 @@ services:
     security_opt: ["no-new-privileges:true"]
 
   notify:
-    image: ghcr.io/openduty/openduty-notify:${OPENDUTY_VERSION:-v0.1.0}
+    image: ghcr.io/openduty/openduty-notify:${OPENDUTY_VERSION:-v0.1.1}
     restart: unless-stopped
     depends_on:
       openduty: { condition: service_healthy }
@@ -79,7 +79,7 @@ services:
   # The token is single-use; the identity is kept in the agentdata volume.
   agent:
     profiles: ["agent"]
-    image: ghcr.io/openduty/openduty-agent:${OPENDUTY_VERSION:-v0.1.0}
+    image: ghcr.io/openduty/openduty-agent:${OPENDUTY_VERSION:-v0.1.1}
     restart: unless-stopped
     environment:
       OPENDUTY_SERVER: openduty:9090
@@ -100,7 +100,7 @@ services:
   # be mounted separately using a Compose override.
   relay:
     profiles: ["push"]
-    image: ghcr.io/openduty/openduty-relay:${OPENDUTY_VERSION:-v0.1.0}
+    image: ghcr.io/openduty/openduty-relay:${OPENDUTY_VERSION:-v0.1.1}
     restart: unless-stopped
     environment:
       OPENDUTY_RELAY_STATE: /data/relay.json

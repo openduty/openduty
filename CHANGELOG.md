@@ -10,6 +10,12 @@ Entries that need you to do something are marked **Action**.
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-16
+
+- Review and publish [signed incident announcements](guides/signed-incidents.md) with EIP-712 or Cosmos ADR-36. Organization owners can rotate and revoke signing keys.
+- Subscribe to trusted announcements with replay protection, or verify an ordered history offline with Go, TypeScript or `openduty verify-incident`.
+- Migrations 0089–0091 add signing keys, announcements and subscriptions. The public feed covers the whole organization.
+
 ## 0.1.0 - 2026-12-15
 
 - Manage ingest tokens, webhook integrations and escalation policies from the web app.

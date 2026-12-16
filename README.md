@@ -39,7 +39,7 @@ See the [architecture overview](ARCHITECTURE.md) for all release binaries and th
 
 For a local trial without a checkout, download [compose.release.yaml](compose.release.yaml)
 into an empty directory. It pulls the published OpenDuty images from GHCR and
-initializes Postgres on first boot. The repository copy defaults to `v0.1.0`.
+initializes Postgres on first boot. The repository copy defaults to `v0.1.1`.
 
 ```sh
 OPENDUTY_ADMIN_EMAIL=you@example.com OPENDUTY_ADMIN_PASSWORD='choose-a-long-password' \

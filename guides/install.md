@@ -34,7 +34,7 @@ boot, `metrics-token`, `twilio-*`, `llm-api-key`).
 Save [compose.release.yaml](../compose.release.yaml) by itself in an empty
 directory. Use Docker Compose with support for inline `configs.content`.
 The file includes the Postgres role setup. No source tree or GHCR login is
-needed. The repository copy selects `v0.1.0`. For releases with a
+needed. The repository copy selects `v0.1.1`. For releases with a
 `compose.release.yaml` attachment, that file defaults to the matching tag.
 
 ```sh
@@ -174,15 +174,12 @@ git clone https://aur.archlinux.org/openduty-agent-bin.git && cd openduty-agent-
 
 ### Nix and NixOS
 
-The examples below target the planned `v0.1.0` release. Until the tag exists,
-pin a commit containing the flake instead.
-
 The repository is a flake. It builds the agent from source (Nix does not use the signed release binaries; the source is
 pinned by the flake lock, and every Go dependency by `deploy/nix/vendor-hash`) and ships a NixOS module.
 
 ```nix
 # flake.nix of your system
-inputs.openduty.url = "github:openduty/openduty/v0.1.0";   # a tag, so the source is pinned
+inputs.openduty.url = "github:openduty/openduty/v0.1.1";   # a tag, so the source is pinned
 # in the NixOS configuration:
 imports = [ inputs.openduty.nixosModules.default ];
 services.openduty-agent = {
@@ -217,7 +214,7 @@ keyless [cosign](https://docs.sigstore.dev) (the signing identity is the release
 workflow). Each binary ships with a `.sigstore.json` bundle and a `SHA256SUMS` file.
 
 ```sh
-TAG=v0.1.0
+TAG=v0.1.1
 IDENTITY="https://github.com/openduty/openduty/.github/workflows/release.yml@refs/tags/$TAG"
 cosign verify-blob --bundle "openduty_${TAG}_linux_amd64.sigstore.json" \
   --certificate-identity "$IDENTITY" \
