@@ -1,0 +1,19 @@
+{
+  "privateKey": "51fecd5ea318597f1ca68d0cf8f91dbdb75818e0f8a67574f5a2733762567124",
+  "publicKey": "02d36a6cb7aca32a74d6696495c7f77cbfe7da761f1953d3a06c20ff1909c7dc69",
+  "address": "0x4C0d20Ded894Dbf84C564CBd4Aae6c38d1301C4B",
+  "vectors": [
+    {
+      "network": "cosmos:cosmoshub-4",
+      "digest": "63cc43e84ca253bf4020d00be4668a597641e26cbbb4e22fa0163648ba1fdc30",
+      "signature": "fdde53caeaa09f0ff28ef0e4c5e9fe6fd37b122c5abf1552be09143388319acc2e02ccf896be5271b3ea663949463dd37513ef069bebd21f1819860ece4800901b",
+      "wrongDomain": "c3ef77f431114cffce341132059496bdf7ad1f2cbe291cf0bcbb0e805fde12bf1b7dda4ce3e98dd19b3ae9ed78d6492ecd64034ff0621923ebb3b75ef8e540891c"
+    },
+    {
+      "network": "eip155:1",
+      "digest": "07ac57110fe5f74dc8282e7c9c23f3d59b530be8f2b0e0e4707ab7582b10eb24",
+      "signature": "4b7f795fff213a2a7edd4d19148607789ae7236349d4c5f6e3c9b83354746eb4726726b5514ddc368a84eab76809a5635ca26c8f304b9706fc29d33ecf10ab3c1b",
+      "wrongDomain": "de804f2765fe4aa0681a406410ad75b697bf193e5440ba44cf8490d4f724366d3e923b44165dbcf4e05b091edadc2ae56c15bb2a04214d54323faacfc82d72201c"
+    }
+  ]
+}
