@@ -1,6 +1,4 @@
-// Package github turns GitHub Actions failures into incidents. It needs only
-// read access: Actions (to read logs) and Checks/Metadata. It never writes to
-// GitHub.
+// Package github processes signed GitHub webhooks and dispatches approved workflows.
 package github
 
 import (
@@ -66,9 +64,10 @@ type event struct {
 
 // Handler receives webhooks.
 type Handler struct {
-	Store  *tenancy.Store
-	Engine *incident.Engine
-	Secret string
+	Targets Targets
+	Store   *tenancy.Store
+	Engine  *incident.Engine
+	Secret  string
 }
 
 // Result describes what a delivery did, for the HTTP layer and tests.
@@ -94,6 +93,9 @@ func (h *Handler) Handle(ctx context.Context, eventType string, body []byte) (Re
 		w := ev.WorkflowRun
 		if w == nil || ev.Action != "completed" {
 			return Result{Action: "ignored"}, nil
+		}
+		if handled, err := h.scheduledFailure(ctx, ev); err != nil || handled {
+			return Result{Action: "scheduled"}, err
 		}
 		key = fmt.Sprintf("github:%s:%s:wf%d", ev.Repository.FullName, w.HeadBranch, w.WorkflowID)
 		title = fmt.Sprintf("%s: workflow %q failed on %s", ev.Repository.FullName, w.Name, w.HeadBranch)

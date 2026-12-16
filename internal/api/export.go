@@ -68,6 +68,8 @@ var exportSets = []exportSet{
 	{Name: "schedule_overrides", Table: "override", Cols: cols("id schedule_id user_id starts_at_utc ends_at_utc"), Order: "starts_at_utc, id"},
 	{Name: "alert_rules", Table: "alert_rule", Cols: cols("id service_id name position enabled conditions_json action route_service_id set_urgency set_severity group_by_json group_window_seconds expires_at created_by created_at"), Order: "position, id"},
 	{Name: "inbound_mappings", Table: "inbound_mapping", Cols: cols("id service_id name config_json created_at"), Order: "created_at, id"},
+	{Name: "workflow_schedules", Table: "workflow_schedule", Cols: cols("id service_id name next_at"), Withheld: cols("config token_hash"), Order: "id"},
+	{Name: "workflow_executions", Table: "workflow_execution", Cols: cols("id schedule_id due_at manual state attempts github_id started_at deadline finished_at"), Order: "due_at,id"},
 	{Name: "github_routes", Table: "github_route", Cols: cols("id installation_id repo_pattern service_id created_at"), Order: "created_at, id"},
 	{Name: "maintenance_windows", Table: "maintenance_window", Cols: cols("id service_id name starts_at ends_at recurrence repeat_until timezone public_note cancelled_at created_by created_at"), Order: "starts_at, id"},
 	{Name: "checks", Table: "check_def", Cols: cols("id service_id name kind target interval_seconds timeout_seconds config_json agent_selector_json confirm_quorum confirm_window_seconds recovery_quorum recovery_window_seconds enabled state paused_by_archive created_at"),

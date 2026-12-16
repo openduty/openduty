@@ -1,5 +1,6 @@
 "use client";
 
+import { Workflows } from "./workflows";
 import { HeartPulse, Plus } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
@@ -72,6 +73,7 @@ export default function Heartbeats() {
           ]} />
         )}
       </Card>
+      <Workflows services={svc?.services ?? []} manage={me.can.manage} />
       <Modal open={editing !== null} onClose={() => setEditing(null)} title="Edit heartbeat">
         {editing && <EditHeartbeat key={editing.id} hb={editing} canManage={me.can.manage} onClose={() => setEditing(null)} onDone={() => { setEditing(null); mutate(); }} />}
       </Modal>

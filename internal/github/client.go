@@ -21,8 +21,8 @@ import (
 
 var repoRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
-// Client reads the GitHub REST API as a GitHub App installation. It needs only
-// read access to Actions; it never writes.
+// Client authenticates as a GitHub App installation. Evidence reads use a
+// read-only token separate from workflow dispatch.
 type Client struct {
 	AppID   int64
 	Key     *rsa.PrivateKey

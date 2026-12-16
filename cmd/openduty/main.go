@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -104,6 +105,21 @@ func main() {
 }
 
 func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen string) error {
+	var targets github.Targets
+	if raw := os.Getenv("OPENDUTY_GITHUB_WORKFLOWS"); raw != "" {
+		if json.Unmarshal([]byte(raw), &targets) != nil {
+			return errors.New("invalid OPENDUTY_GITHUB_WORKFLOWS JSON")
+		}
+		for _, target := range targets {
+			if !target.Valid() || target.Org == "" {
+				return errors.New("invalid GitHub workflow target")
+			}
+		}
+		if roles.Has(core.RoleTimer) && githubClient() == nil {
+			return errors.New("GitHub workflow dispatch requires an App ID and private key on timer workers")
+		}
+	}
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	log.Info("openduty starting", "version", version.Version, "roles", roles.String())
@@ -210,7 +226,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		store := tenancy.NewStore(timerPool)
 		store.SetSigningSecret([]byte(os.Getenv("OPENDUTY_SIGNING_SECRET")))
 		w := &timerq.Worker{Concurrency: slots, ID: fmt.Sprintf("%s-%d", host, os.Getpid()), Store: store, ClaimPool: claimPool,
-			Handlers:  handlers(engine, store),
+			Handlers:  handlers(engine, store, targets),
 			ListenURL: os.Getenv("OPENDUTY_LISTEN_DATABASE_URL"), Log: log}
 		// Partitions must exist before the first result arrives, so do not wait for the timer.
 		if _, _, err := store.CheckMaintenance(ctx); err != nil {
@@ -294,7 +310,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		if err := configureBudgets(store); err != nil {
 			return err
 		}
-		apiSrv := &api.Server{PingStore: pingStore, PingTimeout: envDuration("OPENDUTY_PING_TIMEOUT", 5*time.Second), Store: store, Engine: engine, Signer: ackurl.Signer{Secret: []byte(secret)}, Log: log,
+		apiSrv := &api.Server{WorkflowTargets: targets, PingStore: pingStore, PingTimeout: envDuration("OPENDUTY_PING_TIMEOUT", 5*time.Second), Store: store, Engine: engine, Signer: ackurl.Signer{Secret: []byte(secret)}, Log: log,
 			BroadcastSecret: []byte(os.Getenv("OPENDUTY_SIGNING_SECRET")),
 			BaseURL:         env("OPENDUTY_BASE_URL", "http://localhost:8080"), Secrets: secretsBox(log),
 			StatusSingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true", StatusSubscribers: os.Getenv("OPENDUTY_SIGNING_SECRET") != "", SlackRooms: slackRoomAPI() != nil,
@@ -346,7 +362,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		}
 		apiSrv.SSO, apiSrv.DisablePasswordLogin = sso.sso, !sso.passwordLogin
 		if gs := os.Getenv("OPENDUTY_GITHUB_WEBHOOK_SECRET"); gs != "" {
-			apiSrv.GitHub = &github.Handler{Store: store, Engine: engine, Secret: gs}
+			apiSrv.GitHub = &github.Handler{Targets: targets, Store: store, Engine: engine, Secret: gs}
 		}
 		if rc, err := relay.ClientFromEnv(); err != nil {
 			log.Error("push relay config", "err", err)
@@ -461,7 +477,7 @@ func env(k, def string) string {
 }
 
 // handlers collects every timer handler core runs.
-func handlers(engine *incident.Engine, store *tenancy.Store) map[string]timerq.Handler {
+func handlers(engine *incident.Engine, store *tenancy.Store, targets github.Targets) map[string]timerq.Handler {
 	h := engine.Handlers()
 	h[checks.TimerMaintenance] = checks.MaintenanceHandler(store)
 	h[schedule.ReminderKind] = schedule.ReminderHandler(store)
@@ -472,7 +488,11 @@ func handlers(engine *incident.Engine, store *tenancy.Store) map[string]timerq.H
 	h[checks.TimerExternal] = checks.ExternalFreshnessHandler(engine.Raiser())
 	h[checks.TimerSLO] = checks.SLOHandler(engine.Raiser())
 	h[reliability.TimerKind] = reliability.Handler(reliability.Config{BaseURL: strings.TrimRight(env("OPENDUTY_BASE_URL", "http://localhost:8080"), "/")})
-	if api := githubClient(); api != nil {
+	api := githubClient()
+	scheduler := github.Scheduler{Targets: targets, Client: api, Engine: engine}
+	h[github.Tick] = scheduler.Tick
+	h[github.Execute] = scheduler.Execute
+	if api != nil {
 		h[github.TimerEvidence] = github.EvidenceHandler(api)
 	}
 	if api := slackRoomAPI(); api != nil {
@@ -523,7 +543,7 @@ func slackRoomAPI() slackroom.API {
 	return &slackroom.Client{Token: tok, BaseURL: os.Getenv("OPENDUTY_SLACK_API_URL")}
 }
 
-func githubClient() github.API {
+func githubClient() *github.Client {
 	id, keyPath := os.Getenv("OPENDUTY_GITHUB_APP_ID"), os.Getenv("OPENDUTY_GITHUB_APP_KEY_FILE")
 	if id == "" || keyPath == "" {
 		return nil

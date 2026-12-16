@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openduty/openduty/internal/github"
 	"github.com/openduty/openduty/internal/heartbeat"
 	"github.com/openduty/openduty/internal/tenancy"
 )
@@ -42,7 +43,11 @@ func (s *Server) handlePing(kind string) http.HandlerFunc {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
-		res, err := heartbeat.Ping(ctx, store, s.Engine, r.PathValue("token"), kind, body)
+		ping := heartbeat.Ping
+		if strings.HasPrefix(r.PathValue("token"), "ghw_") {
+			ping = github.Ping
+		}
+		res, err := ping(ctx, store, s.Engine, r.PathValue("token"), kind, body)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			w.Header().Set("Retry-After", "1")

@@ -87,10 +87,11 @@ type Server struct {
 	// Set it only behind a proxy you control that sets that header; otherwise anyone could choose their own address.
 	TrustProxy bool
 
-	BaseURL     string
-	SessionTTL  time.Duration   // default 7 days
-	GitHub      *github.Handler // nil disables /webhooks/github
-	SlackSecret string          // Slack signing secret for interactivity callbacks
+	BaseURL         string
+	SessionTTL      time.Duration // default 7 days
+	WorkflowTargets github.Targets
+	GitHub          *github.Handler // nil disables /webhooks/github
+	SlackSecret     string          // Slack signing secret for interactivity callbacks
 
 	EmailDomain, EmailBridgeSecret string
 
@@ -160,6 +161,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerRoutes(mux)
 	s.pingRoutes(mux)
 	s.githubRoutes(mux)
+	s.workflowRoutes(mux)
 	s.statusRoutes(mux)
 	s.agentRoutes(mux)
 	s.contactRoutes(mux)
