@@ -38,7 +38,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   if (org) headers["X-OpenDuty-Org"] = org;
   let res: Response;
   try {
-    res = await fetch(`/api/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    res = await fetch(`/api/v1${path}`, { method, headers, body: body instanceof Blob ? body : JSON.stringify(body) });
   } catch {
     throw new ApiError(0, "Cannot reach the server");
   }
