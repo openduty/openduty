@@ -9,7 +9,10 @@ import (
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
+const createBroadcastHook = "POST /api/v1/broadcast-webhooks"
+
 func (s *Server) hookRoutes(mux *routeMux) {
+	mux.HandleFunc(createBroadcastHook, s.with(tenancy.ActionManage, s.createHook))
 	mux.HandleFunc("POST /api/v1/incident-webhooks", s.with(tenancy.ActionManage, s.createHook))
 	mux.HandleFunc("GET /api/v1/incident-webhooks", s.with(tenancy.ActionManage, s.listHooks))
 	mux.HandleFunc("DELETE /api/v1/incident-webhooks/{id}", s.with(tenancy.ActionManage, s.removeHook))
@@ -37,7 +40,7 @@ func (s *Server) createHook(ctx context.Context, tx tenancy.TenantTx, _ string, 
 	if err != nil {
 		return nil, 0, bad("set OPENDUTY_SIGNING_SECRET on core and notify")
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO lifecycle_hook(id,org_id,service_id,destination) VALUES($1,$2,nullif($3,'')::uuid,$4)`, id, tx.OrgID(), in.Service, dest); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO lifecycle_hook(id,org_id,service_id,destination,broadcast_only) VALUES($1,$2,nullif($3,'')::uuid,$4,$5)`, id, tx.OrgID(), in.Service, dest, r.Pattern == createBroadcastHook); err != nil {
 		return nil, 0, bad("could not create webhook, check service_id")
 	}
 	return map[string]string{"id": id, "secret": key}, 201, nil
@@ -45,7 +48,7 @@ func (s *Server) createHook(ctx context.Context, tx tenancy.TenantTx, _ string, 
 
 func (s *Server) listHooks(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
 	var hooks json.RawMessage
-	err := tx.QueryRow(ctx, `SELECT coalesce(json_agg(t),'[]') FROM (SELECT id,service_id,created_at FROM lifecycle_hook ORDER BY created_at) t`).Scan(&hooks)
+	err := tx.QueryRow(ctx, `SELECT coalesce(json_agg(t),'[]') FROM (SELECT id,service_id,broadcast_only,created_at FROM lifecycle_hook ORDER BY created_at) t`).Scan(&hooks)
 	return map[string]any{"hooks": hooks}, 200, err
 }
 
@@ -72,7 +75,7 @@ func (s *Server) hookDeliveries(ctx context.Context, tx tenancy.TenantTx, _ stri
 	}
 	var rows json.RawMessage
 	err = tx.QueryRow(ctx, `SELECT coalesce(json_agg(d),'[]') FROM (
- SELECT id,message::jsonb->>'event_id' event_id,message::jsonb->>'event' event,state,attempts,last_error,created_at,delivered_at
+ SELECT id,coalesce(message::jsonb->'payload',message::jsonb)->>'event_id' event_id,coalesce(message::jsonb->'payload',message::jsonb)->>'event' event,state,attempts,last_error,created_at,delivered_at
  FROM notification WHERE purpose='lifecycle' AND subject=$1::uuid::text ORDER BY created_at DESC,id LIMIT 100) d`, id).Scan(&rows)
 	return map[string]any{"deliveries": rows}, 200, err
 }

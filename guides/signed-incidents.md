@@ -1,8 +1,8 @@
 # Public incident announcements, draft v1
 
 [Issue #159](https://github.com/openduty/openduty/issues/159) defines the common
-payload for future EIP-712 and ADR-36 signing. The current Go package validates
-bytes and history only. It cannot authenticate an issuer or publish a message.
+payload for EIP-712 and ADR-36 signing. The broadcast package validates
+bytes and history. The API handles authorization, signing and publication.
 Private lifecycle webhooks continue to use their existing HMAC format.
 
 ## Public content
@@ -67,3 +67,49 @@ Run `go test ./internal/broadcast`. The fixture SHA-256 is
 `ec12ffc957b3519ecc4c05ebe8b4f70b7ceacdbb56415f92abffa272039b8223`.
 Use this for the next event's predecessor field. Each signing format defines
 its own signature input separately.
+
+## Publishing and reading
+
+Use a stable HTTPS origin as the server base URL. The issuer is that origin
+plus `/` and the lowercase, hyphenated organization UUID. For example, an
+organization with UUID `854502f4-7a41-42ac-87d1-d7be679cf343` on
+`https://status.example.org` publishes as
+`https://status.example.org/854502f4-7a41-42ac-87d1-d7be679cf343`.
+The public path selects that UUID directly under tenant row-level security.
+Neither the request host nor a session header selects the public organization.
+Changing the origin breaks issuer continuity. The UUID is public.
+
+An owner or administrator uses a session to POST `/api/v1/broadcasts` with
+`reviewed` set to true, a signing key UUID in `key_id` and the canonical JSON
+object in `payload`. Review the exact public content before submitting.
+Approval is the publisher's attestation. Use independent public incident
+and event UUIDs. The API never fills fields from private incidents.
+A new publication returns 201. Retrying the same event ID with identical
+bytes and key returns 200 with the stored envelope, even after expiry.
+Conflicting reuse or an invalid history transition returns 409.
+
+The following GET routes are public under `/api/v1/public/{org}/broadcasts`.
+
+- The collection returns `events` in commit order and `next_after`. Poll with
+  `?after=0&limit=50` and pass the returned cursor as the next `after`.
+  Limits range from 1 to 100. An empty page keeps the cursor unchanged.
+- `/{event_id}` returns one envelope with the canonical object in `payload`,
+  the UUID in `key_id` and the raw signature encoded as standard base64 in
+  `signature`. Preserve the exact payload bytes for independent verification.
+- `/{event_id}/verify` reports `valid` for issuer and signature verification
+  and `fresh` for the time window. Consumers must still check history and
+  independently pin trust. Expired events remain readable.
+
+## Webhook delivery
+
+An administrator registers a public-only destination with
+`POST /api/v1/broadcast-webhooks` and a JSON `url` field. Save the returned
+secret. Use the existing `/api/v1/incident-webhooks` list, delivery history,
+replay and deletion routes. Public destinations have `broadcast_only: true`
+and receive all new announcements in the organization. Register private
+lifecycle hooks separately.
+
+Publication, audit and queued envelope copies commit together. Delivery
+reuses the lifecycle HTTP transport and HMAC headers. Retries and replays
+send identical envelope bytes, even after key rotation. The transport
+timestamp and HMAC can change. Deduplicate using the signed event ID.
