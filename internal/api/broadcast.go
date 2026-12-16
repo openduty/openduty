@@ -22,6 +22,10 @@ type signedBroadcast struct {
 
 func (s *Server) broadcastRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /api/v1/broadcasts", s.with(tenancy.ActionManage, s.publishBroadcast))
+	mux.HandleFunc("POST /api/v1/broadcast-subscriptions", s.with(tenancy.ActionManageOwners, s.subscribeBroadcast))
+	mux.HandleFunc("GET /api/v1/broadcast-subscriptions", s.with(tenancy.ActionManageOwners, s.listBroadcastSubscriptions))
+	mux.HandleFunc("POST /api/v1/broadcast-subscriptions/{id}/revoke", s.with(tenancy.ActionManageOwners, s.revokeBroadcastSubscription))
+	mux.HandleFunc("POST /api/v1/public/{org}/broadcast-subscriptions/{id}", s.receiveBroadcast)
 	const feed = "GET /api/v1/public/{org}/broadcasts"
 	mux.HandleFunc(feed, s.readBroadcast)
 	mux.HandleFunc(feed+"/{id}", s.readBroadcast)

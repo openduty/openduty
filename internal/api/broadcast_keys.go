@@ -180,6 +180,10 @@ func (s *Server) verifyBroadcast(ctx context.Context, tx tenancy.TenantTx, a bro
 	if err != nil {
 		return err
 	}
+	return verifyBroadcastSignature(a, scheme, prefix, pub, signature)
+}
+
+func verifyBroadcastSignature(a broadcast.Announcement, scheme, prefix string, pub, signature []byte) error {
 	if scheme == "adr36" {
 		addr, err := broadcast.CosmosAddress(pub, prefix)
 		if err != nil {

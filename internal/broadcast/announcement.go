@@ -45,10 +45,12 @@ var (
 
 func ValidIssuer(value string) bool { return len(value) <= 255 && issuer.MatchString(value) }
 
+func ValidNetwork(value string) bool { return network.MatchString(value) }
+
 func (a Announcement) Canonical() ([]byte, error) {
 	if a.Schema != Schema || !ValidIssuer(a.Issuer) ||
 		!uuid.MatchString(a.EventID) || !uuid.MatchString(a.IncidentID) || a.EventID == a.IncidentID ||
-		!network.MatchString(a.Network) || !service.MatchString(a.Service) {
+		!ValidNetwork(a.Network) || !service.MatchString(a.Service) {
 		return nil, errors.New("invalid announcement identity")
 	}
 	if a.Sequence < 1 || a.Sequence > 1<<53-1 || a.IssuedAt <= 0 || a.ExpiresAt <= a.IssuedAt || a.ExpiresAt > 1<<53-1 {

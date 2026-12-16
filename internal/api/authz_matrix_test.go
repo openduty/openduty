@@ -15,6 +15,8 @@ import (
 // Routes that are meant to answer without a login (or carry their own credential in the URL, body or a signature).
 // Anything not on this list must refuse a caller with no credentials.
 var openRoutes = map[string]string{
+	"POST /api/v1/public/{org}/broadcast-subscriptions/{id}": "pinned announcement signature",
+
 	"GET /api/v1/public/{org}/broadcasts":             "public announcements",
 	"GET /api/v1/public/{org}/broadcasts/{id}":        "public announcement",
 	"GET /api/v1/public/{org}/broadcasts/{id}/verify": "public signature verification",

@@ -158,6 +158,7 @@ func (s *Server) deleteService(ctx context.Context, tx tenancy.TenantTx, userID 
 		{"inbound mapping", `SELECT count(*) FROM inbound_mapping WHERE service_id = $1::uuid`},
 		{"maintenance window", `SELECT count(*) FROM maintenance_window WHERE service_id = $1::uuid`},
 		{"status page component", `SELECT count(*) FROM status_page_component WHERE service_id = $1::uuid`},
+		{"broadcast subscription", `SELECT count(*) FROM broadcast_subscription WHERE active_service_id = $1::uuid`},
 		{"GitHub route", `SELECT count(*) FROM github_route WHERE service_id = $1::uuid`},
 	})
 	if err != nil {
