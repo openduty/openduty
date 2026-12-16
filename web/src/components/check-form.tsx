@@ -15,14 +15,18 @@ const sensitive = /(auth|token|secret|key|password|cookie|session|credential)/i;
 
 type BuiltinKind = Exclude<Check["kind"], `custom:${string}`>;
 const placeholder: Record<BuiltinKind, string> = {
+  celestia_validator: "celestiavalcons1…", celestia_node: "http://127.0.0.1:26657",
   http: "https://example.com/health", tcp: "db.example.com:5432", docker: "web-1", udp: "echo.internal:7", mqtt: "broker.internal:1883", tls: "example.com:443", dns: "example.com",
   icmp: "db.internal", host: "cpu", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com", libp2p: "bootstrap.example.org", journey: "https://shop.example.com", external: "nightly backup job (optional note)",
 };
 const kindLabels: Record<BuiltinKind, string> = {
+  celestia_validator: "Celestia · Validator signing", celestia_node: "Celestia · Consensus node",
   http: "HTTP(S)", tcp: "TCP", docker: "Docker container", udp: "UDP", mqtt: "MQTT", tls: "TLS certificate", dns: "DNS", icmp: "Ping (ICMP)", smtp: "SMTP mail server", grpc: "gRPC health",
   postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry", host: "Host usage", libp2p: "libp2p peers", journey: "Multi-step HTTP journey (login, then more)", external: "Pushed result (script, cron job, function)",
 };
 const kindHelp: Partial<Record<BuiltinKind, string>> = {
+  celestia_validator: "Mainnet consensus address (celestiavalcons or 40 hex digits). Use an agent on protocol 8 or later. Never paste a private key.",
+  celestia_node: "Mainnet consensus RPC origin. Use your own agent for private nodes. Checks head age, sync state and lag against a public reference.",
   icmp: "A hostname or IP, with no port. Needs the agent host to allow unprivileged ping; the agent never uses raw sockets.",
   smtp: "Connects, reads the greeting and says EHLO. It never sends mail.",
   grpc: "Calls the standard grpc.health.v1 Health/Check.",
@@ -49,6 +53,8 @@ const managedKeys: Record<string, string[]> = {
   redis: ["tls"], mqtt: ["tls"], udp: ["payload", "expect"],
   domain: ["warn_days"],
   host: ["max_percent", "max_per_cpu"],
+  celestia_validator: ["missed_blocks", "min_signed_percent", "missed_window_limit", "max_age_seconds"],
+  celestia_node: ["max_lag", "min_peers", "max_age_seconds"],
   libp2p: ["min_up", "min_peers"],
   journey: ["steps"],
   external: [],
@@ -85,6 +91,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
     maxTtfb: cfg.max_ttfb_ms === undefined ? "" : String(cfg.max_ttfb_ms),
     minBytes: cfg.min_body_bytes === undefined ? "" : String(cfg.min_body_bytes), minKbps: cfg.min_kbps === undefined ? "" : String(cfg.min_kbps),
     pinTxt: String(cfg.pin_txt ?? ""),
+    signedPercent: String(cfg.min_signed_percent ?? 95), missed: String(cfg.missed_blocks ?? 5), windowLimit: String(cfg.missed_window_limit ?? ""), maxLag: String(cfg.max_lag ?? 15), maxAge: String(cfg.max_age_seconds ?? 60),
     minUp: cfg.min_up === undefined ? "" : String(cfg.min_up), minPeers: cfg.min_peers === undefined ? "" : String(cfg.min_peers),
     count: String(cfg.count ?? ""), maxLoss: cfg.max_loss_percent === undefined ? "" : String(cfg.max_loss_percent), maxRtt: cfg.max_rtt_ms === undefined ? "" : String(cfg.max_rtt_ms),
     smtpMode: cfg.tls === true ? "tls" : cfg.starttls === true ? "starttls" : "none",
@@ -97,6 +104,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
     expectHeaders: Object.entries((cfg.expect_headers ?? {}) as Record<string, string>).map(([k, v]) => `${k}: ${v}`).join("\n"),
   });
   const { data: customData } = useSWR<{ enabled: boolean; kinds: CustomKind[] }>("/custom-kinds", fetcher);
+  const showAgentLabels = ["docker", "udp", "mqtt"].includes(f.kind) || (f.runFrom === "own" && ["celestia_node", "celestia_validator"].includes(f.kind));
   const customKind = f.kind.startsWith("custom:") ? customData?.kinds.find((k) => `custom:${k.name}` === f.kind) : undefined;
   const [custom, setCustom] = useState(() => initialCustom(cfg));
   const [customSecretVals, setCustomSecretVals] = useState<Record<string, string>>({});
@@ -127,6 +135,17 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       if (!Number.isInteger(n) || n < lo || n > hi) throw new Error(`${label} must be a whole number from ${lo} to ${hi}`);
       return n;
     };
+    if (f.kind === "celestia_validator" || f.kind === "celestia_node") {
+      config.max_age_seconds = whole("Maximum block age", f.maxAge, 5, 86400);
+      if (f.kind === "celestia_validator") {
+        config.min_signed_percent = whole("Signing rate", f.signedPercent, 1, 100);
+        config.missed_blocks = whole("Consecutive misses", f.missed, 1, 20);
+        if (f.windowLimit) config.missed_window_limit = whole("Window misses", f.windowLimit, 1, 1000000);
+      } else {
+        config.max_lag = whole("Block lag", f.maxLag, 1, 1000000);
+        if (f.minPeers) config.min_peers = whole("Minimum peers", f.minPeers, 1, 50);
+      }
+    }
     if (customKind) Object.assign(config, customConfig(customKind, custom));
     if (journey) {
       let steps: unknown;
@@ -258,7 +277,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
           }
           if (Object.keys(sel).length === 0) throw new Error("Give the label that identifies the machine, for example host=db1");
           extra.agent_selector = sel;
-        } else if (customKind || ["docker", "udp", "mqtt"].includes(f.kind)) {
+        } else if (customKind || showAgentLabels) {
           const sel: Record<string, string> = {};
           for (const part of f.agentLabels.split(",").map((s) => s.trim()).filter(Boolean)) {
             const i = part.indexOf("=");
@@ -321,11 +340,11 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
         {(id) => <Input id={id} required={f.kind !== "external"} disabled={!!existing} placeholder={customKind ? customKind.target_placeholder : placeholder[f.kind as BuiltinKind]} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />}
       </Field>
       )}
-      {!existing && ["docker", "udp", "mqtt"].includes(f.kind) && (
+      {!existing && showAgentLabels && (
         <Field label="Agent labels" hint={f.kind === "docker" ? "Select exactly one agent." : "Optional. Separate labels with commas."}>{(id) => <Input id={id} required={f.kind === "docker"} placeholder="host=db1" value={f.agentLabels} onChange={(e) => setF({ ...f, agentLabels: e.target.value })} />}</Field>
       )}
       {!existing && !["docker", "udp", "mqtt"].includes(f.kind) && f.kind !== "host" && f.kind !== "libp2p" && f.kind !== "external" && !f.kind.startsWith("custom:") && hostedData && hostedData.locations.length > 0 && (
-        <Field label="Run from" hint={f.runFrom === "own" ? "Your own agents, or any agent that can reach the target." : "Shared locations only reach public addresses you have verified, at most once a minute. Turn locations on and verify domains from the Agents page."}>
+        <Field label="Run from" hint={f.kind === "celestia_validator" ? "Select agents that support Celestia. Hosted validators use public mainnet data." : f.runFrom === "own" ? "Your own agents, or any agent that can reach the target." : "Shared locations only reach public addresses you have verified, at most once a minute. Turn locations on and verify domains from the Agents page."}>
           {(id) => (
             <Select id={id} value={f.runFrom} onChange={(e) => setF({ ...f, runFrom: e.target.value })}>
               <option value="own">My own agents</option>
@@ -371,6 +390,19 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
         f.hostMetric.startsWith("load")
           ? <Field label="Alert above (load per CPU)" hint="The load average divided by the number of CPUs. 1 means every CPU is always busy. Default 1.">{(id) => <Input id={id} inputMode="decimal" placeholder="1" value={f.maxPerCpu} onChange={(e) => setF({ ...f, maxPerCpu: e.target.value })} />}</Field>
           : <Field label="Alert above (% used)" hint="Default 90.">{(id) => <Input id={id} inputMode="numeric" placeholder="90" value={f.maxPercent} onChange={(e) => setF({ ...f, maxPercent: e.target.value })} />}</Field>
+      )}
+      {(f.kind === "celestia_validator" || f.kind === "celestia_node") && (
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field label="Maximum head age (s)">{(id) => <Input id={id} type="number" min={5} max={86400} required value={f.maxAge} onChange={(e) => setF({ ...f, maxAge: e.target.value })} />}</Field>
+          {f.kind === "celestia_validator" ? <>
+            <Field label="Consecutive misses">{(id) => <Input id={id} type="number" min={1} max={20} required value={f.missed} onChange={(e) => setF({ ...f, missed: e.target.value })} />}</Field>
+            <Field label="Minimum signed (%)" hint="After 100 continuous blocks.">{(id) => <Input id={id} type="number" min={1} max={100} required value={f.signedPercent} onChange={(e) => setF({ ...f, signedPercent: e.target.value })} />}</Field>
+            <Field label="Slashing window misses" hint="Optional threshold for the chain’s missed block counter.">{(id) => <Input id={id} type="number" min={1} value={f.windowLimit} onChange={(e) => setF({ ...f, windowLimit: e.target.value })} />}</Field>
+          </> : <>
+            <Field label="Alert at lag (blocks)">{(id) => <Input id={id} type="number" min={1} required value={f.maxLag} onChange={(e) => setF({ ...f, maxLag: e.target.value })} />}</Field>
+            <Field label="Minimum peers" hint="Optional. Requires /net_info.">{(id) => <Input id={id} type="number" min={1} max={50} value={f.minPeers} onChange={(e) => setF({ ...f, minPeers: e.target.value })} />}</Field>
+          </>}
+        </div>
       )}
       {f.kind === "libp2p" && (
         <div className="grid grid-cols-2 gap-3">

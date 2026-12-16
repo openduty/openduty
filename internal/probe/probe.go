@@ -18,7 +18,8 @@ type Spec struct {
 	Timeout time.Duration
 	Config  map[string]any
 	// Public limits the probe to public internet addresses: see public.go.
-	Public bool
+	Public  bool
+	Signing *SigningWindow
 }
 
 // Result is one outcome.
@@ -56,6 +57,8 @@ func Run(ctx context.Context, s Spec) Result {
 	start := time.Now()
 	var r Result
 	switch s.Kind {
+	case "celestia_validator", "celestia_node":
+		r = runCelestia(ctx, s)
 	case "http":
 		r = runHTTP(ctx, s)
 	case "docker":

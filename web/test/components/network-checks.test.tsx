@@ -15,6 +15,7 @@ afterEach(() => {
 it.each([
   ["udp", "echo:7", { payload: "ping", expect: "pong" }],
   ["mqtt", "broker:8883", { tls: true }],
+  ["celestia_node", "http://localhost:26657", { max_lag: 15, max_age_seconds: 60 }],
   ["docker", "worker", {}],
 ] as const)("creates a %s check with agent labels", async (kind, target, config) => {
   const u = userEvent.setup();
@@ -32,4 +33,17 @@ it.each([
   await waitFor(() => expect(api).toHaveBeenCalledWith("POST", "/checks", expect.objectContaining({
     kind, target, config, agent_selector: { host: "db1" },
   })));
+});
+
+it.each([
+  ["celestia_validator", "A6AE5A4868BE44FF6BBA721467406E75F641C698", { missed_blocks: 5, max_age_seconds: 60, min_signed_percent: 95 }],
+  ["celestia_node", "http://127.0.0.1:26657", { max_lag: 15, max_age_seconds: 60 }],
+])("creates a %s check with mainnet thresholds", async (kind, target, config) => {
+  const u = userEvent.setup();
+  render(<CheckForm services={[{ id: "svc", name: "Web" } as Service]} onDone={vi.fn()} onCancel={vi.fn()} />);
+  await u.type(screen.getByLabelText("Name"), "Celestia");
+  await u.selectOptions(screen.getByLabelText("Type"), kind);
+  await u.type(screen.getByLabelText("Target"), target);
+  await u.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(api).toHaveBeenCalledWith("POST", "/checks", expect.objectContaining({ kind, target, config })));
 });

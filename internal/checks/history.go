@@ -65,12 +65,13 @@ type HistoryGap struct {
 }
 
 type LocationResult struct {
-	Slug      string     `json:"slug"`
-	Name      string     `json:"name"`
-	At        *time.Time `json:"at"`
-	OK        *bool      `json:"ok"`
-	LatencyMS *int       `json:"latency_ms"`
-	Error     *string    `json:"error"`
+	Celestia  json.RawMessage `json:"celestia,omitempty"`
+	Slug      string          `json:"slug"`
+	Name      string          `json:"name"`
+	At        *time.Time      `json:"at"`
+	OK        *bool           `json:"ok"`
+	LatencyMS *int            `json:"latency_ms"`
+	Error     *string         `json:"error"`
 }
 
 type History struct {
@@ -238,21 +239,25 @@ func CheckHistory(ctx context.Context, tx tenancy.TenantTx, checkID, rangeName s
 		return History{}, err
 	}
 	h := compute(samples, quorum, rng, now)
-	loc, err := tx.Query(ctx, `SELECT a.labels->>'hosted_location', r.ts, r.ok, r.latency_ms, r.error
- FROM agent_assignment x JOIN agent a ON a.id=x.agent_id
+	loc, err := tx.Query(ctx, `SELECT coalesce(a.labels->>'hosted_location',a.id::text),a.name,r.ts,r.ok,r.latency_ms,r.error,
+ CASE WHEN c.kind IN ('celestia_validator','celestia_node') AND r.ts IS NOT NULL THEN
+ (SELECT jsonb_object_agg(key,value) FROM jsonb_each(CASE WHEN jsonb_typeof(r.detail_json)='object' THEN r.detail_json ELSE '{}'::jsonb END)
+ WHERE (key IN ('network_height','height','lag','age_seconds','peers','last_signed','missed','signed','window_missed') AND jsonb_typeof(value)='number')
+ OR (key='catching_up' AND jsonb_typeof(value)='boolean') OR (key='votes' AND value::text ~ '^"[SMNI]{1,100}"$')) END
+ FROM agent_assignment x JOIN agent a ON a.id=x.agent_id JOIN check_def c ON c.id=x.check_id
  LEFT JOIN LATERAL (
-   SELECT ts, ok, latency_ms, error FROM check_result
+   SELECT ts, ok, latency_ms, error, detail_json FROM check_result
    WHERE check_id=x.check_id AND agent_id=x.agent_id AND NOT replayed AND ts >= $2 AND ts <= $3
    ORDER BY ts DESC LIMIT 1
  ) r ON true
- WHERE x.check_id=$1::uuid AND a.state='active' AND a.labels ? 'hosted_location'
+ WHERE x.check_id=$1::uuid AND a.state='active' AND (a.labels ? 'hosted_location' OR c.kind IN ('celestia_validator','celestia_node'))
  ORDER BY 1`, checkID, now.Add(-24*time.Hour), now)
 	if err != nil {
 		return History{}, err
 	}
 	for loc.Next() {
 		var l LocationResult
-		if err := loc.Scan(&l.Slug, &l.At, &l.OK, &l.LatencyMS, &l.Error); err != nil {
+		if err := loc.Scan(&l.Slug, &l.Name, &l.At, &l.OK, &l.LatencyMS, &l.Error, &l.Celestia); err != nil {
 			loc.Close()
 			return History{}, err
 		}

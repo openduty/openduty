@@ -52,7 +52,7 @@ function Detail() {
       </Modal>
 
       {data.locations?.length ? (
-        <section className="mb-6" aria-label="Hosted locations">
+        <section className="mb-6" aria-label="Check locations">
           <h2 className="mb-2 font-semibold">Latest check by location</h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {data.locations.map((l) => (
@@ -65,6 +65,7 @@ function Detail() {
                       {" · "}{l.latency_ms} ms
                     </p>
                     <time className="text-xs text-slate-500" dateTime={l.at} title={fullTime(l.at)}>{timeAgo(l.at)}</time>
+                    {l.celestia && <CelestiaReadings data={l.celestia} />}
                     {!l.ok && l.error && <p className="mt-2 break-words font-mono text-xs">{l.error}</p>}
                   </>
                 ) : <p className="mt-2 text-sm text-slate-500">No live result in the last 24 hours</p>}
@@ -204,4 +205,34 @@ function ScreenshotView({ checkId, id }: { checkId: string; id: string }) {
 
 export default function Page() {
   return <Suspense><Detail /></Suspense>;
+}
+
+function CelestiaReadings({ data: d }: { data: NonNullable<NonNullable<CheckHistory["locations"]>[number]["celestia"]> }) {
+  const values = {
+    "Network height": d.network_height,
+    [d.votes ? "Commit height" : "Node height"]: d.height,
+    "Blocks behind": d.lag,
+    "Head age (s)": d.age_seconds,
+    "Catching up": d.catching_up === undefined ? undefined : d.catching_up ? "Yes" : "No",
+    Peers: d.peers,
+    "Last signed height": d.last_signed,
+    "Consecutive misses": d.missed,
+    "Slashing window misses": d.window_missed,
+  };
+  return (
+    <div className="mt-3 space-y-2 text-sm">
+      <dl>
+        {Object.entries(values).map(([label, value]) => value !== undefined && (
+          <div className="flex flex-wrap justify-between gap-1" key={label}>
+            <dt>{label}</dt><dd className="font-medium tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {d.votes && <>
+        <p>Signed {d.signed} of {d.votes.length} observed blocks</p>
+        <p className="break-all font-mono text-xs tracking-widest">{d.votes}</p>
+        <p className="text-xs text-slate-500">Oldest first · S signed · M missed · N nil vote · I inactive</p>
+      </>}
+    </div>
+  );
 }

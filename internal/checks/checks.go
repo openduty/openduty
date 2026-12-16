@@ -44,12 +44,14 @@ type Spec struct {
 func Reconcile(ctx context.Context, tx tenancy.TenantTx) error {
 	if _, err := tx.Exec(ctx, `INSERT INTO agent_assignment (org_id, check_id, agent_id)
 	    SELECT c.org_id, c.id, a.id FROM check_def c JOIN agent a ON a.org_id = c.org_id AND a.state = 'active' AND a.labels @> c.agent_selector_json AND c.kind <> 'external'
+	       AND (c.kind NOT IN ('celestia_node','celestia_validator') OR NOT (a.labels ? 'hosted') OR c.agent_selector_json ?| array['hosted','hosted_location'])
 	       AND a.protocol_minor >= `+minProtocolSQL+` AND `+customKindOK+`
 	     WHERE c.enabled ON CONFLICT DO NOTHING`); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `DELETE FROM agent_assignment x WHERE NOT EXISTS (
 	    SELECT 1 FROM check_def c JOIN agent a ON a.id = x.agent_id AND a.org_id = c.org_id AND a.state = 'active'
+	       AND (c.kind NOT IN ('celestia_node','celestia_validator') OR NOT (a.labels ? 'hosted') OR c.agent_selector_json ?| array['hosted','hosted_location'])
 	       AND a.protocol_minor >= `+minProtocolSQL+` AND `+customKindOK+`
 	     WHERE c.id = x.check_id AND c.enabled AND a.labels @> c.agent_selector_json)`)
 	return err

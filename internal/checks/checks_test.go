@@ -595,6 +595,8 @@ func TestMinProtocolSQLAgreesWithMinProtocol(t *testing.T) {
 		}
 		wantMinor := 2 // the kinds added with protocol 2
 		switch k {
+		case "celestia_validator", "celestia_node":
+			wantMinor = 8
 		case "libp2p":
 			wantMinor = 3
 		case "journey":

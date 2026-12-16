@@ -15,6 +15,7 @@ import (
 
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/openduty/openduty/internal/agentsrv"
+	"github.com/openduty/openduty/internal/check"
 	"github.com/openduty/openduty/internal/checks"
 	"github.com/openduty/openduty/internal/hosted"
 	"github.com/openduty/openduty/internal/tenancy"
@@ -138,6 +139,11 @@ func validateTarget(kind, target string) error {
 		return nil // the declaring agent's kind decides what a target means; validateCustomCheck bounds it
 	}
 	switch kind {
+	case "celestia_validator":
+		_, _, err := check.CelestiaAddress(target)
+		return err
+	case "celestia_node":
+		return check.CelestiaNode(target)
 	case "http", "journey":
 		u, err := url.Parse(target)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -310,8 +316,12 @@ func (s *Server) saveCheck(ctx context.Context, tx tenancy.TenantTx, in checkIn,
 	// are reported separately so the caller knows an upgrade is needed.
 	var matching, tooOld int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE protocol_minor >= $2), count(*) FILTER (WHERE protocol_minor < $2)
-	    FROM agent WHERE state = 'active' AND labels @> $1::jsonb`, sel, checks.MinProtocolFor(in.Kind, in.Target)).Scan(&matching, &tooOld); err != nil {
+	    FROM agent WHERE state = 'active' AND labels @> $1::jsonb
+ AND ($3::text NOT IN ('celestia_validator','celestia_node') OR NOT (labels ? 'hosted') OR $1::jsonb ?| array['hosted','hosted_location'])`, sel, checks.MinProtocolFor(in.Kind, in.Target), in.Kind).Scan(&matching, &tooOld); err != nil {
 		return nil, 0, err
+	}
+	if (in.Kind == "celestia_validator" || in.Kind == "celestia_node") && matching == 0 && tooOld > 0 {
+		return nil, 0, bad("upgrade a matching agent to protocol 8 for Celestia checks")
 	}
 	// A host check measures the one machine its labels select, so it needs a
 	// selector, and that selector must pick out exactly one agent: with several, one
@@ -497,7 +507,7 @@ func (s *Server) updateCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 
 func (s *Server) listChecks(ctx context.Context, tx tenancy.TenantTx, _ string, _ *http.Request) (any, int, error) {
 	rows, err := tx.Query(ctx, `SELECT c.id::text, c.name, c.kind, c.target, c.state, c.confirm_quorum, c.interval_seconds,
-	      (SELECT count(*) FROM agent_assignment x WHERE x.check_id = c.id), c.config_json, c.secret_enc, c.timeout_seconds, c.enabled, c.service_id::text FROM check_def c ORDER BY c.name`)
+	      (SELECT count(*) FROM agent_assignment x WHERE x.check_id = c.id), c.config_json, c.secret_enc, c.timeout_seconds, c.enabled, c.service_id::text, c.agent_selector_json FROM check_def c ORDER BY c.name`)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -507,13 +517,16 @@ func (s *Server) listChecks(ctx context.Context, tx tenancy.TenantTx, _ string, 
 		var id, name, kind, target, state, svc string
 		var cq, iv, n, to int
 		var enabled bool
-		var cfg json.RawMessage
+		var cfg, selector json.RawMessage
 		var enc []byte
-		if err := rows.Scan(&id, &name, &kind, &target, &state, &cq, &iv, &n, &cfg, &enc, &to, &enabled, &svc); err != nil {
+		if err := rows.Scan(&id, &name, &kind, &target, &state, &cq, &iv, &n, &cfg, &enc, &to, &enabled, &svc, &selector); err != nil {
 			return nil, 0, err
 		}
 		m := map[string]any{"enabled": enabled, "service_id": svc, "id": id, "name": name, "kind": kind, "target": target, "state": state, "confirm_quorum": cq,
 			"interval_seconds": iv, "assigned_agents": n, "timeout_seconds": to, "config": cfg}
+		if kind == "celestia_validator" || kind == "celestia_node" {
+			m["agent_selector"] = selector
+		}
 		// Which credentials are set, by kind and header name. Values are never returned.
 		if len(enc) > 0 {
 			if sec, err := s.Secrets.Open(id, enc); err == nil {

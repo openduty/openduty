@@ -230,6 +230,9 @@ func hostedCheckProblem(kind, target string, cfg map[string]any, interval int, s
 	if interval < minHostedIntervalSec {
 		return "checks that run from hosted locations must run at most every 60 seconds"
 	}
+	if kind == "celestia_validator" { // Only operator-selected RPCs receive this public consensus address.
+		return ""
+	}
 	host, err := targetHost(kind, target)
 	if err != nil {
 		return err.Error()
@@ -249,7 +252,7 @@ func hostedCheckProblem(kind, target string, cfg map[string]any, interval int, s
 // targetHost extracts the host a check connects to from its target.
 func targetHost(kind, target string) (string, error) {
 	switch kind {
-	case "http", "journey":
+	case "http", "journey", "celestia_node":
 		u, err := url.Parse(target)
 		if err != nil {
 			return "", errors.New("bad URL")

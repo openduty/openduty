@@ -12,15 +12,17 @@ import (
 // unknown key is rejected rather than silently ignored, so a typo like
 // "keywrod" cannot leave a check passing without the assertion you meant.
 var allowedConfig = map[string][]string{
-	"external": {},
-	"http":     {"method", "headers", "body", "expect_status", "keyword", "keyword_absent", "body_regex", "json_path", "json_equals", "json_min", "json_max", "expect_headers", "max_response_ms", "max_ttfb_ms", "min_body_bytes", "min_kbps", "follow_redirects", "insecure_skip_verify"},
-	"journey":  {"steps", "insecure_skip_verify"},
-	"tcp":      {},
-	"docker":   {},
-	"mqtt":     {"tls", "server_name"},
-	"udp":      {"payload", "expect"},
-	"tls":      {"server_name", "ca_pem", "insecure_skip_verify", "pin_txt", "resolvers", "warn_days"},
-	"dns":      {"record", "resolvers", "baseline"},
+	"celestia_validator": {"missed_blocks", "min_signed_percent", "missed_window_limit", "max_age_seconds"},
+	"celestia_node":      {"max_lag", "max_age_seconds", "min_peers"},
+	"external":           {},
+	"http":               {"method", "headers", "body", "expect_status", "keyword", "keyword_absent", "body_regex", "json_path", "json_equals", "json_min", "json_max", "expect_headers", "max_response_ms", "max_ttfb_ms", "min_body_bytes", "min_kbps", "follow_redirects", "insecure_skip_verify"},
+	"journey":            {"steps", "insecure_skip_verify"},
+	"tcp":                {},
+	"docker":             {},
+	"mqtt":               {"tls", "server_name"},
+	"udp":                {"payload", "expect"},
+	"tls":                {"server_name", "ca_pem", "insecure_skip_verify", "pin_txt", "resolvers", "warn_days"},
+	"dns":                {"record", "resolvers", "baseline"},
 
 	"icmp":     {"count", "max_loss_percent", "max_rtt_ms"},
 	"smtp":     {"tls", "starttls", "server_name", "insecure_skip_verify"},
@@ -39,11 +41,11 @@ const MaxMinBodyBytes = 64 << 20
 const MinRateBytes = 64 << 10
 
 // Kinds lists every check kind, in the order the UI offers them.
-var Kinds = []string{"http", "tcp", "docker", "udp", "mqtt", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain", "host", "libp2p", "journey", "external"}
+var Kinds = []string{"celestia_node", "celestia_validator", "http", "tcp", "docker", "udp", "mqtt", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain", "host", "libp2p", "journey", "external"}
 
 // kindMinProtocol is the agent protocol minor each newer kind first appeared in.
 // Kinds not listed predate versioning and any agent core accepts can run them.
-var kindMinProtocol = map[string]int{"icmp": 2, "smtp": 2, "grpc": 2, "postgres": 2, "redis": 2, "domain": 2, "host": 2, "libp2p": 3, "journey": 4, "docker": 7, "mqtt": 7, "udp": 7}
+var kindMinProtocol = map[string]int{"celestia_validator": 8, "celestia_node": 8, "icmp": 2, "smtp": 2, "grpc": 2, "postgres": 2, "redis": 2, "domain": 2, "host": 2, "libp2p": 3, "journey": 4, "docker": 7, "mqtt": 7, "udp": 7}
 
 // Host targets that older agents do not know. The load targets arrived after protocol 3 and swap and inodes after 4, with
 // no bump of their own, so the agent protocol is what tells core whether an agent can read them.
@@ -200,7 +202,7 @@ func ValidateConfig(kind string, cfg map[string]any) error {
 			return fmt.Errorf("config.max_per_cpu must be a number from 0.05 to 1000 (load average per logical CPU)")
 		}
 	}
-	for _, f := range []error{whole("count", 1, 10), whole("max_loss_percent", 0, 100), whole("max_rtt_ms", 1, 60000), whole("warn_days", 1, 365), whole("max_percent", 1, 100), whole("sample_ms", 200, 5000), whole("min_up", 1, 50), whole("min_peers", 1, 50)} {
+	for _, f := range []error{whole("min_signed_percent", 1, 100), whole("missed_blocks", 1, 20), whole("missed_window_limit", 1, 1000000), whole("max_lag", 1, 1000000), whole("max_age_seconds", 5, 86400), whole("count", 1, 10), whole("max_loss_percent", 0, 100), whole("max_rtt_ms", 1, 60000), whole("warn_days", 1, 365), whole("max_percent", 1, 100), whole("sample_ms", 200, 5000), whole("min_up", 1, 50), whole("min_peers", 1, 50)} {
 		if f != nil {
 			return f
 		}

@@ -103,6 +103,7 @@ The [wiki](https://github.com/openduty/openduty/wiki) is the map; these are the 
 - [Using OpenSRE alongside OpenDuty](guides/opensre.md)
 - [Root-cause drafts (optional, AI)](guides/root-cause-drafts.md)
 - [Install, releases and verifying signatures](guides/install.md)
+- [Celestia validator signing and consensus node sync](guides/celestia.md)
 - [Regional probes for one-off checks](guides/probe.md)
 - [Notification channels and the delivery webhook](guides/integrations.md)
 - [Alert rules: drop, route, re-prioritise and group alerts](guides/alert-rules.md)

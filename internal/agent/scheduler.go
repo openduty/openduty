@@ -113,6 +113,7 @@ func (s *Scheduler) loop(ctx context.Context, sp Spec) {
 	}
 	var cfg map[string]any
 	_ = json.Unmarshal([]byte(sp.ConfigJSON), &cfg)
+	var signing probe.SigningWindow
 	// Random initial offset within one interval.
 	select {
 	case <-ctx.Done():
@@ -123,7 +124,7 @@ func (s *Scheduler) loop(ctx context.Context, sp Spec) {
 		select {
 		case s.sem <- struct{}{}:
 			start := s.now()
-			r := probe.Run(ctx, probe.Spec{ID: sp.ID, Kind: sp.Kind, Target: sp.Target, Timeout: timeout, Config: cfg, Public: s.PublicOnly})
+			r := probe.Run(ctx, probe.Spec{ID: sp.ID, Kind: sp.Kind, Target: sp.Target, Timeout: timeout, Config: cfg, Public: s.PublicOnly, Signing: &signing})
 			<-s.sem
 			if ctx.Err() != nil {
 				return
