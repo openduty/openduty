@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import useSWR from "swr";
+import { CommitHistory } from "@/components/commit-history";
 import { HistoryChart } from "@/components/history-chart";
 import { Button, Card, CardHeader, EmptyState, ErrorNote, Modal, PageHeader, Spinner, Table, Td } from "@/components/ui";
 import { CheckForm } from "@/components/check-form";
@@ -230,8 +231,7 @@ function CelestiaReadings({ data: d }: { data: NonNullable<NonNullable<CheckHist
       </dl>
       {d.votes && <>
         <p>Signed {d.signed} of {d.votes.length} observed blocks</p>
-        <p className="break-all font-mono text-xs tracking-widest">{d.votes}</p>
-        <p className="text-xs text-slate-500">Oldest first · S signed · M missed · N nil vote · I inactive</p>
+        <CommitHistory votes={d.votes} height={d.height} />
       </>}
     </div>
   );
