@@ -67,6 +67,8 @@ var exportSets = []exportSet{
 	{Name: "schedule_layers", Table: "schedule_layer", Cols: cols("id schedule_id layer_index rotation_kind shift_length_seconds handoff_at_utc users_json windows timezone"), Order: "schedule_id, layer_index"},
 	{Name: "schedule_overrides", Table: "override", Cols: cols("id schedule_id user_id starts_at_utc ends_at_utc"), Order: "starts_at_utc, id"},
 	{Name: "alert_rules", Table: "alert_rule", Cols: cols("id service_id name position enabled conditions_json action route_service_id set_urgency set_severity group_by_json group_window_seconds expires_at created_by created_at"), Order: "position, id"},
+	{Name: "langfuse_hooks", Table: "langfuse_hook", Cols: cols("id service_id project_id"), Withheld: cols("secret_enc secret_hash"), Order: "id"},
+	{Name: "langfuse_monitors", Table: "langfuse_monitor", Cols: cols("service_id project_id monitor_id observed_at recovered"), Order: "service_id, project_id, monitor_id"},
 	{Name: "inbound_mappings", Table: "inbound_mapping", Cols: cols("id service_id name config_json created_at"), Order: "created_at, id"},
 	{Name: "workflow_schedules", Table: "workflow_schedule", Cols: cols("id service_id name next_at"), Withheld: cols("config token_hash"), Order: "id"},
 	{Name: "workflow_executions", Table: "workflow_execution", Cols: cols("id schedule_id due_at manual state attempts github_id started_at deadline finished_at"), Order: "due_at,id"},

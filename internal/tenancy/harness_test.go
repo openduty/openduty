@@ -76,6 +76,8 @@ var registry = map[string]probe{
 	"agent":                    {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"agent_enrolment":          {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"check_def":                {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"langfuse_hook":            {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"langfuse_monitor":         {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"inbound_mapping":          {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"maintenance_window":       {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"alert_rule":               {`org_id = $1`, func(f fixture) string { return f.orgB }},
@@ -219,6 +221,16 @@ func TestMutualInvisibilityForEveryTableAndPath(t *testing.T) {
 	ctx := context.Background()
 
 	if err := s.InTenant(ctx, f.orgB, "", func(tx TenantTx) error {
+		if _, err := tx.Exec(ctx, `WITH policy AS (
+ INSERT INTO escalation_policy(org_id,name) VALUES($1,'alerts') RETURNING id),
+ svc AS (INSERT INTO service(org_id,name,slug,escalation_policy_id)
+ SELECT $1,'AI','ai',id FROM policy RETURNING id),
+ hook AS (INSERT INTO langfuse_hook(org_id,service_id,project_id,secret_enc,secret_hash)
+ SELECT $1,id,'project','sealed',gen_random_uuid()::text::bytea FROM svc RETURNING service_id,project_id)
+ INSERT INTO langfuse_monitor(org_id,service_id,project_id,monitor_id,observed_at,recovered)
+ SELECT $1,service_id,project_id,'latency',now(),false FROM hook`, f.orgB); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `WITH pin AS (
  INSERT INTO broadcast_subscription(org_id,issuer,network,service_id,key_id,scheme,cosmos_prefix,public_key,revoked_at)
  VALUES($1,'https://example.org','eip155:1',gen_random_uuid(),gen_random_uuid(),'eip712','',repeat('x',33)::bytea,now())

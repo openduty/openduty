@@ -134,6 +134,10 @@ func TestExportDownloadsEverythingAndNothingSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.ownerExec(func(c *pgx.Conn) {
+		if _, err := c.Exec(ctx, `INSERT INTO langfuse_hook(org_id,service_id,project_id,secret_enc,secret_hash)
+ SELECT org_id,id,'export-project','sealed',gen_random_uuid()::text::bytea FROM service WHERE id=$1`, svcID); err != nil {
+			t.Fatal(err)
+		}
 		var pol string
 		if err := c.QueryRow(ctx, `INSERT INTO escalation_policy (org_id, name) VALUES ($1::uuid,'p') RETURNING id::text`, other).Scan(&pol); err != nil {
 			t.Fatal(err)
@@ -156,6 +160,9 @@ func TestExportDownloadsEverythingAndNothingSecret(t *testing.T) {
 		if _, ok := doc[s.Name]; !ok {
 			t.Errorf("missing section %q", s.Name)
 		}
+	}
+	if !bytes.Contains(doc["langfuse_hooks"], []byte("export-project")) || bytes.Contains(doc["langfuse_hooks"], []byte("secret_hash")) {
+		t.Errorf("unexpected Langfuse hook fields in export")
 	}
 	var services []struct {
 		ID, Name string
