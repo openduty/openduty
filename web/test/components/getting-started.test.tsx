@@ -51,7 +51,7 @@ it("hides complete setup and waits for loaded data, excluding archived services"
   data.delete("/services?archived=include");
   page.rerender(<Incidents />);
   expect(screen.queryByText("Getting started")).toBeNull();
-  data.set("/services?archived=include", { services: [{ archived: true }] });
+  data.set("/services?archived=include", { services: [{ id: "svc", name: "Web", archived: true }] });
   page.rerender(<Incidents />);
   expect(screen.getByText("Getting started")).toBeTruthy();
 });
