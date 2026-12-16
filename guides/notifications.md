@@ -111,6 +111,8 @@ OPENDUTY_LLM_ENDPOINT=https://llm.example.com/v1   # any OpenAI-compatible API
 OPENDUTY_LLM_MODEL=...   OPENDUTY_LLM_API_KEY=...
 ```
 
+See [Helicone routing and Langfuse tracing](ai-monitoring.md) for optional monitoring and privacy considerations.
+
 After the page has gone out, an asynchronous job gives the model only the
 evidence the deterministic investigators already collected (history, related
 incidents, agent spread, ...), redacted again immediately before the prompt is

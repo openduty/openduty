@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/openduty/openduty/internal/investigator"
+	"github.com/openduty/openduty/internal/llm"
 	"github.com/openduty/openduty/internal/version"
 )
 
@@ -104,7 +105,7 @@ func run() error {
 		return errors.New("no connector is configured: set at least one of OPENDUTY_INVESTIGATOR_PROMETHEUS_URL, _LOKI_URL, _KUBE=true, _GITHUB_TOKEN")
 	}
 	if ep, model := os.Getenv("OPENDUTY_INVESTIGATOR_LLM_ENDPOINT"), os.Getenv("OPENDUTY_INVESTIGATOR_LLM_MODEL"); ep != "" && model != "" {
-		r.Model = investigator.Chat{Endpoint: ep, ModelName: model, APIKey: os.Getenv("OPENDUTY_INVESTIGATOR_LLM_API_KEY")}
+		r.Model = investigator.Chat{Endpoint: ep, ModelName: model, APIKey: os.Getenv("OPENDUTY_INVESTIGATOR_LLM_API_KEY"), Tracer: llm.LangfuseFromEnv()}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

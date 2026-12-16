@@ -48,6 +48,8 @@ OPENDUTY_INVESTIGATOR_LLM_MODEL=...
 OPENDUTY_INVESTIGATOR_LLM_API_KEY=
 ```
 
+See [Helicone routing and Langfuse tracing](ai-monitoring.md) for optional monitoring and privacy considerations.
+
 On the core side set `OPENDUTY_INVESTIGATOR_URL=https://investigator.internal/investigate`,
 `OPENDUTY_INVESTIGATOR_SECRET` and `OPENDUTY_BASE_URL`. Build it like the other programs:
 `docker build --build-arg CMD=openduty-investigator .`.
