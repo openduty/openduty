@@ -75,10 +75,10 @@ An organization admin can turn custom types off on the Agents page (or `PUT /api
 
 Start from `examples/custom-agent/banner/banner.go`. The parts that matter:
 
-- Send `Hello` with `protocol_minor` 6 or higher and your `kinds`.
+- Send `Hello` with `protocol_minor` 7 or higher and your `kinds`.
 - Core sends the full current set of assignments each time it changes; stop checks that are gone and restart ones whose `version` changed.
 - Core rotates the session token on every connection and sends the next one in a `Session` message. Keep it: the previous one only stays valid for two minutes.
 - Report every run, successes included. A check that goes quiet is flagged like any other.
 - The built-in agent also buffers results while offline and reports gaps; a custom agent should too if it needs to survive outages without losing history (see the protocol comments in `proto/agent/v1/agent.proto`).
 
-The protocol only ever grows (new fields, never removed or renumbered), and core accepts agents up to two minors behind, so an agent written against minor 6 keeps working.
+The protocol only ever grows (new fields, never removed or renumbered), and core accepts agents up to two minors behind, so core on minor 9 requires at least minor 7.

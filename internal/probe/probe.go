@@ -57,6 +57,8 @@ func Run(ctx context.Context, s Spec) Result {
 	start := time.Now()
 	var r Result
 	switch s.Kind {
+	case "langfuse", "helicone", "llm":
+		r = runAI(ctx, s, publicTransport(s), time.Now().UTC())
 	case "celestia_validator", "celestia_node":
 		r = runCelestia(ctx, s)
 	case "http":

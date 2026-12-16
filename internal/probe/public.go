@@ -50,7 +50,7 @@ func publicTransport(s Spec) http.RoundTripper {
 // refusePublic reports why a check may not run in public-only mode, or "" when it may.
 func refusePublic(s Spec) string {
 	switch s.Kind {
-	case "docker", "udp", "mqtt":
+	case "langfuse", "helicone", "llm", "docker", "udp", "mqtt":
 		return s.Kind + " checks are not available on hosted locations"
 	case "host":
 		return "host checks read the agent's own machine and are not available on hosted locations"
