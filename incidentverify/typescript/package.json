@@ -1,0 +1,19 @@
+{
+  "name": "@openduty/incidentverify",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc --strict --target es2022 --module nodenext --declaration --outDir dist index.ts",
+    "test": "npm run build && node test.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "@scure/base": "2.4.0"
+  },
+  "devDependencies": { "typescript": "5.9.3" }
+}

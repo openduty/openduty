@@ -156,3 +156,106 @@ Publication, audit and queued envelope copies commit together. Delivery
 reuses the lifecycle HTTP transport and HMAC headers. Retries and replays
 send identical envelope bytes, even after key rotation. The transport
 timestamp and HMAC can change. Deduplicate using the signed event ID.
+
+## Offline verification
+
+Use an independently authenticated local copy of the key discovery response
+and an expected network from your own configuration. Never take either from
+the event sender. Supply one incident's original envelope files in order,
+starting at sequence 1. Keep the payload bytes intact, including JSON escapes.
+The verifiers perform no discovery or other network requests.
+
+These repository-root examples use disposable test pins, the CosmJS opening
+and a Go-signed EIP-712 update with the shared test key. The fixed time is
+exactly when the opening expires and the update becomes valid. Omit
+`-at` for the system clock. Only `ok` exits zero for verification.
+
+```sh
+d=incidentverify/testdata
+go run ./cmd/openduty verify-incident -trust "$d/trust.json" \
+  -network cosmos:cosmoshub-4 -at 1797411600 "$d/open.json" "$d/update.json"
+```
+
+For Go, import `github.com/openduty/openduty/incidentverify`. To try the
+public API from a separate local module, run the following from the repo root.
+
+```sh
+root=$PWD
+(
+  cd "$(mktemp -d)" || exit 1
+  go mod init example.org/consumer
+  go mod edit -replace github.com/openduty/openduty="$root"
+  cat > main.go <<'GO'
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+
+	"github.com/openduty/openduty/incidentverify"
+)
+
+func read(name string) []byte {
+	b, err := os.ReadFile(os.Args[1] + "/" + name + ".json")
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func main() {
+	var trust incidentverify.Snapshot
+	if err := json.Unmarshal(read("trust"), &trust); err != nil {
+		panic(err)
+	}
+	result := incidentverify.Verify(trust, "cosmos:cosmoshub-4", 1797411600, read("open"), read("update"))
+	if result.Code != "ok" {
+		panic(result.Code)
+	}
+	var a *incidentverify.Announcement = result.Latest
+	fmt.Println(result.Code, a.Sequence)
+}
+GO
+  go mod tidy && go run . "$root/incidentverify/testdata"
+)
+```
+
+The standalone TypeScript package accepts raw UTF-8 bytes. Use Node 22.13+
+and run the shared vector checks before trying the same example.
+
+```sh
+(
+  cd incidentverify/typescript || exit 1
+  npm ci && npm test || exit 1
+  node --input-type=module <<'JS'
+import { readFileSync } from "node:fs";
+import { verify } from "@openduty/incidentverify";
+
+const read = name => readFileSync("../testdata/" + name + ".json");
+const result = verify(JSON.parse(read("trust")), "cosmos:cosmoshub-4",
+  1797411600, read("open"), read("update"));
+if (result.code !== "ok") throw Error(result.code);
+console.log(result.code, result.latest.sequence);
+JS
+)
+```
+
+All three return `code`, `authentic`, `fresh` and, on authenticated histories,
+`latest`. The two library examples print `ok 2`. Removing the update from the
+CLI example returns `expired` with `authentic: true` and `fresh: false`.
+
+| Code | Meaning |
+|---|---|
+| `ok` | Authenticated continuous history with a fresh tip signed by an active pin |
+| `expired`, `not_yet_valid` | Authenticated history outside the tip's time window |
+| `retired_key` | Historical use only, even when the tip is fresh |
+| `invalid_trust`, `unknown_key`, `revoked_key` | Invalid snapshot, absent pin or revoked signer |
+| `wrong_issuer`, `wrong_network` | Event outside the trusted scope |
+| `invalid_envelope`, `invalid_signature` | Invalid wire data or signature, including incompatible key material |
+| `missing_history`, `invalid_history` | No events or a broken stream |
+| `invalid_arguments`, `read_error`, `invalid_time` | CLI argument or file error, or unsafe TypeScript timestamp |
+
+Require `code == "ok"` before live use. Freshness describes only the signed
+time window. A sender can withhold later events or replay a valid prefix.
+Persist accepted IDs and sequence atomically and refresh pins independently.
