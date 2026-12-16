@@ -414,6 +414,8 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       {ai && (
         <fieldset key={f.kind} className="space-y-3">
           <legend className="text-sm font-medium">Private agents only</legend>
+          <p className="text-sm">Requires agent protocol 9 or later. Each matching agent runs this check independently.</p>
+          {f.kind === "helicone" && <p className="text-sm">Choose a window with fewer than 1,000 requests. Larger windows fail to prevent incomplete totals.</p>}
           {f.kind === "llm" ? <>
             <p className="text-sm">Each run sends the prompt to the provider and may incur costs. Keep secrets out of the prompt and expected text.</p>
             <Field label="Model">{(id) => <Input id={id} name="model" required defaultValue={String(cfg.model ?? "")} />}</Field>
@@ -424,7 +426,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
               {Object.entries(metrics).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </Select>}</Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Maximum" hint={metric === "spend_ratio" ? "2 means twice the spend of the previous equal window." : undefined}>{(id) => <Input key={metric} id={id} name="threshold" type="number" step="any" required defaultValue={metric === cfg.metric ? String(cfg.threshold ?? "") : ""} />}</Field>
+              <Field label="Maximum" hint={metric === "spend_ratio" ? "2 means twice the spend of the previous equal window." : undefined}>{(id) => <Input key={metric} id={id} name="threshold" type="number" min={0} max={metric === "error_percent" ? 100 : undefined} step="any" required defaultValue={metric === cfg.metric ? String(cfg.threshold ?? "") : ""} />}</Field>
               <Field label="Window (minutes)">{(id) => <Input id={id} name="window_minutes" type="number" min={1} max={1440} required defaultValue={String(cfg.window_minutes ?? 60)} />}</Field>
             </div>
             {metric === "spend_ratio" && <Field label="Minimum spend (USD)">{(id) => <Input id={id} name="min_spend_usd" type="number" step="any" required defaultValue={String(cfg.min_spend_usd ?? "")} />}</Field>}
