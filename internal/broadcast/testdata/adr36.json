@@ -1,0 +1,6 @@
+{
+  "address": "cosmos10xcqpzrky6eff2g52qdye53xkk9jxkvrpq6uqr",
+  "publicKey": "AxuExVZ7EmRAmV0+1aq6BWXXHhg0YEgZ/5wX9enV3QeP",
+  "signature": "3kQgRMFmGmYtb++SVccTWCho0ZdLhsw5aDQP+qrJGKx9pPkWHnMVJj7U7FqN3T5OxAY9P+LpnkVYFny3Anb0XQ==",
+  "signBytes": "{\"account_number\":\"0\",\"chain_id\":\"\",\"fee\":{\"amount\":[],\"gas\":\"0\"},\"memo\":\"\",\"msgs\":[{\"type\":\"sign/MsgSignData\",\"value\":{\"data\":\"eyJzY2hlbWEiOiJvcGVuZHV0eS5pbmNpZGVudC52MSIsImlzc3VlciI6Imh0dHBzOi8vc3RhdHVzLmV4YW1wbGUub3JnL29wcyIsImV2ZW50X2lkIjoiODU0NTAyZjQtN2E0MS00MmFjLTg3ZDEtZDdiZTY3OWNmMzQzIiwiaW5jaWRlbnRfaWQiOiJmMTM0OTJkYi01NWQ0LTQ1Y2EtOTEwNS00MzQxODcwMjk4ZWMiLCJzZXF1ZW5jZSI6MSwibmV0d29yayI6ImNvc21vczpjb3Ntb3NodWItNCIsInNlcnZpY2UiOiJwdWJsaWMtcnBjIiwiZXZlbnQiOiJvcGVuZWQiLCJzZXZlcml0eSI6ImNyaXRpY2FsIiwic3RhdHVzIjoiZGVncmFkZWQiLCJzdW1tYXJ5IjoiWsO8cmljaCBcdTAwMjYg5p2x5LqsIFx1MDAzY1JQQ1x1MDAzZSDwn5qoIiwiaXNzdWVkX2F0IjoxNzk3NDA4MDAwLCJleHBpcmVzX2F0IjoxNzk3NDExNjAwLCJwcmV2aW91c19ldmVudF9oYXNoIjoiIn0=\",\"signer\":\"cosmos10xcqpzrky6eff2g52qdye53xkk9jxkvrpq6uqr\"}}],\"sequence\":\"0\"}"
+}
