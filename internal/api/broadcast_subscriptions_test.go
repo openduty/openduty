@@ -90,6 +90,9 @@ func TestBroadcastSubscription(t *testing.T) {
 			if e.count("SELECT count(*) FROM broadcast_receipt WHERE org_id=$1", e.org) != 0 {
 				t.Fatal("accepted invalid delivery")
 			}
+			e.archive(e.svc, true, 200)
+			send(open, 409)
+			e.archive(e.svc, false, 200)
 			body, _ := json.Marshal(open)
 			results := make(chan int, 4)
 			for range cap(results) {

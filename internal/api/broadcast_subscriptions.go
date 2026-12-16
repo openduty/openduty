@@ -137,13 +137,16 @@ func (s *Server) receiveBroadcast(w http.ResponseWriter, r *http.Request) {
 			if a.Event == "resolved" {
 				action = "resolve"
 			}
-			_, err = s.Engine.Ingest(ctx, tx, service, incident.AlertIn{
+			result, err := s.Engine.Ingest(ctx, tx, service, incident.AlertIn{
 				Action: action, Source: "broadcast", DedupKey: a.Issuer + "/" + a.IncidentID,
 				Title:    a.Service + " (" + a.Network + "): " + a.Summary,
 				Severity: a.Severity, Summary: a.Summary, Payload: envelope.Payload,
 			})
 			if err != nil {
 				return err
+			}
+			if result.Status == incident.StatusArchived {
+				return apiError{409, archivedAlertMsg}
 			}
 		}
 		return nil

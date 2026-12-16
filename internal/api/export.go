@@ -128,6 +128,8 @@ var exportExempt = map[string]string{
 	"shift":                    "derived from schedules",
 	"shift_reminder_pref":      "per-person preference",
 	"status_subscribe_attempt": "rate-limit bookkeeping",
+	"broadcast_subscription":   "trusted issuer pins require independent approval at the destination",
+	"broadcast_receipt":        "local replay protection bound to subscription history",
 	"broadcast_key":            "sealed signing keys excluded; public history available via issuer discovery",
 	"incident_broadcast":       "signed public history available via the public feed",
 	"lifecycle_hook":           "outbound destinations contain secrets",
