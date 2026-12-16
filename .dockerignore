@@ -3,3 +3,5 @@ web/.next
 web/out
 .git
 docs
+incidentverify/typescript/node_modules
+incidentverify/typescript/dist

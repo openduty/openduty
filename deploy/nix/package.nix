@@ -14,6 +14,7 @@ buildGoModule {
       ../../go.sum
       ../../cmd
       ../../internal
+      ../../incidentverify/verify.go
       ../../examples/custom-agent/banner
       ../../proto
     ];

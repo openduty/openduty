@@ -50,6 +50,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24 # runs TypeScript sources directly, as the UI image's Node does
+      - name: Offline incident verifier interoperability
+        run: cd incidentverify/typescript && npm ci && npm test
       - name: UI unit tests
         run: node --test web/test/*.test.mjs
       - name: UI component tests

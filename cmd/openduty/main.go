@@ -52,6 +52,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "verify-incident" {
+		os.Exit(runVerifyIncident(os.Args[2:], os.Stdout))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {
 		os.Exit(runMigrate())
 	}

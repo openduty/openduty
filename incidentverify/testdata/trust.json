@@ -1,0 +1,18 @@
+{
+  "issuer": "https://status.example.org/ops",
+  "keys": [
+    {
+      "issuer": "https://status.example.org/ops",
+      "key_id": "11111111-1111-4111-8111-111111111111",
+      "scheme": "eip712",
+      "public_key": "02d36a6cb7aca32a74d6696495c7f77cbfe7da761f1953d3a06c20ff1909c7dc69"
+    },
+    {
+      "issuer": "https://status.example.org/ops",
+      "key_id": "22222222-2222-4222-8222-222222222222",
+      "scheme": "adr36",
+      "cosmos_prefix": "cosmos",
+      "public_key": "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
+    }
+  ]
+}

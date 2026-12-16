@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/openduty/openduty/incidentverify"
 	"github.com/openduty/openduty/internal/broadcast"
 	"github.com/openduty/openduty/internal/tenancy"
 )
@@ -85,8 +87,16 @@ func testBroadcastHistory(t *testing.T, scheme string) {
 	if !result.Valid || !result.Fresh {
 		t.Fatal(result)
 	}
+	var pins incidentverify.Snapshot
+	e.call("GET", "/.well-known/openduty/keys?issuer="+url.QueryEscape(a.Issuer), "", nil, 200, &pins)
+	if pins.Issuer != a.Issuer || len(pins.Keys) != 1 || pins.Keys[0].PublicKey != key.PublicKey || pins.Keys[0].Scheme != scheme {
+		t.Fatal("discovery disagrees with pinned key")
+	}
 	want, _ := json.Marshal(envelope)
 	for _, got := range [][]byte{e.call("POST", publish, e.token, req, 200, nil), e.call("GET", feed+"/"+a.EventID, "", nil, 200, nil)} {
+		if verified := incidentverify.Verify(pins, a.Network, a.IssuedAt, got); verified.Code != "ok" {
+			t.Fatal(verified.Code)
+		}
 		if !bytes.Equal(bytes.TrimSpace(got), want) {
 			t.Fatalf("got %s want %s", got, want)
 		}
