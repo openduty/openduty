@@ -292,7 +292,8 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 			return err
 		}
 		apiSrv := &api.Server{PingStore: pingStore, PingTimeout: envDuration("OPENDUTY_PING_TIMEOUT", 5*time.Second), Store: store, Engine: engine, Signer: ackurl.Signer{Secret: []byte(secret)}, Log: log,
-			BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"), Secrets: secretsBox(log),
+			BroadcastSecret: []byte(os.Getenv("OPENDUTY_SIGNING_SECRET")),
+			BaseURL:         env("OPENDUTY_BASE_URL", "http://localhost:8080"), Secrets: secretsBox(log),
 			StatusSingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true", StatusSubscribers: os.Getenv("OPENDUTY_SIGNING_SECRET") != "", SlackRooms: slackRoomAPI() != nil,
 			EmailDomain: os.Getenv("OPENDUTY_INBOUND_EMAIL_DOMAIN"), EmailBridgeSecret: os.Getenv("OPENDUTY_INBOUND_EMAIL_SECRET"),
 			SlackSecret: os.Getenv("OPENDUTY_SLACK_SIGNING_SECRET"), TwilioAuthToken: os.Getenv("OPENDUTY_TWILIO_AUTH_TOKEN"),

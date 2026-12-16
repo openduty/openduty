@@ -1,9 +1,52 @@
 # Public incident announcements, draft v1
 
 [Issue #159](https://github.com/openduty/openduty/issues/159) defines the common
-payload for future EIP-712 and ADR-36 signing. The current Go package validates
-bytes and history only. It cannot authenticate an issuer or publish a message.
+payload for [EIP-712](eip712.md) and [ADR-36](adr36.md) signing.
+Key management and signature verification do not publish announcements.
 Private lifecycle webhooks continue to use their existing HMAC format.
+
+## Organization signing keys
+
+Configure a stable HTTPS origin in `OPENDUTY_BASE_URL` and the same high-entropy
+`OPENDUTY_SIGNING_SECRET` on all replicas. Keep both stable. Losing the secret
+prevents signing with existing keys. Changing the origin changes issuer URLs
+and breaks discovery for old pins. Back up the secret separately from the DB.
+Each issuer is the origin followed by `/<organization-uuid>`. This exposes
+the organization UUID to subscribers.
+
+Owners use a session and the usual `X-OpenDuty-Org` selection. Each operation
+is audited. The server generates dedicated random secp256k1 keys locally,
+seals them with AES-256-GCM bound to the issuer and key metadata, and exposes
+only public metadata. Never use consensus or treasury keys.
+
+* POST `/api/v1/broadcast-keys` with `{"scheme":"eip712"}` or
+  `{"scheme":"adr36","cosmos_prefix":"cosmos"}`. Save the returned
+  `issuer`, UUID `key_id`, scheme, prefix and compressed hex `public_key`.
+  Each organization can have one active key per scheme.
+* POST `/api/v1/broadcast-keys/{id}/rotate` to retire the active key and
+  generate its successor atomically. Retired keys can verify history.
+* POST `/api/v1/broadcast-keys/{id}/revoke` on suspected compromise, even
+  after retirement. Reject all signatures from that key, including backdated
+  ones. Create a replacement if needed and redistribute pins independently.
+  Retirement and revocation clear the encrypted private key from the live row.
+
+Fetch `GET /.well-known/openduty/keys?issuer=<URL-encoded-issuer>` from the
+trusted origin. The response has `issuer` and a chronological `keys` array
+including creation and any retirement or revocation timestamps. Authenticate
+initial and replacement pins out of band. Offline, match the expected issuer,
+network, key ID, scheme and public material against a saved trusted snapshot.
+Reject unknown keys and revoked pins. Use retired pins only for archived
+history. Offline clients cannot learn new revocations until they refresh.
+Keep revocations across refreshes and require current trust data for live use.
+
+Public feed handlers can call `s.broadcastIssuerOrg(issuer) (string, error)`
+to validate the exact configured URL and obtain a canonical organization UUID.
+Then use `s.Store.InTenant` with that ID and filter by the exact issuer.
+The resolver checks syntax and origin only. Return 404 for absent records.
+Use `s.broadcastIssuer(tx.OrgID())` when constructing announcements.
+Call `s.signBroadcast` inside the authorized publication transaction and
+`s.verifyBroadcast` for historical verification. Signing records the event ID
+and key ID. The caller owns user approval, freshness and replay checks.
 
 ## Public content
 

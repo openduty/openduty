@@ -62,10 +62,18 @@ func (s *Server) with(need tenancy.Action, fn handler) http.HandlerFunc {
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
 				// Same transaction: an action and its audit record stand or fall together.
 				detail := map[string]any{"status": status}
+				subject := r.PathValue("id")
+				if key, ok := out.(broadcastKey); ok {
+					if subject == "" {
+						subject = key.ID
+					}
+					detail["key_id"] = key.ID
+					detail["scheme"] = key.Scheme
+				}
 				if tokenID := r.PathValue("token_id"); tokenID != "" {
 					detail["token_id"] = tokenID
 				}
-				return tx.Audit(ctx, "user:"+userID, r.Pattern, r.PathValue("id"), detail)
+				return tx.Audit(ctx, "user:"+userID, r.Pattern, subject, detail)
 			}
 			return nil
 		})
@@ -146,6 +154,11 @@ func newToken(prefix string) string {
 }
 
 func (s *Server) restRoutes(mux *routeMux) {
+	mux.HandleFunc("GET /.well-known/openduty/keys", s.discoverBroadcastKeys)
+	mux.HandleFunc("POST /api/v1/broadcast-keys", s.with(tenancy.ActionManageOwners, s.createBroadcastKey))
+	mux.HandleFunc("POST /api/v1/broadcast-keys/{id}/rotate", s.with(tenancy.ActionManageOwners, s.createBroadcastKey))
+	mux.HandleFunc("POST /api/v1/broadcast-keys/{id}/revoke", s.with(tenancy.ActionManageOwners, s.revokeBroadcastKey))
+
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 

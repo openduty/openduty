@@ -15,6 +15,7 @@ import (
 // Routes that are meant to answer without a login (or carry their own credential in the URL, body or a signature).
 // Anything not on this list must refuse a caller with no credentials.
 var openRoutes = map[string]string{
+	"GET /.well-known/openduty/keys":    "public issuer key history",
 	"GET /api/v1/openapi.json":          "public description",
 	"GET /api/v1/auth/config":           "sign-in page needs it",
 	"POST /api/v1/auth/login":           "sign-in",
