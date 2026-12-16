@@ -727,3 +727,33 @@ func TestLocationsFollowTheFileWithoutARestart(t *testing.T) {
 	e.call("GET", "/hosted/v1/tenants", tokEast, nil, 401, nil) // the removed location's token stops working
 	e.call("GET", "/hosted/v1/tenants", tokWest, nil, 200, nil)
 }
+
+func TestHostedLocationResults(t *testing.T) {
+	e := newEnv(t)
+	e.withHosted()
+	for _, slug := range []string{"eu-west", "us-east"} {
+		e.call("PUT", "/api/v1/hosted/locations/"+slug, e.token, map[string]any{"enabled": true}, 200, nil)
+	}
+	west := e.enrolHosted("eu-west", tokWest, e.org)
+	e.enrolHosted("us-east", tokEast, e.org)
+	var c struct{ ID string }
+	e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "name": "regional", "kind": "http", "target": "https://example.com", "agent_selector": map[string]string{"hosted": "true"}}, 201, &c)
+	ctx := context.Background()
+	if err := e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+		if err := checks.Reconcile(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO check_result(org_id,check_id,agent_id,ts,received_at,ok,latency_ms,replayed) VALUES
+ ($1,$2,$3,now()-interval '2 minutes',now(),true,42,false),
+ ($1,$2,$3,now()-interval '1 minute',now(),false,99,true)`, e.org, c.ID, west)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var h checks.History
+	e.call("GET", "/api/v1/checks/"+c.ID+"/history", e.token, nil, 200, &h)
+	l := h.Locations
+	if len(l) != 2 || l[0].Name != "Frankfurt" || l[0].OK == nil || !*l[0].OK || l[0].LatencyMS == nil || *l[0].LatencyMS != 42 || l[1].Name != "Virginia" || l[1].OK != nil {
+		t.Fatalf("locations: %+v", l)
+	}
+}

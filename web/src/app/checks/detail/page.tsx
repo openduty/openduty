@@ -51,6 +51,29 @@ function Detail() {
         {shot && check && <ScreenshotView checkId={check.id} id={shot} />}
       </Modal>
 
+      {data.locations?.length ? (
+        <section className="mb-6" aria-label="Hosted locations">
+          <h2 className="mb-2 font-semibold">Latest check by location</h2>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {data.locations.map((l) => (
+              <Card key={l.slug} className="min-w-0 p-4">
+                <h3 className="font-medium">{l.name || l.slug}</h3>
+                {l.at ? (
+                  <>
+                    <p className="mt-2 text-sm tabular-nums">
+                      <strong className={l.ok ? "text-emerald-800 dark:text-emerald-400" : "text-red-700 dark:text-red-400"}>{l.ok ? "Passed" : "Failed"}</strong>
+                      {" · "}{l.latency_ms} ms
+                    </p>
+                    <time className="text-xs text-slate-500" dateTime={l.at} title={fullTime(l.at)}>{timeAgo(l.at)}</time>
+                    {!l.ok && l.error && <p className="mt-2 break-words font-mono text-xs">{l.error}</p>}
+                  </>
+                ) : <p className="mt-2 text-sm text-slate-500">No live result in the last 24 hours</p>}
+              </Card>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
         {ranges.map((r) => {
           const u = data.uptime[r];

@@ -64,13 +64,23 @@ type HistoryGap struct {
 	Dropped int       `json:"dropped"`
 }
 
+type LocationResult struct {
+	Slug      string     `json:"slug"`
+	Name      string     `json:"name"`
+	At        *time.Time `json:"at"`
+	OK        *bool      `json:"ok"`
+	LatencyMS *int       `json:"latency_ms"`
+	Error     *string    `json:"error"`
+}
+
 type History struct {
-	Range    string             `json:"range"`
-	Quorum   int                `json:"confirm_quorum"`
-	Uptime   map[string]*Uptime `json:"uptime"`
-	Series   []Point            `json:"series"`
-	Failures []Failure          `json:"recent_failures"`
-	Gaps     []HistoryGap       `json:"gaps"`
+	Locations []LocationResult   `json:"locations,omitempty"`
+	Range     string             `json:"range"`
+	Quorum    int                `json:"confirm_quorum"`
+	Uptime    map[string]*Uptime `json:"uptime"`
+	Series    []Point            `json:"series"`
+	Failures  []Failure          `json:"recent_failures"`
+	Gaps      []HistoryGap       `json:"gaps"`
 }
 
 // Uptime is quorum-aware: a stretch counts as down only when at least
@@ -228,6 +238,30 @@ func CheckHistory(ctx context.Context, tx tenancy.TenantTx, checkID, rangeName s
 		return History{}, err
 	}
 	h := compute(samples, quorum, rng, now)
+	loc, err := tx.Query(ctx, `SELECT a.labels->>'hosted_location', r.ts, r.ok, r.latency_ms, r.error
+ FROM agent_assignment x JOIN agent a ON a.id=x.agent_id
+ LEFT JOIN LATERAL (
+   SELECT ts, ok, latency_ms, error FROM check_result
+   WHERE check_id=x.check_id AND agent_id=x.agent_id AND NOT replayed AND ts >= $2 AND ts <= $3
+   ORDER BY ts DESC LIMIT 1
+ ) r ON true
+ WHERE x.check_id=$1::uuid AND a.state='active' AND a.labels ? 'hosted_location'
+ ORDER BY 1`, checkID, now.Add(-24*time.Hour), now)
+	if err != nil {
+		return History{}, err
+	}
+	for loc.Next() {
+		var l LocationResult
+		if err := loc.Scan(&l.Slug, &l.At, &l.OK, &l.LatencyMS, &l.Error); err != nil {
+			loc.Close()
+			return History{}, err
+		}
+		h.Locations = append(h.Locations, l)
+	}
+	loc.Close()
+	if err := loc.Err(); err != nil {
+		return History{}, err
+	}
 
 	fr, err := tx.Query(ctx, `SELECT r.ts, coalesce(a.name, 'external'), r.error, r.detail_json->'steps', coalesce(r.detail_json->>'screenshot', '') FROM check_result r LEFT JOIN agent a ON a.id = r.agent_id
 	    WHERE r.check_id = $1::uuid AND NOT r.ok AND r.ts >= $2 ORDER BY r.ts DESC LIMIT 20`, checkID, now.Add(-rng.Window))

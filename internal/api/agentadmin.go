@@ -568,6 +568,14 @@ func (s *Server) checkHistory(ctx context.Context, tx tenancy.TenantTx, _ string
 	case err != nil:
 		return nil, 0, bad("invalid check id")
 	}
+	if len(h.Locations) > 0 {
+		catalog := s.catalog()
+		for i, result := range h.Locations {
+			if l, ok := catalog.Get(result.Slug); ok {
+				h.Locations[i].Name = l.Name
+			}
+		}
+	}
 	return h, http.StatusOK, nil
 }
 

@@ -373,6 +373,7 @@ export interface AuditEntry {
 }
 
 export interface CheckHistory {
+  locations?: { slug: string; name: string; at: string | null; ok: boolean | null; latency_ms: number | null; error: string | null }[];
   range: "24h" | "7d" | "30d";
   confirm_quorum: number;
   uptime: Record<"24h" | "7d" | "30d", { percent: number | null; coverage: number }>;
