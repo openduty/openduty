@@ -339,6 +339,7 @@ export function CopyField({ value }: { value: string }) {
     <div className="flex items-center gap-2">
       <code className="min-w-0 flex-1 break-all rounded-md border border-slate-200 bg-slate-100 px-3 py-2 font-mono text-xs dark:border-slate-800 dark:bg-slate-900">{value}</code>
       <Button
+        type="button"
         variant="secondary"
         size="sm"
         onClick={async () => {

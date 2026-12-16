@@ -192,6 +192,51 @@ function Outbound({ services, serviceName }: { services: Service[]; serviceName:
   );
 }
 
+function Langfuse({ services, org }: { services: Service[]; org: string }) {
+  const path = "/langfuse-hooks";
+  const { data, error, mutate } = useSWR<{ hooks: { id: string; service_id: string; project_id: string }[] }>(path, fetcher);
+  const [service, setService] = useState("");
+  const [project, setProject] = useState("");
+  const toast = useToast();
+  const url = (svc: string, id: string) => `${window.location.origin}/api/v1/langfuse/${org}/${svc}/${id}`;
+  return (
+    <Card>
+      <CardHeader title="Langfuse alerts" subtitle="Choose a service and enter the Langfuse project ID to get your webhook URL." />
+      <div className="space-y-4 p-4">
+        {error ? <ErrorNote error={error} /> : !data ? <Spinner /> : data.hooks.map(h => (
+          <div key={h.id}>
+            <div className="flex items-center justify-between">
+              <strong>{h.project_id} · {services.find(s => s.id === h.service_id)?.name ?? h.service_id}</strong>
+              <Remove path={path + "/" + h.id} label={`Langfuse hook for ${h.project_id}`} refresh={mutate} />
+            </div>
+            <CopyField value={url(h.service_id, h.project_id)} />
+          </div>
+        ))}
+        <ActionForm submit={async form => {
+          await api("POST", path, Object.fromEntries(form));
+          setService("");
+          setProject("");
+          toast("Langfuse connected. Attach the automation to your alerts.");
+          mutate();
+        }}>
+          <Field label="Langfuse service">{id => (
+            <Select id={id} name="service_id" required value={service} onChange={e => setService(e.target.value)}>
+              <option value="">Choose service</option>
+              {services.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </Select>
+          )}</Field>
+          <Field label="Langfuse project ID">{id => <Input id={id} name="project_id" required pattern="[a-zA-Z0-9_\-]{1,200}" value={project} onChange={e => setProject(e.target.value)} />}</Field>
+          {service && /^[a-zA-Z0-9_-]{1,200}$/.test(project) && <CopyField key={url(service, project)} value={url(service, project)} />}
+          <Field label="Langfuse signing secret" hint="Create a Langfuse alert webhook automation with this URL. Paste its full secret here, save, then attach the automation to your alerts.">
+            {id => <Input id={id} name="secret" type="password" autoComplete="new-password" minLength={16} maxLength={512} required />}
+          </Field>
+          <Button>Connect Langfuse</Button>
+        </ActionForm>
+      </div>
+    </Card>
+  );
+}
+
 export default function Integrations() {
   const { me } = useAuth();
   const toast = useToast();
@@ -240,6 +285,7 @@ export default function Integrations() {
             </ActionForm>}
           </div>
         </Card>
+        {me.can.manage && <Langfuse services={services} org={me.org_id} />}
         <Card>
           <CardHeader title="Ingest examples" />
           <div className="space-y-3 p-4">{data ? <Snippets services={services} /> : !error && <Spinner />}</div>

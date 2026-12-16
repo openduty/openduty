@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { SWRConfig } from "swr";
 import Integrations from "@/app/integrations/page";
 
-const auth = vi.hoisted(() => ({ me: { can: { manage: false } } }));
+const auth = vi.hoisted(() => ({ me: { org_id: "org", can: { manage: false } } }));
 vi.mock("@/lib/auth", () => ({ useAuth: () => auth }));
 
 afterEach(() => {
@@ -15,6 +15,7 @@ function setup(manage: boolean) {
   auth.me.can.manage = manage;
   const requests: { method: string; path: string; body: unknown }[] = [];
   const fixtures: Record<string, unknown> = {
+    "GET /langfuse-hooks": { hooks: [{ id: "lf", service_id: "a", project_id: "old" }] },
     "GET /services": { services: [{ id: "a", name: "API", slug: "api" }, { id: "b", name: "DB", slug: "db" }] },
     "GET /inbound-mappings": { inbound_mappings: [{ id: "m", service_id: "a", name: "disk", config: {}, url_path: "/api/v1/inbound/disk" }] },
     "GET /github/routes": { routes: [{ id: "r", service_id: "b", repo_pattern: "org/*", installation_id: 42 }] },
@@ -108,4 +109,19 @@ it("posts a numeric GitHub installation and the chosen service", async () => {
   fireEvent.change(screen.getByLabelText("Repository pattern"), { target: { value: "org/api" } });
   fireEvent.click(screen.getByText("Create route"));
   expect(calls).toContainEqual({ method: "POST", path: "/github/routes", body: { installation_id: 123, repo_pattern: "org/api", service_id: "b" } });
+});
+
+it("shows the Langfuse destination before setup and clears the secret after saving", async () => {
+  const calls = setup(true);
+  await screen.findByText("old · API");
+  fireEvent.change(screen.getByLabelText("Langfuse service"), { target: { value: "b" } });
+  fireEvent.change(screen.getByLabelText("Langfuse project ID"), { target: { value: "proj" } });
+  expect(screen.getByText(/\/api\/v1\/langfuse\/org\/b\/proj/)).toBeTruthy();
+  const secret = screen.getByLabelText("Langfuse signing secret") as HTMLInputElement;
+  fireEvent.change(secret, { target: { value: "lf-whsec_fixture" } });
+  fireEvent.click(screen.getByText("Connect Langfuse"));
+  await waitFor(() => expect(secret.value).toBe(""));
+  expect(calls).toContainEqual({ method: "POST", path: "/langfuse-hooks", body: { service_id: "b", project_id: "proj", secret: "lf-whsec_fixture" } });
+  fireEvent.click(screen.getByLabelText("Delete Langfuse hook for old"));
+  expect(calls).toContainEqual({ method: "DELETE", path: "/langfuse-hooks/lf" });
 });

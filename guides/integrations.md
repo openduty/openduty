@@ -240,3 +240,24 @@ deliveries with their attempt counts and last errors at
 to requeue a completed or exhausted delivery with the same body and a fresh
 signature. `DELETE /api/v1/incident-webhooks/{id}` cancels pending deliveries.
 An in-flight request may still arrive.
+
+## Receive Langfuse alerts
+
+1. Apply migration 0094 and keep a stable, private `OPENDUTY_SIGNING_SECRET` on all API replicas. It protects stored webhook secrets. Use HTTPS and synchronized clocks.
+2. As an OpenDuty manager, open **Integrations → Langfuse alerts**, choose the receiving service and enter the project ID from the Langfuse project URL. Copy the displayed URL.
+3. In that project, create a [Langfuse alert automation](https://langfuse.com/docs/observability/features/alerts) with a Webhook action targeting the copied URL. Copy the full generated signing secret into OpenDuty and select **Connect Langfuse**. Use a separate automation and secret for each destination. No service token is needed.
+4. Attach the automation to the desired alerts. Enable service auto-resolve for automatic recovery. Test with a non-paging service first. To rotate credentials, delete the connection and reconnect with a fresh secret. Monitor timestamps survive rotation.
+
+Managers can also POST `service_id`, `project_id` and `secret` as JSON to
+`/api/v1/langfuse-hooks`, GET that collection for IDs and DELETE
+`/api/v1/langfuse-hooks/{id}`. The receiver is
+`POST /api/v1/langfuse/{org_uuid}/{service_uuid}/{project_id}`.
+It verifies the [Langfuse signature](https://langfuse.com/docs/prompt-management/features/webhooks-slack-integrations)
+over the timestamp and unmodified body within five minutes. A 401 indicates a
+missing binding or invalid signature. A 400 indicates an invalid signed event.
+
+For v1 `monitor-alert` events, `WARNING` and `NO_DATA` trigger low urgency,
+`ALERT` triggers high urgency and `OK` requests resolution. Standard service
+rules apply. Later triggers append to an open incident without changing its
+original urgency. Each service tracks `payload.timestamp` per project and
+monitor. Older or repeated observations return 202 ignored. Recovery wins ties.
