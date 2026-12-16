@@ -27,7 +27,7 @@ func (w *Worker) prepareOutbound(ctx context.Context, tx tenancy.TenantTx, n Not
 	var err error
 	purpose := "hook/"
 	if n.Purpose == "lifecycle" {
-		err = tx.QueryRow(ctx, "SELECT destination FROM lifecycle_hook WHERE id=$1", n.Subject).Scan(&blob)
+		err = tx.QueryRow(ctx, "SELECT destination FROM lifecycle_hook WHERE id=$1 AND broadcast_only=($2::jsonb ? 'payload')", n.Subject, n.Message).Scan(&blob)
 	} else {
 		purpose = "invite/"
 		err = tx.QueryRow(ctx, `SELECT i.email,i.delivery_token FROM member_invite i JOIN membership m ON m.org_id=i.org_id AND m.user_id=i.issuer

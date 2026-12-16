@@ -26,6 +26,8 @@ var registry = map[string]probe{
 	"org":                {`id = $1`, func(f fixture) string { return f.orgB }},
 	"member_invite":      {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"escalation_channel": {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"broadcast_key":      {`org_id = $1`, func(f fixture) string { return f.orgB }},
+	"incident_broadcast": {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"lifecycle_hook":     {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"membership":         {`org_id = $1`, func(f fixture) string { return f.orgB }},
 	"org_quota":          {`org_id = $1`, func(f fixture) string { return f.orgB }},
@@ -213,6 +215,12 @@ func TestMutualInvisibilityForEveryTableAndPath(t *testing.T) {
 	ctx := context.Background()
 
 	if err := s.InTenant(ctx, f.orgB, "", func(tx TenantTx) error {
+		if _, err := tx.Exec(ctx, `WITH k AS (INSERT INTO broadcast_key(id,org_id,issuer,scheme,cosmos_prefix,public_key,sealed_key)
+ VALUES(gen_random_uuid(),$1,'https://example.org','eip712','',repeat('x',33)::bytea,'sealed') RETURNING id)
+ INSERT INTO incident_broadcast(org_id,position,event_id,incident_id,sequence,payload,key_id,signature)
+ SELECT $1,1,gen_random_uuid(),gen_random_uuid(),1,'{}',id,'sig' FROM k`, f.orgB); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `WITH ch AS (INSERT INTO escalation_channel(org_id,name,destination) VALUES($1,'ops','sealed')) INSERT INTO lifecycle_hook(id,org_id,destination) VALUES(gen_random_uuid(),$1,'sealed')`, f.orgB)
 		return err
 	}); err != nil {

@@ -42,6 +42,15 @@ func TestLifecycleSignatureAndRetry(t *testing.T) {
 }
 
 func TestLifecycleWorker(t *testing.T) {
+	testHookWorker(t, false)
+}
+
+func TestBroadcastWorker(t *testing.T) {
+	testHookWorker(t, true)
+}
+
+func testHookWorker(t *testing.T, public bool) {
+	const envelope = `{"payload":{"summary":"hello \u0026 world"},"key_id":"854502f4-7a41-42ac-87d1-d7be679cf343","signature":"/+4="}`
 	e := wsetup(t)
 	ctx := t.Context()
 	e.store.SetSigningSecret([]byte("stable"))
@@ -50,7 +59,12 @@ func TestLifecycleWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.in(func(tx tenancy.TenantTx) error {
-		if _, err := tx.Exec(ctx, "INSERT INTO lifecycle_hook(id,org_id,destination) VALUES($1,$2,$3)", e.user, e.org, blob); err != nil {
+		if _, err := tx.Exec(ctx, "INSERT INTO lifecycle_hook(id,org_id,destination,broadcast_only) VALUES($1,$2,$3,$4)", e.user, e.org, blob, public); err != nil {
+			return err
+		}
+		if public {
+			_, err := tx.Exec(ctx, `INSERT INTO notification(org_id,purpose,kind,urgency,idempotency_key,send_after,subject,message)
+ VALUES($1,'lifecycle','webhook','low','broadcast:test',now(),$2,$3)`, e.org, e.user, envelope)
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO incident_event(org_id,incident_id,kind,detail_json) VALUES($1,$2,'note','{"text":"hello"}')`, e.org, e.inc)
@@ -59,16 +73,18 @@ func TestLifecycleWorker(t *testing.T) {
 	orig := subscriberClient
 	t.Cleanup(func() { subscriberClient = orig })
 	var first string
+	attempts := 0
 	code := 503
 	subscriberClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		b, _ := io.ReadAll(r.Body)
 		if !strings.Contains(string(b), "hello") || r.Header.Get("X-OpenDuty-Signature") == "" || r.URL.Host != "events.example.org" {
 			t.Error("wrong request")
 		}
-		if first != "" && first != string(b) {
+		if (public && string(b) != envelope) || (first != "" && first != string(b)) {
 			t.Error("changed body")
 		}
 		first = string(b)
+		attempts++
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(""))}, nil
 	})}
 	w := e.worker()
@@ -85,8 +101,8 @@ func TestLifecycleWorker(t *testing.T) {
 		})
 		code = 204
 	}
-	if first == "" {
-		t.Error("no webhook")
+	if attempts != 2 {
+		t.Errorf("got %d attempts, want 2", attempts)
 	}
 }
 

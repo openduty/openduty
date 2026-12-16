@@ -177,6 +177,7 @@ func (s *Server) Handler() http.Handler {
 	s.meRoutes(mux)
 	s.accountRoutes(mux)
 	s.hookRoutes(mux)
+	s.broadcastRoutes(mux)
 	s.inboundRoutes(mux)
 	s.maintenanceRoutes(mux)
 	s.alertRuleRoutes(mux)
