@@ -9,6 +9,7 @@ import { api, fetcher } from "@/lib/api";
 import type { Service, StatusPage, StatusSubscriber } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { timeAgo } from "@/lib/format";
+import { Announcements } from "@/components/announcements";
 
 const states = ["investigating", "identified", "monitoring", "resolved"] as const;
 const stateTone = { investigating: "red", identified: "amber", monitoring: "blue", resolved: "green" } as const;
@@ -41,6 +42,7 @@ export default function StatusPages() {
           ))}
         </div>
       )}
+      <Announcements key={me.org_id} org={me.org_id} role={me.role} />
       <Modal open={open} onClose={() => setOpen(false)} title="New status page">
         <form className="space-y-4" onSubmit={async (e) => {
           e.preventDefault(); setErr(null);
