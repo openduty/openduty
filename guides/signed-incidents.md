@@ -156,3 +156,36 @@ Publication, audit and queued envelope copies commit together. Delivery
 reuses the lifecycle HTTP transport and HMAC headers. Retries and replays
 send identical envelope bytes, even after key rotation. The transport
 timestamp and HMAC can change. Deduplicate using the signed event ID.
+
+## Subscribing to a signed feed
+
+An organization owner can POST to `/api/v1/broadcast-subscriptions` with
+the independently authenticated `issuer`, `key_id`, `scheme`, compressed hex
+`public_key` and ADR-36 `cosmos_prefix` from an active key. Include the exact
+`network` and a local `service_id`. GET the same path to list pins. Each
+organization can have one active subscription per issuer and network.
+Self-subscriptions are rejected.
+
+Configure the publisher's broadcast webhook or a relay to POST each signed
+envelope to the subscriber's
+`/api/v1/public/{subscriber-org-uuid}/broadcast-subscriptions/{id}` using
+the returned subscription ID. The receiver verifies the announcement
+signature against the local pin. It never contacts the issuer. A publisher
+with several networks should use a relay to select matching envelopes.
+Accepted deliveries and exact retries return 204. Live events enter service
+alert rules as source `broadcast`. Resolution follows service auto-resolution
+settings. Ingestion never publishes an announcement.
+
+A missing predecessor returns 503 so the webhook worker retries. Deliver
+missing events in order, then retry. To bridge expired history, include a
+`history` array alongside the fresh envelope's fields with up to 50 contiguous
+preceding envelopes in ascending sequence, all signed by the active key.
+The request limit is 512 KiB. Only the final event enters the incident engine.
+Invalid transitions and conflicting event IDs return 409.
+
+Revocation is local. Monitor key status independently and POST to
+`/api/v1/broadcast-subscriptions/{id}/revoke` for each affected subscription.
+Revocation blocks even backdated deliveries and retains replay history.
+To rotate, catch up first, revoke the old pin, create a subscription with a
+new key ID and public key, and switch delivery to its new URL. Keep the same
+local service for ongoing incidents.
