@@ -1,7 +1,6 @@
 package investigator
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -15,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openduty/openduty/internal/llm"
 	"github.com/openduty/openduty/internal/redact"
 )
 
@@ -32,20 +32,21 @@ type Model interface {
 type Chat struct {
 	Endpoint, APIKey, ModelName string
 	Client                      *http.Client
+	Tracer                      *llm.Langfuse
 }
 
 func (c Chat) Name() string { return c.ModelName }
 
-func (c Chat) Complete(ctx context.Context, system, user string) (string, error) {
-	body, _ := json.Marshal(map[string]any{"model": c.ModelName, "temperature": 0, "max_tokens": 800,
-		"messages": []map[string]string{{"role": "system", "content": system}, {"role": "user", "content": user}}})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.Endpoint, "/")+"/chat/completions", bytes.NewReader(body))
+func (c Chat) Complete(ctx context.Context, system, user string) (answer string, err error) {
+	var out llm.Response
+	if c.Tracer != nil {
+		start := time.Now()
+		defer func() { c.Tracer.Record("investigator.complete", c.ModelName, start, err == nil, out.Usage) }()
+	}
+
+	req, err := llm.Request(ctx, c.Endpoint, c.APIKey, c.ModelName, system, user, 800)
 	if err != nil {
 		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}
 	cl := c.Client
 	if cl == nil {
@@ -59,11 +60,6 @@ func (c Chat) Complete(ctx context.Context, system, user string) (string, error)
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("the model endpoint answered HTTP %d", resp.StatusCode)
-	}
-	var out struct {
-		Choices []struct {
-			Message struct{ Content string }
-		}
 	}
 	if json.Unmarshal(raw, &out) != nil || len(out.Choices) == 0 {
 		return "", errors.New("the model's answer was not understood")

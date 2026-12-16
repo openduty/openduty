@@ -1,7 +1,6 @@
 package investigate
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openduty/openduty/internal/llm"
 	"github.com/openduty/openduty/internal/redact"
 	"github.com/openduty/openduty/internal/tenancy"
 )
@@ -33,6 +33,7 @@ type LLM struct {
 	APIKey   string
 	Model    string
 	Client   *http.Client
+	Tracer   *llm.Langfuse
 }
 
 const llmSystem = "You help an on-call engineer read the findings below, which were collected by deterministic checks. " +
@@ -99,22 +100,20 @@ func (l LLM) Collect(ctx context.Context, tx tenancy.TenantTx, inc Incident) (Ev
 
 // Chat sends one prompt to the endpoint and returns the model's answer. Errors never contain the endpoint's response
 // body, which could echo the prompt back.
-func (l LLM) Chat(ctx context.Context, prompt Prompt, maxTokens int, timeout time.Duration) (string, error) {
+func (l LLM) Chat(ctx context.Context, prompt Prompt, maxTokens int, timeout time.Duration) (answer string, err error) {
+	var out llm.Response
+	if l.Tracer != nil {
+		start := time.Now()
+		defer func() { l.Tracer.Record("investigate.chat", l.Model, start, err == nil, out.Usage) }()
+	}
+
 	u, err := url.Parse(l.Endpoint)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || l.Model == "" {
 		return "", fmt.Errorf("llm is misconfigured")
 	}
-	reqBody, _ := json.Marshal(map[string]any{
-		"model": l.Model, "temperature": 0, "max_tokens": maxTokens,
-		"messages": []map[string]string{{"role": "system", "content": prompt.System}, {"role": "user", "content": prompt.User}},
-	})
-	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(l.Endpoint, "/")+"/chat/completions", bytes.NewReader(reqBody))
+	req, err := llm.Request(ctx, l.Endpoint, l.APIKey, l.Model, prompt.System, prompt.User, maxTokens)
 	if err != nil {
 		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if l.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+l.APIKey)
 	}
 	c := l.Client
 	if c == nil {
@@ -128,11 +127,6 @@ func (l LLM) Chat(ctx context.Context, prompt Prompt, maxTokens int, timeout tim
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("llm endpoint returned HTTP %d", resp.StatusCode)
-	}
-	var out struct {
-		Choices []struct {
-			Message struct{ Content string } `json:"message"`
-		} `json:"choices"`
 	}
 	if json.Unmarshal(raw, &out) != nil || len(out.Choices) == 0 || strings.TrimSpace(out.Choices[0].Message.Content) == "" {
 		return "", fmt.Errorf("llm endpoint returned no answer")

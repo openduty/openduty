@@ -36,6 +36,7 @@ import (
 	"github.com/openduty/openduty/internal/hosted"
 	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/investigate"
+	"github.com/openduty/openduty/internal/llm"
 	"github.com/openduty/openduty/internal/relay"
 	"github.com/openduty/openduty/internal/reliability"
 	"github.com/openduty/openduty/internal/schedule"
@@ -159,10 +160,11 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 	}
 	// Last on purpose: it explains what the investigators above collected.
 	// Off unless explicitly enabled AND configured.
+	tracer := llm.LangfuseFromEnv()
 	llmEndpoint, llmModel, llmKey := os.Getenv("OPENDUTY_LLM_ENDPOINT"), os.Getenv("OPENDUTY_LLM_MODEL"), os.Getenv("OPENDUTY_LLM_API_KEY")
 	if os.Getenv("OPENDUTY_LLM_ENABLED") == "true" {
 		if llmEndpoint != "" && llmModel != "" {
-			invs = append(invs, investigate.LLM{Endpoint: llmEndpoint, Model: llmModel, APIKey: llmKey})
+			invs = append(invs, investigate.LLM{Endpoint: llmEndpoint, Model: llmModel, APIKey: llmKey, Tracer: tracer})
 			log.Info("LLM explanations enabled", "model", llmModel)
 		} else {
 			log.Warn("OPENDUTY_LLM_ENABLED=true but OPENDUTY_LLM_ENDPOINT or OPENDUTY_LLM_MODEL is missing; LLM stays off")
@@ -173,7 +175,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 	var rcaLLM *investigate.LLM
 	if os.Getenv("OPENDUTY_LLM_RCA") == "true" {
 		if llmEndpoint != "" && llmModel != "" {
-			rcaLLM = &investigate.LLM{Endpoint: llmEndpoint, Model: llmModel, APIKey: llmKey}
+			rcaLLM = &investigate.LLM{Endpoint: llmEndpoint, Model: llmModel, APIKey: llmKey, Tracer: tracer}
 			log.Info("root-cause drafts enabled", "model", llmModel)
 		} else {
 			log.Warn("OPENDUTY_LLM_RCA=true but OPENDUTY_LLM_ENDPOINT or OPENDUTY_LLM_MODEL is missing; root-cause drafts stay off")

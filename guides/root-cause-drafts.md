@@ -16,6 +16,8 @@ OPENDUTY_LLM_MODEL=...
 OPENDUTY_LLM_API_KEY=...                             # optional for an endpoint that needs none
 ```
 
+See [Helicone routing and Langfuse tracing](ai-monitoring.md) for optional monitoring and privacy considerations.
+
 `OPENDUTY_LLM_RCA` is its own switch. It does not need `OPENDUTY_LLM_ENABLED`, which controls the short automatic
 explanation written for every new incident. If the endpoint or model is missing, core logs a warning and drafts stay off.
 
