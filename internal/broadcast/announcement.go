@@ -43,8 +43,10 @@ var (
 	digest  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
+func ValidIssuer(value string) bool { return len(value) <= 255 && issuer.MatchString(value) }
+
 func (a Announcement) Canonical() ([]byte, error) {
-	if a.Schema != Schema || len(a.Issuer) > 255 || !issuer.MatchString(a.Issuer) ||
+	if a.Schema != Schema || !ValidIssuer(a.Issuer) ||
 		!uuid.MatchString(a.EventID) || !uuid.MatchString(a.IncidentID) || a.EventID == a.IncidentID ||
 		!network.MatchString(a.Network) || !service.MatchString(a.Service) {
 		return nil, errors.New("invalid announcement identity")
