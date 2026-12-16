@@ -58,3 +58,62 @@ it("edits a check in place and switches from one hosted agent to all", async () 
   await u.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(api).toHaveBeenCalledWith("PATCH", "/checks/c", expect.objectContaining({ agent_selector: { hosted: "true" } })));
 });
+
+it.each([
+  ["langfuse", { metric: "tokens", threshold: 500, window_minutes: 60 }],
+  ["helicone", { metric: "spend_ratio", threshold: 2.5, window_minutes: 60, min_spend_usd: 10 }],
+  ["llm", { model: "fixture", prompt: "Say OK", expect_contains: "OK" }],
+] as const)("creates and edits %s without resending saved credentials", async (kind, config) => {
+  const u = userEvent.setup();
+  const target = "https://fixture.example/v1";
+  const field = screen.getByLabelText;
+  const form = render(<CheckForm services={[{ id: "svc" } as Service]} onDone={vi.fn()} onCancel={vi.fn()} />);
+  await u.type(field("Name"), "probe");
+  await u.selectOptions(field("Run from"), "hosted");
+  await u.selectOptions(field("Type"), kind);
+  expect(screen.queryByLabelText("Run from")).toBeNull();
+  await u.type(field("Target"), target);
+  if (kind === "langfuse") {
+    await u.type(field("Public key"), "public");
+    await u.type(field("Secret key"), "secret");
+  } else await u.type(field("API key"), "fixture-key");
+  const create = screen.getByRole("button", { name: "Create" });
+  if ("metric" in config) {
+    await u.selectOptions(field("Metric"), config.metric);
+    await u.type(field("Maximum"), String(config.threshold));
+    if ("min_spend_usd" in config) {
+      const floor = field("Minimum spend (USD)");
+      await u.type(floor, "0");
+      await u.click(create);
+      expect(api).not.toHaveBeenCalled();
+      await u.clear(floor);
+      await u.type(floor, "10");
+    }
+  } else {
+    await u.type(field("Model"), config.model);
+    await u.type(field("Test prompt"), config.prompt);
+    await u.type(field("Response must contain"), config.expect_contains);
+    expect(screen.getByText(/incur costs/)).toBeTruthy();
+  }
+  await u.click(create);
+  const secrets = kind === "langfuse" ? { basic_auth: { username: "public", password: "secret" } } : { bearer_token: "fixture-key" };
+  expect(api).toHaveBeenCalledWith("POST", "/checks", expect.objectContaining({ kind, target, config, secrets, agent_selector: {} }));
+  form.unmount();
+  const existing = { id: "c", kind, name: "probe", target, config, interval_seconds: 60,
+    state: "up", confirm_quorum: 1, assigned_agents: 1, timeout_seconds: 10,
+    secrets: kind === "langfuse" ? { basic_auth: true } : { bearer_token: true } } satisfies Check;
+  render(<CheckForm existing={existing} services={[]} onDone={vi.fn()} onCancel={vi.fn()} />);
+  await u.click(screen.getByRole("button", { name: "Save" }));
+  expect(api).toHaveBeenLastCalledWith("PATCH", "/checks/c", { name: "probe", config, interval_seconds: 60 });
+});
+
+it("clears the API key and target when changing AI providers", async () => {
+  const u = userEvent.setup();
+  render(<CheckForm services={[]} onDone={vi.fn()} onCancel={vi.fn()} />);
+  await u.selectOptions(screen.getByLabelText("Type"), "helicone");
+  await u.type(screen.getByLabelText("API key"), "old-key");
+  await u.type(screen.getByLabelText("Target"), "https://old.example");
+  await u.selectOptions(screen.getByLabelText("Type"), "llm");
+  expect(screen.getByLabelText("API key")).toHaveProperty("value", "");
+  expect(screen.getByLabelText("Target")).toHaveProperty("value", "");
+});
