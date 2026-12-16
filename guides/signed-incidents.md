@@ -113,6 +113,17 @@ its own signature input separately.
 
 ## Publishing and reading
 
+On the configured HTTPS origin, open **Status pages → Signed announcements**.
+Owners manage keys under **Manage signing keys**. Owners and administrators
+can preview the public text and explicitly approve publication.
+
+Choose **Open public feed** to copy the shareable address
+`/app/announcements/?org=<organization-uuid>`. This feed covers the whole
+organization, including announcements about services outside any one status
+page. Existing public and private status pages do not automatically link to it.
+The server reports signature validity and freshness. Readers still need an
+independently trusted key to verify the announcement offline.
+
 Use a stable HTTPS origin as the server base URL. The issuer is that origin
 plus `/` and the lowercase, hyphenated organization UUID. For example, an
 organization with UUID `854502f4-7a41-42ac-87d1-d7be679cf343` on
