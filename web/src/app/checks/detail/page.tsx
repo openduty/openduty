@@ -20,7 +20,7 @@ const windowSeconds = { "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400 };
 function Detail() {
   const id = useSearchParams().get("id") ?? "";
   const [range, setRange] = useState<CheckHistory["range"]>("24h");
-  const { data, error } = useSWR<CheckHistory>(id ? `/checks/${id}/history?range=${range}` : null, fetcher, { refreshInterval: 30000, keepPreviousData: true });
+  const { data, error, mutate: refreshHistory } = useSWR<CheckHistory>(id ? `/checks/${id}/history?range=${range}` : null, fetcher, { refreshInterval: 30000, keepPreviousData: true });
   const { data: list, mutate: refresh } = useSWR<{ checks: Check[] }>("/checks", fetcher);
   const { me } = useAuth();
   const [editing, setEditing] = useState(false);
@@ -43,7 +43,7 @@ function Detail() {
       />
       {check && (
         <Modal open={editing} onClose={() => setEditing(false)} title="Edit check">
-          <CheckForm services={[]} existing={check} onCancel={() => setEditing(false)} onDone={() => { setEditing(false); refresh(); }} />
+          <CheckForm services={[]} existing={check} onCancel={() => setEditing(false)} onDone={() => { setEditing(false); refresh(); refreshHistory(); }} />
         </Modal>
       )}
 

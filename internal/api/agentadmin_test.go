@@ -711,3 +711,43 @@ func TestContainerNetworkAssignments(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestEditCheckAgents(t *testing.T) {
+	e := newEnv(t)
+	e.withHosted()
+	own := e.enrolAgentAt(map[string]string{"site": "local"}, 8)
+	remote := e.enrolAgentAt(map[string]string{"site": "other"}, 8)
+	e.ownerExec(func(conn *pgx.Conn) {
+		if _, err := conn.Exec(context.Background(), `UPDATE agent SET labels='{"hosted":"true","hosted_location":"eu-west"}' WHERE id=$1`, remote); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var c struct{ ID string }
+	e.call("POST", "/api/v1/checks", e.token, map[string]any{"service_id": e.svc, "kind": "celestia_validator", "name": "signing", "target": "A6AE5A4868BE44FF6BBA721467406E75F641C698"}, 201, &c)
+	path := "/api/v1/checks/" + c.ID
+	assertOnly := func(id string) {
+		t.Helper()
+		if a := e.assignedAgents(c.ID); len(a) != 1 || !a[id] {
+			t.Fatalf("expected %s, got %v", id, a)
+		}
+	}
+	move := map[string]any{"agent_selector": map[string]string{"hosted_location": "eu-west"}}
+	e.call("PATCH", path, e.token, move, 400, nil)
+	assertOnly(own)
+	e.call("PUT", "/api/v1/hosted/locations/eu-west", e.token, map[string]any{"enabled": true}, 200, nil)
+	e.call("PATCH", path, e.token, move, 200, nil)
+	e.call("PATCH", path, e.token, map[string]any{"interval_seconds": 30}, 400, nil)
+	e.call("PATCH", path, e.token, map[string]any{"name": "new name"}, 200, nil)
+	assertOnly(remote)
+	var list struct {
+		Checks []struct {
+			Selector map[string]string `json:"agent_selector"`
+		}
+	}
+	e.call("GET", "/api/v1/checks", e.token, nil, 200, &list)
+	if len(list.Checks) != 1 || list.Checks[0].Selector["hosted_location"] != "eu-west" {
+		t.Fatalf("lost selector %+v", list)
+	}
+	e.call("PATCH", path, e.token, map[string]any{"agent_selector": map[string]string{}}, 200, nil)
+	assertOnly(own)
+}

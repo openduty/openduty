@@ -315,6 +315,7 @@ export interface CustomKind {
 }
 
 export interface Check {
+  agent_selector?: Record<string, string>;
   id: string;
   name: string;
   kind: "celestia_node" | "celestia_validator" | "http" | "docker" | "mqtt" | "udp" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host" | "libp2p" | "journey" | "external" | `custom:${string}`;

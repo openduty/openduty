@@ -267,75 +267,15 @@ func (s *Server) saveCheck(ctx context.Context, tx tenancy.TenantTx, in checkIn,
 			return nil, 0, err
 		}
 	}
-	if selectsHosted(in.AgentSelector) {
-		on := map[string]bool{}
-		rows, err := tx.Query(ctx, `SELECT location FROM hosted_enable`)
-		if err != nil {
-			return nil, 0, err
-		}
-		for rows.Next() {
-			var l string
-			if err := rows.Scan(&l); err != nil {
-				rows.Close()
-				return nil, 0, err
-			}
-			on[l] = true
-		}
-		rows.Close()
-		verified := map[string]bool{}
-		drows, err := tx.Query(ctx, `SELECT domain FROM hosted_domain WHERE verified_at IS NOT NULL`)
-		if err != nil {
-			return nil, 0, err
-		}
-		for drows.Next() {
-			var d string
-			if err := drows.Scan(&d); err != nil {
-				drows.Close()
-				return nil, 0, err
-			}
-			verified[d] = true
-		}
-		drows.Close()
-		if why := hostedCheckProblem(in.Kind, in.Target, in.Config, in.IntervalSeconds, in.AgentSelector, on, verified, s.HostedVerify); why != "" {
-			return nil, 0, bad(why)
-		}
-		var have int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM check_def WHERE agent_selector_json ? 'hosted' OR agent_selector_json ? 'hosted_location'`).Scan(&have); err != nil {
-			return nil, 0, err
-		}
-		if have >= s.limits().Checks {
-			return nil, 0, conflict(fmt.Sprintf("an organization can have at most %d checks that run from hosted locations", s.limits().Checks))
-		}
+	matching, tooOld, err := s.checkAgents(ctx, tx, in, existing)
+	if err != nil {
+		return nil, 0, err
 	}
 	sel, _ := json.Marshal(in.AgentSelector)
 	cfg, _ := json.Marshal(in.Config)
 	// confirm_quorum is an explicit integer. If omitted, default by how many
 	// agents match today: 2 when there are at least two, else 1. It is never
 	// changed afterwards behind the user's back (see quorum_suggestion).
-	// Only agents new enough to run this kind count; older ones matching the labels
-	// are reported separately so the caller knows an upgrade is needed.
-	var matching, tooOld int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE protocol_minor >= $2), count(*) FILTER (WHERE protocol_minor < $2)
-	    FROM agent WHERE state = 'active' AND labels @> $1::jsonb
- AND ($3::text NOT IN ('celestia_validator','celestia_node') OR NOT (labels ? 'hosted') OR $1::jsonb ?| array['hosted','hosted_location'])`, sel, checks.MinProtocolFor(in.Kind, in.Target), in.Kind).Scan(&matching, &tooOld); err != nil {
-		return nil, 0, err
-	}
-	if (in.Kind == "celestia_validator" || in.Kind == "celestia_node") && matching == 0 && tooOld > 0 {
-		return nil, 0, bad("upgrade a matching agent to protocol 8 for Celestia checks")
-	}
-	// A host check measures the one machine its labels select, so it needs a
-	// selector, and that selector must pick out exactly one agent: with several, one
-	// healthy host's OK result could resolve another's breach.
-	if in.Kind == "host" || in.Kind == "docker" {
-		switch {
-		case len(in.AgentSelector) == 0:
-			return nil, 0, bad("this check measures one machine: give agent_selector labels that select it")
-		case matching == 0 && tooOld > 0:
-			return nil, 0, bad(fmt.Sprintf("the agent that matches these labels is too old to read %q (it needs protocol %d, see the agents page for its version); upgrade it", in.Target, checks.MinProtocolFor(in.Kind, in.Target)))
-		case matching != 1:
-			return nil, 0, bad(fmt.Sprintf("agent_selector must select exactly one agent (it selects %d); give each host its own label, for example host=db1", matching))
-		}
-	}
 	cq := 1
 	if matching >= 2 { // never true for a host check: it matches exactly one agent
 		cq = 2
@@ -391,6 +331,76 @@ func (s *Server) saveCheck(ctx context.Context, tx tenancy.TenantTx, in checkIn,
 	return out, http.StatusCreated, nil
 }
 
+func (s *Server) checkAgents(ctx context.Context, tx tenancy.TenantTx, in checkIn, existing string) (int, int, error) {
+	if selectsHosted(in.AgentSelector) {
+		on := map[string]bool{}
+		rows, err := tx.Query(ctx, `SELECT location FROM hosted_enable`)
+		if err != nil {
+			return 0, 0, err
+		}
+		for rows.Next() {
+			var l string
+			if err := rows.Scan(&l); err != nil {
+				rows.Close()
+				return 0, 0, err
+			}
+			on[l] = true
+		}
+		rows.Close()
+		verified := map[string]bool{}
+		drows, err := tx.Query(ctx, `SELECT domain FROM hosted_domain WHERE verified_at IS NOT NULL`)
+		if err != nil {
+			return 0, 0, err
+		}
+		for drows.Next() {
+			var d string
+			if err := drows.Scan(&d); err != nil {
+				drows.Close()
+				return 0, 0, err
+			}
+			verified[d] = true
+		}
+		drows.Close()
+		if why := hostedCheckProblem(in.Kind, in.Target, in.Config, in.IntervalSeconds, in.AgentSelector, on, verified, s.HostedVerify); why != "" {
+			return 0, 0, bad(why)
+		}
+		var have int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM check_def WHERE id IS DISTINCT FROM nullif($1,'')::uuid AND (agent_selector_json ? 'hosted' OR agent_selector_json ? 'hosted_location')`, existing).Scan(&have); err != nil {
+			return 0, 0, err
+		}
+		if have >= s.limits().Checks {
+			return 0, 0, conflict(fmt.Sprintf("an organization can have at most %d checks that run from hosted locations", s.limits().Checks))
+		}
+	}
+	sel, _ := json.Marshal(in.AgentSelector)
+
+	// Only agents new enough to run this kind count; older ones matching the labels
+	// are reported separately so the caller knows an upgrade is needed.
+	var matching, tooOld int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE protocol_minor >= $2), count(*) FILTER (WHERE protocol_minor < $2)
+	    FROM agent WHERE state = 'active' AND labels @> $1::jsonb
+ AND (NOT (labels ? 'hosted') OR $1::jsonb ?| array['hosted','hosted_location'])`, sel, checks.MinProtocolFor(in.Kind, in.Target)).Scan(&matching, &tooOld); err != nil {
+		return 0, 0, err
+	}
+	if (in.Kind == "celestia_validator" || in.Kind == "celestia_node") && matching == 0 && tooOld > 0 {
+		return 0, 0, bad("upgrade a matching agent to protocol 8 for Celestia checks")
+	}
+	// A host check measures the one machine its labels select, so it needs a
+	// selector, and that selector must pick out exactly one agent: with several, one
+	// healthy host's OK result could resolve another's breach.
+	if in.Kind == "host" || in.Kind == "docker" {
+		switch {
+		case len(in.AgentSelector) == 0:
+			return 0, 0, bad("this check measures one machine: give agent_selector labels that select it")
+		case matching == 0 && tooOld > 0:
+			return 0, 0, bad(fmt.Sprintf("the agent that matches these labels is too old to read %q (it needs protocol %d, see the agents page for its version); upgrade it", in.Target, checks.MinProtocolFor(in.Kind, in.Target)))
+		case matching != 1:
+			return 0, 0, bad(fmt.Sprintf("agent_selector must select exactly one agent (it selects %d); give each host its own label, for example host=db1", matching))
+		}
+	}
+	return matching, tooOld, nil
+}
+
 func (s *Server) validateSecrets(kind string, sec *checks.Secrets) error {
 	if sec == nil || sec.Empty() {
 		return nil
@@ -420,35 +430,39 @@ func (s *Server) validateSecrets(kind string, sec *checks.Secrets) error {
 func (s *Server) updateCheck(ctx context.Context, tx tenancy.TenantTx, _ string, r *http.Request) (any, int, error) {
 	id := r.PathValue("id")
 	var in struct {
-		Name            *string         `json:"name"`
-		IntervalSeconds *int            `json:"interval_seconds"`
-		TimeoutSeconds  *int            `json:"timeout_seconds"`
-		Config          map[string]any  `json:"config"`
-		Secrets         *checks.Secrets `json:"secrets"`
-		ClearSecrets    bool            `json:"clear_secrets"`
-		Enabled         *bool           `json:"enabled"`
+		Name            *string           `json:"name"`
+		IntervalSeconds *int              `json:"interval_seconds"`
+		TimeoutSeconds  *int              `json:"timeout_seconds"`
+		Config          map[string]any    `json:"config"`
+		Secrets         *checks.Secrets   `json:"secrets"`
+		ClearSecrets    bool              `json:"clear_secrets"`
+		AgentSelector   map[string]string `json:"agent_selector"`
+		Enabled         *bool             `json:"enabled"`
 	}
 	if err := decodeBody(r, &in); err != nil {
 		return nil, 0, bad("invalid body")
 	}
-	var kind string
-	if err := tx.QueryRow(ctx, `SELECT kind FROM check_def WHERE id = $1::uuid`, id).Scan(&kind); err != nil {
+	var kind, target string
+	var interval int
+	var sel map[string]string
+	var cfg map[string]any
+	if err := tx.QueryRow(ctx, "SELECT kind,target,interval_seconds,agent_selector_json,config_json FROM check_def WHERE id=$1::uuid FOR UPDATE", id).Scan(&kind, &target, &interval, &sel, &cfg); err != nil {
 		return nil, 0, notFound("check not found")
 	}
+	if in.AgentSelector != nil {
+		if kind == "external" {
+			return nil, 0, bad("external checks have no agents")
+		}
+		sel = in.AgentSelector
+	}
+	if in.Config != nil {
+		cfg = in.Config
+	}
+	if in.IntervalSeconds != nil {
+		interval = *in.IntervalSeconds
+	}
 	if checks.IsCustom(kind) {
-		if in.Config != nil || in.Secrets != nil {
-			var target string
-			var selJSON []byte
-			var cur []byte
-			if err := tx.QueryRow(ctx, `SELECT target, agent_selector_json, config_json FROM check_def WHERE id = $1::uuid`, id).Scan(&target, &selJSON, &cur); err != nil {
-				return nil, 0, err
-			}
-			sel := map[string]string{}
-			_ = json.Unmarshal(selJSON, &sel)
-			cfg := in.Config
-			if cfg == nil {
-				_ = json.Unmarshal(cur, &cfg)
-			}
+		if in.Config != nil || in.Secrets != nil || in.AgentSelector != nil {
 			if err := s.validateCustomCheck(ctx, tx, kind, target, cfg, in.Secrets, sel); err != nil {
 				return nil, 0, err
 			}
@@ -466,9 +480,10 @@ func (s *Server) updateCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 	if in.IntervalSeconds != nil && *in.IntervalSeconds < checks.MinInterval(kind) {
 		return nil, 0, bad(fmt.Sprintf("%s checks must run at most every %d seconds", kind, checks.MinInterval(kind)))
 	}
-	cfg := []byte(nil)
-	if in.Config != nil {
-		cfg, _ = json.Marshal(in.Config)
+	if in.AgentSelector != nil || (selectsHosted(sel) && (in.Config != nil || in.IntervalSeconds != nil)) {
+		if _, _, err := s.checkAgents(ctx, tx, checkIn{Kind: kind, Target: target, Config: cfg, IntervalSeconds: interval, AgentSelector: sel}, id); err != nil {
+			return nil, 0, err
+		}
 	}
 	var blob []byte
 	switch {
@@ -483,10 +498,10 @@ func (s *Server) updateCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 	}
 	if _, err := tx.Exec(ctx, `UPDATE check_def SET
 	      name = coalesce($2, name), interval_seconds = coalesce($3, interval_seconds), timeout_seconds = coalesce($4, timeout_seconds),
-	      config_json = coalesce($5::jsonb, config_json),
+	      config_json = coalesce($5::jsonb, config_json), agent_selector_json=coalesce($7::jsonb,agent_selector_json),
 	      secret_enc = CASE WHEN $6::bytea IS NULL THEN secret_enc WHEN length($6::bytea) = 0 THEN NULL ELSE $6::bytea END,
 	      version = version + 1
-	    WHERE id = $1::uuid`, id, in.Name, in.IntervalSeconds, in.TimeoutSeconds, cfg, blob); err != nil {
+	    WHERE id = $1::uuid`, id, in.Name, in.IntervalSeconds, in.TimeoutSeconds, in.Config, blob, in.AgentSelector); err != nil {
 		return nil, 0, bad("could not update check (duplicate name, or timeout must be below the interval)")
 	}
 	if in.Enabled != nil {
@@ -499,6 +514,11 @@ func (s *Server) updateCheck(ctx context.Context, tx tenancy.TenantTx, _ string,
 			}
 		}
 		if err := s.setCheckEnabled(ctx, tx, id, *in.Enabled); err != nil {
+			return nil, 0, err
+		}
+	}
+	if in.AgentSelector != nil {
+		if err := checks.Reconcile(ctx, tx); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -524,9 +544,7 @@ func (s *Server) listChecks(ctx context.Context, tx tenancy.TenantTx, _ string, 
 		}
 		m := map[string]any{"enabled": enabled, "service_id": svc, "id": id, "name": name, "kind": kind, "target": target, "state": state, "confirm_quorum": cq,
 			"interval_seconds": iv, "assigned_agents": n, "timeout_seconds": to, "config": cfg}
-		if kind == "celestia_validator" || kind == "celestia_node" {
-			m["agent_selector"] = selector
-		}
+		m["agent_selector"] = selector
 		// Which credentials are set, by kind and header name. Values are never returned.
 		if len(enc) > 0 {
 			if sec, err := s.Secrets.Open(id, enc); err == nil {

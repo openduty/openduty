@@ -77,6 +77,9 @@ interface Props {
 
 export function CheckForm({ services, existing, onDone, onToken, onCancel }: Props) {
   const cfg = (existing?.config ?? {}) as Record<string, unknown>;
+  const selector = existing?.agent_selector ?? {};
+  const initialRunFrom = selector.hosted_location ? `loc:${selector.hosted_location}` : selector.hosted === "true" ? "hosted" : "own";
+  const initialLabels = initialRunFrom === "own" ? Object.entries(selector).map(([k, v]) => `${k}=${v}`).join(", ") : "";
   const [f, setF] = useState({
     name: existing?.name ?? "", kind: (existing?.kind ?? "http") as Check["kind"], target: existing?.target ?? "",
     service: "", interval: String(existing?.interval_seconds ?? 60),
@@ -98,17 +101,17 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
     tls: cfg.tls === true, requireTls: cfg.require_tls === true,
     hostMetric: (existing?.kind === "host" ? String(existing.target).split(":")[0] : "cpu") as "cpu" | "memory" | "swap" | "disk" | "inodes" | "load" | "load5" | "load15",
     hostPath: existing?.kind === "host" && /^(disk|inodes):/.test(existing.target) ? existing.target.slice(existing.target.indexOf(":") + 1) : "/",
-    maxPercent: cfg.max_percent === undefined ? "" : String(cfg.max_percent), maxPerCpu: cfg.max_per_cpu === undefined ? "" : String(cfg.max_per_cpu), agentLabels: "", runFrom: "own",
+    maxPercent: cfg.max_percent === undefined ? "" : String(cfg.max_percent), maxPerCpu: cfg.max_per_cpu === undefined ? "" : String(cfg.max_per_cpu), agentLabels: initialLabels, runFrom: initialRunFrom,
     service_name: String(cfg.service ?? ""), warnDays: cfg.warn_days === undefined ? "" : String(cfg.warn_days),
     steps: JSON.stringify(Array.isArray(cfg.steps) ? cfg.steps : journeyExample, null, 2),
     expectHeaders: Object.entries((cfg.expect_headers ?? {}) as Record<string, string>).map(([k, v]) => `${k}: ${v}`).join("\n"),
   });
   const { data: customData } = useSWR<{ enabled: boolean; kinds: CustomKind[] }>("/custom-kinds", fetcher);
-  const showAgentLabels = ["docker", "udp", "mqtt"].includes(f.kind) || (f.runFrom === "own" && ["celestia_node", "celestia_validator"].includes(f.kind));
+  const showAgentLabels = f.runFrom === "own" && f.kind !== "external" && !f.kind.startsWith("custom:") && (f.kind !== "host" || !!existing);
   const customKind = f.kind.startsWith("custom:") ? customData?.kinds.find((k) => `custom:${k.name}` === f.kind) : undefined;
   const [custom, setCustom] = useState(() => initialCustom(cfg));
   const [customSecretVals, setCustomSecretVals] = useState<Record<string, string>>({});
-  const { data: hostedData } = useSWR<HostedLocations>(existing ? null : "/hosted/locations", fetcher);
+  const { data: hostedData } = useSWR<HostedLocations>("/hosted/locations", fetcher);
   const { data: agentList } = useSWR<{ agents: Agent[] }>(!existing && f.kind === "host" ? "/agents" : null, fetcher);
   const oldAgent = f.kind === "host" && !existing ? tooOldFor(f.hostMetric, parseLabels(f.agentLabels), agentList?.agents ?? []) : "";
   const hostedOn = (hostedData?.locations ?? []).filter((l) => l.enabled);
@@ -258,39 +261,34 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       }
       const body: Record<string, unknown> = { name: f.name, interval_seconds: Number(f.interval), config };
       if (Object.keys(secrets).length) body.secrets = secrets;
+      if (f.kind !== "external" && (!existing || f.runFrom !== initialRunFrom || f.agentLabels !== initialLabels)) {
+        if (f.runFrom === "hosted") {
+          body.agent_selector = { hosted: "true" };
+        } else if (f.runFrom.startsWith("loc:")) {
+          body.agent_selector = { hosted_location: f.runFrom.slice(4) };
+        } else {
+          const sel: Record<string, string> = {};
+          for (const part of f.agentLabels.split(",").map((s) => s.trim()).filter(Boolean)) {
+            const i = part.indexOf("=");
+            if (i < 1 || i === part.length - 1) throw new Error(`Label "${part}" should look like key=value`);
+            sel[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+          }
+          if (f.kind === "host" && !Object.keys(sel).length) throw new Error("Give the label that identifies the machine, for example host=db1");
+          body.agent_selector = sel;
+        }
+      }
       if (existing) {
         if (clearCreds) body.clear_secrets = true;
         await api("PATCH", `/checks/${existing.id}`, body);
       } else {
         let target = f.target;
-        const extra: Record<string, unknown> = {};
         if (f.kind === "host") {
           const withPath = f.hostMetric === "disk" || f.hostMetric === "inodes";
           if (withPath && !f.hostPath.startsWith("/")) throw new Error("The path must be absolute, like /var/lib");
           if (oldAgent) throw new Error(oldAgent);
           target = withPath ? `${f.hostMetric}:${f.hostPath}` : f.hostMetric;
-          const sel: Record<string, string> = {};
-          for (const part of f.agentLabels.split(",").map((s) => s.trim()).filter(Boolean)) {
-            const i = part.indexOf("=");
-            if (i < 1 || i === part.length - 1) throw new Error(`Label "${part}" should look like key=value`);
-            sel[part.slice(0, i).trim()] = part.slice(i + 1).trim();
-          }
-          if (Object.keys(sel).length === 0) throw new Error("Give the label that identifies the machine, for example host=db1");
-          extra.agent_selector = sel;
-        } else if (customKind || showAgentLabels) {
-          const sel: Record<string, string> = {};
-          for (const part of f.agentLabels.split(",").map((s) => s.trim()).filter(Boolean)) {
-            const i = part.indexOf("=");
-            if (i < 1 || i === part.length - 1) throw new Error(`Label "${part}" should look like key=value`);
-            sel[part.slice(0, i).trim()] = part.slice(i + 1).trim();
-          }
-          extra.agent_selector = sel;
-        } else if (f.runFrom === "hosted") {
-          extra.agent_selector = { hosted: "true" };
-        } else if (f.runFrom.startsWith("loc:")) {
-          extra.agent_selector = { hosted_location: f.runFrom.slice(4) };
         }
-        const made = await api<{ result_token?: string; result_url?: string }>("POST", "/checks", { ...body, ...extra, kind: f.kind, target, service_id: f.service || services[0]?.id });
+        const made = await api<{ result_token?: string; result_url?: string }>("POST", "/checks", { ...body, kind: f.kind, target, service_id: f.service || services[0]?.id });
         if (made.result_token && onToken) {
           onToken({ check: f.name, token: made.result_token, url: made.result_url ?? "" });
           return;
@@ -340,15 +338,16 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
         {(id) => <Input id={id} required={f.kind !== "external"} disabled={!!existing} placeholder={customKind ? customKind.target_placeholder : placeholder[f.kind as BuiltinKind]} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />}
       </Field>
       )}
-      {!existing && showAgentLabels && (
+      {showAgentLabels && (
         <Field label="Agent labels" hint={f.kind === "docker" ? "Select exactly one agent." : "Optional. Separate labels with commas."}>{(id) => <Input id={id} required={f.kind === "docker"} placeholder="host=db1" value={f.agentLabels} onChange={(e) => setF({ ...f, agentLabels: e.target.value })} />}</Field>
       )}
-      {!existing && !["docker", "udp", "mqtt"].includes(f.kind) && f.kind !== "host" && f.kind !== "libp2p" && f.kind !== "external" && !f.kind.startsWith("custom:") && hostedData && hostedData.locations.length > 0 && (
-        <Field label="Run from" hint={f.kind === "celestia_validator" ? "Select agents that support Celestia. Hosted validators use public mainnet data." : f.runFrom === "own" ? "Your own agents, or any agent that can reach the target." : "Shared locations only reach public addresses you have verified, at most once a minute. Turn locations on and verify domains from the Agents page."}>
+      {!["docker", "udp", "mqtt"].includes(f.kind) && f.kind !== "host" && f.kind !== "libp2p" && f.kind !== "external" && !f.kind.startsWith("custom:") && hostedData && hostedData.locations.length > 0 && (
+        <Field label="Run from" hint={!hostedOn.length ? "Enable hosted locations on the Agents page to use them here." : f.kind === "celestia_validator" ? "Select agents that support Celestia. Hosted validators use public mainnet data." : f.runFrom === "own" ? "Your own agents, or any agent that can reach the target." : "Shared locations only reach public addresses you have verified, at most once a minute. Turn locations on and verify domains from the Agents page."}>
           {(id) => (
             <Select id={id} value={f.runFrom} onChange={(e) => setF({ ...f, runFrom: e.target.value })}>
               <option value="own">My own agents</option>
-              {hostedOn.length > 1 && <option value="hosted">All my hosted locations ({hostedOn.length})</option>}
+              {(hostedOn.length > 0 || f.runFrom === "hosted") && <option value="hosted">All my hosted locations ({hostedOn.length})</option>}
+              {f.runFrom.startsWith("loc:") && !hostedOn.some((l) => f.runFrom === `loc:${l.slug}`) && <option disabled value={f.runFrom}>{f.runFrom.slice(4)} (disabled)</option>}
               {hostedOn.map((l) => <option key={l.slug} value={`loc:${l.slug}`}>Hosted: {l.name}</option>)}
             </Select>
           )}
@@ -422,7 +421,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
 
       {customKind && (
         <CustomFields kind={customKind} values={custom} onChange={setCustom} secretValues={customSecretVals} onSecretChange={setCustomSecretVals}
-          labels={existing ? undefined : f.agentLabels} onLabels={(v) => setF({ ...f, agentLabels: v })} hasSecrets={!!existing?.secrets?.var_names?.length} />
+          labels={f.agentLabels} onLabels={(v) => setF({ ...f, agentLabels: v })} hasSecrets={!!existing?.secrets?.var_names?.length} />
       )}
       {journey && (
         <>
