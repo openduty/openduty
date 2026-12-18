@@ -68,6 +68,8 @@ Ingest also accepts [OTLP/HTTP traces and metrics](guides/otlp.md), native alert
 (`POST /api/v1/alertmanager`), GitHub Actions failures (`POST /webhooks/github`) and
 heartbeat pings (`GET /ping/<token>`; see [guides/heartbeats.md](guides/heartbeats.md)).
 
+Inspect sample alerts in a [temporary webhook inbox](guides/webhook-inboxes.md) without paging responders.
+
 [Schedule GitHub Actions workflows](guides/workflow-schedules.md) from Heartbeats and alert on missed starts, overruns and failures.
 
 ## Running more than one replica (Tier 3)

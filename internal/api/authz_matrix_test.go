@@ -15,6 +15,11 @@ import (
 // Routes that are meant to answer without a login (or carry their own credential in the URL, body or a signature).
 // Anything not on this list must refuse a caller with no credentials.
 var openRoutes = map[string]string{
+	"POST " + inboxPath:                      "rate-limited temporary inbox",
+	"OPTIONS " + inboxPath:                   "browser preflight",
+	"OPTIONS " + inboxPath + "/{id}":         "browser preflight",
+	"OPTIONS " + inboxPath + "/{id}/{write}": "browser preflight",
+
 	"POST /api/v1/public/{org}/broadcast-subscriptions/{id}": "pinned announcement signature",
 
 	"GET /api/v1/public/{org}/broadcasts":             "public announcements",
@@ -107,6 +112,7 @@ func TestEveryRouteRefusesACallerWithNoCredentials(t *testing.T) {
 // A viewer may change things about themselves (their own contact methods, sessions, devices) and nothing else.
 // These routes act on the caller's own account, so a viewer succeeding on them is expected.
 var viewerMayWrite = map[string]bool{
+	"POST " + inboxPath:                 true,
 	"POST /api/v1/auth/logout":          true,
 	"POST /api/v1/auth/login":           true,
 	"POST /api/v1/auth/invite":          true,
@@ -255,6 +261,12 @@ func TestAnAutomationTokenReachesOnlyItsListedRoutes(t *testing.T) {
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
 			tried++
+			if strings.HasPrefix(p, inboxPath+"/") {
+				if resp.StatusCode != http.StatusNotFound {
+					t.Errorf("automation token got %d from %s, want 404", resp.StatusCode, r)
+				}
+				continue
+			}
 			// 403 from the session routes; 401 from routes with their own credential, which do not accept this one.
 			if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
 				t.Errorf("automation token got %d (want 403 or 401) from %s: %s", resp.StatusCode, r, b)

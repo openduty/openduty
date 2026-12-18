@@ -142,6 +142,7 @@ func (s *Server) log() *slog.Logger {
 func (s *Server) Handler() http.Handler {
 	std := http.NewServeMux()
 	mux := &routeMux{ServeMux: std}
+	s.inboxRoutes(mux)
 	// Ingest
 	mux.HandleFunc("POST /v2/enqueue", s.handleEnqueue)
 	mux.HandleFunc("POST /v1/traces", s.handleOTLP)
