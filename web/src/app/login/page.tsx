@@ -117,7 +117,7 @@ function LoginForm() {
         <div>
           <p aria-hidden className="font-mono text-3xl font-black tracking-tight text-brand-600 dark:text-brand-500">OPENDUTY</p>
           <h1 className="mt-2 text-sm text-slate-500 dark:text-slate-400">{challenge ? "Two-factor authentication" : "Sign in to continue"}</h1>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Self-hosted on-call and incident paging.</p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">On-call and incident paging.</p>
         </div>
         {notice && <p role="alert" className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">{notice}</p>}
         {err !== null && <ErrorNote error={err} />}
