@@ -16,17 +16,20 @@ const sensitive = /(auth|token|secret|key|password|cookie|session|credential)/i;
 type BuiltinKind = Exclude<Check["kind"], `custom:${string}`>;
 const aiKinds = { langfuse: "Langfuse", helicone: "Helicone", llm: "Synthetic LLM" };
 const placeholder: Record<BuiltinKind, string> = {
+  status_feed: "https://www.githubstatus.com/history.atom",
   langfuse: "https://cloud.langfuse.com", helicone: "https://api.helicone.ai", llm: "https://api.openai.com/v1",
   celestia_validator: "celestiavalcons1…", celestia_node: "http://127.0.0.1:26657",
   http: "https://example.com/health", tcp: "db.example.com:5432", docker: "web-1", udp: "echo.internal:7", mqtt: "broker.internal:1883", tls: "example.com:443", dns: "example.com",
   icmp: "db.internal", host: "cpu", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com", libp2p: "bootstrap.example.org", journey: "https://shop.example.com", external: "nightly backup job (optional note)",
 };
 const kindLabels: Record<Exclude<BuiltinKind, keyof typeof aiKinds>, string> = {
+  status_feed: "Vendor status (RSS / Atom)",
   celestia_validator: "Celestia · Validator signing", celestia_node: "Celestia · Consensus node",
   http: "HTTP(S)", tcp: "TCP", docker: "Docker container", udp: "UDP", mqtt: "MQTT", tls: "TLS certificate", dns: "DNS", icmp: "Ping (ICMP)", smtp: "SMTP mail server", grpc: "gRPC health",
   postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry", host: "Host usage", libp2p: "libp2p peers", journey: "Multi-step HTTP journey (login, then more)", external: "Pushed result (script, cron job, function)",
 };
 const kindHelp: Partial<Record<BuiltinKind, string>> = {
+  status_feed: "Public HTTPS incident feed. Requires agent protocol 10 or later.",
   celestia_validator: "Mainnet consensus address (celestiavalcons or 40 hex digits). Use an agent on protocol 8 or later. Never paste a private key.",
   celestia_node: "Mainnet consensus RPC origin. Use your own agent for private nodes. Checks head age, sync state and lag against a public reference.",
   icmp: "A hostname or IP, with no port. Needs the agent host to allow unprivileged ping; the agent never uses raw sockets.",
@@ -46,6 +49,7 @@ const kindHelp: Partial<Record<BuiltinKind, string>> = {
 // Config keys each kind's fields own. Anything else already stored on a check
 // (for example a DNS baseline) is preserved when the check is edited.
 const managedKeys: Record<string, string[]> = {
+  status_feed: ["title_contains"],
   http: ["method", "expect_status", "keyword", "keyword_absent", "json_path", "json_equals", "json_min", "json_max", "body_regex", "max_response_ms", "max_ttfb_ms", "min_body_bytes", "min_kbps", "expect_headers", "follow_redirects", "headers"],
   tls: ["pin_txt", "warn_days"],
   icmp: ["count", "max_loss_percent", "max_rtt_ms"],
@@ -147,6 +151,10 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
       if (!Number.isInteger(n) || n < lo || n > hi) throw new Error(`${label} must be a whole number from ${lo} to ${hi}`);
       return n;
     };
+    if (f.kind === "status_feed") {
+      const title = String(data.get("title_contains") ?? "").trim();
+      if (title) config.title_contains = title;
+    }
     if (ai) {
       const url = URL.canParse(f.target) ? new URL(f.target) : null;
       if (!url || url.protocol !== "https:" || !/^https:\/\//i.test(f.target) || url.username || url.password || /[?#]/.test(f.target))
@@ -370,12 +378,12 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
             setCred({ user: "", pass: "", token: "" });
             setMetric("cost_usd");
           }
-          setF({ ...f, kind, ...(reset && { target: "", runFrom: "own" }), interval: kind === "domain" ? "86400" : f.kind === "domain" ? "60" : f.interval });
+          setF({ ...f, kind, ...(reset && { target: "", runFrom: "own" }), interval: kind === "domain" ? "86400" : kind === "status_feed" ? "300" : f.kind === "domain" ? "60" : f.interval });
         }}>
           {Object.entries(kindLabels).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
           <optgroup label="AI monitoring">{Object.entries(aiKinds).map(([k, label]) => <option key={k} value={k}>{label}</option>)}</optgroup>
           {((customData?.kinds.length ?? 0) > 0 || customKind || (existing && f.kind.startsWith("custom:"))) && <optgroup label="From custom agents">{(customData?.kinds ?? []).map((k) => <option key={k.name} value={`custom:${k.name}`}>{k.title}</option>)}{existing && f.kind.startsWith("custom:") && !customKind && <option value={f.kind}>{f.kind}</option>}</optgroup>}</Select>}</Field>
-        <Field label={f.kind === "external" ? "Expect a result every (seconds)" : "Every (seconds)"}>{(id) => <Input id={id} type="number" min={f.kind === "domain" ? 3600 : f.kind === "external" ? 30 : 10} value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })} />}</Field>
+        <Field label={f.kind === "external" ? "Expect a result every (seconds)" : "Every (seconds)"}>{(id) => <Input id={id} type="number" min={f.kind === "domain" ? 3600 : f.kind === "status_feed" ? 60 : f.kind === "external" ? 30 : 10} value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })} />}</Field>
       </div>
       {f.kind === "host" && !existing ? (
         <div className="space-y-3">
@@ -411,6 +419,11 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
         <Field label="Service" hint="Incidents from this check open on this service.">{(id) => <Select id={id} value={f.service || services[0]?.id || ""} onChange={(e) => setF({ ...f, service: e.target.value })}>{services.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>}</Field>
       )}
 
+      {f.kind === "status_feed" && (
+        <Field label="Title contains (optional)" hint="Matches incident titles regardless of case. Use a dedicated vendor service and select it under Depends on for downstream services. Failed polls appear in history without changing incident state.">
+          {(id) => <Input id={id} name="title_contains" maxLength={200} defaultValue={String(cfg.title_contains ?? "")} />}
+        </Field>
+      )}
       {ai && (
         <fieldset key={f.kind} className="space-y-3">
           <legend className="text-sm font-medium">Private agents only</legend>

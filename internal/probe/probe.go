@@ -61,6 +61,8 @@ func Run(ctx context.Context, s Spec) Result {
 		r = runAI(ctx, s, publicTransport(s), time.Now().UTC())
 	case "celestia_validator", "celestia_node":
 		r = runCelestia(ctx, s)
+	case "status_feed":
+		r = runStatusFeed(ctx, s)
 	case "http":
 		r = runHTTP(ctx, s)
 	case "docker":

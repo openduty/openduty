@@ -20,7 +20,7 @@ import (
 )
 
 // ProtocolMinor is the protocol revision spoken by this example.
-const ProtocolMinor = 9
+const ProtocolMinor = 10
 
 // Kind is what this agent declares. The target is a host:port; the options say which text the first line the server
 // sends must contain. A secret named "token" is optional: when the check carries one, it is sent as "AUTH <token>"

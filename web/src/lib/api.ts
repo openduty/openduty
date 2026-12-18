@@ -318,7 +318,7 @@ export interface Check {
   agent_selector?: Record<string, string>;
   id: string;
   name: string;
-  kind: "langfuse" | "helicone" | "llm" | "celestia_node" | "celestia_validator" | "http" | "docker" | "mqtt" | "udp" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host" | "libp2p" | "journey" | "external" | `custom:${string}`;
+  kind: "status_feed" | "langfuse" | "helicone" | "llm" | "celestia_node" | "celestia_validator" | "http" | "docker" | "mqtt" | "udp" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host" | "libp2p" | "journey" | "external" | `custom:${string}`;
   target: string;
   state: string;
   confirm_quorum: number;

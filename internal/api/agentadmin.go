@@ -146,6 +146,11 @@ func validateTarget(kind, target string) error {
 		return err
 	case "celestia_node":
 		return check.CelestiaNode(target)
+	case "status_feed":
+		u, err := url.Parse(target)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(target, "?#") {
+			return fmt.Errorf("use a public HTTPS feed URL without credentials, query or fragment")
+		}
 	case "http", "journey":
 		u, err := url.Parse(target)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -383,6 +388,9 @@ func (s *Server) checkAgents(ctx context.Context, tx tenancy.TenantTx, in checkI
 	    FROM agent WHERE state = 'active' AND labels @> $1::jsonb
  AND (NOT (labels ? 'hosted') OR $1::jsonb ?| array['hosted','hosted_location'])`, sel, checks.MinProtocolFor(in.Kind, in.Target)).Scan(&matching, &tooOld); err != nil {
 		return 0, 0, err
+	}
+	if in.Kind == "status_feed" && matching == 0 && tooOld > 0 {
+		return 0, 0, bad("upgrade a matching agent to protocol 10 for vendor status feeds")
 	}
 	if check.IsAI(in.Kind) && matching == 0 && tooOld > 0 {
 		return 0, 0, bad("upgrade a matching private agent to protocol 9 for AI checks")

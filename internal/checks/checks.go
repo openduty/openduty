@@ -168,17 +168,21 @@ func IngestBatch(ctx context.Context, tx tenancy.TenantTx, ag AgentInfo, b Batch
 		return st, nil
 	}
 	// Only checks assigned to this agent are accepted.
-	rows, err := tx.Query(ctx, `SELECT c.id::text, c.interval_seconds FROM agent_assignment x JOIN check_def c ON c.id = x.check_id WHERE x.agent_id = $1::uuid`, ag.ID)
+	rows, err := tx.Query(ctx, `SELECT c.id::text, c.interval_seconds, c.kind FROM agent_assignment x JOIN check_def c ON c.id = x.check_id WHERE x.agent_id = $1::uuid`, ag.ID)
 	if err != nil {
 		return st, err
 	}
+	feeds := map[string]bool{}
 	interval := map[string]int{}
 	for rows.Next() {
-		var id string
+		var id, kind string
 		var iv int
-		if err := rows.Scan(&id, &iv); err != nil {
+		if err := rows.Scan(&id, &iv, &kind); err != nil {
 			rows.Close()
 			return st, err
+		}
+		if kind == "status_feed" {
+			feeds[id] = true
 		}
 		interval[id] = iv
 	}
@@ -259,6 +263,15 @@ func IngestBatch(ctx context.Context, tx tenancy.TenantTx, ag AgentInfo, b Batch
 		for _, r := range ins {
 			if r.replayed {
 				continue
+			}
+			// A broken feed belongs in history but must never hold downstream pages.
+			if feeds[r.check] && !r.ok {
+				var status struct {
+					Incident bool `json:"vendor_incident"`
+				}
+				if json.Unmarshal([]byte(r.detail), &status) != nil || !status.Incident {
+					continue
+				}
 			}
 			if cur, ok := newest[r.check]; !ok || r.ts.After(cur.ts) {
 				newest[r.check] = r

@@ -15,6 +15,7 @@ saying so, and a TCP check against a port you care about is the alternative.
 
 | Kind | Target | What it proves |
 |---|---|---|
+| `status_feed` | HTTPS RSS or Atom URL | Detects [active vendor incidents](#vendor-status-feeds) and supports upstream dependency holds. |
 | `udp` | `host:port` | Sends `payload` (1–1400 bytes of text) and waits for a datagram from that peer. Optional `expect` requires an exact text reply (up to 4096 bytes). Silence fails. |
 | `mqtt` | `host:port` | Sends an anonymous MQTT 3.1.1 CONNECT with a fresh client ID and requires an accepted CONNACK. Set `tls: true` for TLS and optionally override `server_name`. A broker requiring credentials will fail this check. |
 | `docker` | container name or ID | Requires one agent selected by labels. The container must be running, neither paused nor restarting, and healthy if a health check exists. |
@@ -244,4 +245,19 @@ A `libp2p` check takes a hostname (turned into `/dnsaddr/<hostname>`), a `/dnsad
 
 Limits: only TCP (with Noise and yamux) is dialled. A peer that publishes only QUIC, WebTransport or websocket addresses is shown as *unsupported*, not down, and does not count for or against `min_up`; if no peer in the list can be dialled, the check fails rather than passing vacuously. There is no baseline comparison of the peer count over time: use `min_peers`. Run the check from agents in more than one region to separate a peer that is down from a path that is broken.
 
-The current agent protocol is minor 9. Core accepts agents up to two minors behind and warns at 7. Upgrade agents on minor 6 or earlier before upgrading core. Docker, UDP and MQTT need minor 7, Celestia needs 8 and [AI checks](ai-checks.md) need 9. Minor 6 introduced [custom agents](custom-agents.md).
+The current agent protocol is minor 10. Core accepts agents up to two minors behind and warns at 8. Upgrade agents on minor 7 or earlier before upgrading core. Docker, UDP and MQTT need minor 7, Celestia needs 8 and [AI checks](ai-checks.md) need 9. Vendor feeds need 10. Minor 6 introduced [custom agents](custom-agents.md).
+
+
+## Vendor status feeds
+
+1. Create a dedicated upstream service such as GitHub Actions. Enable automatic resolution and choose who should receive the vendor incident.
+2. In Checks, select **Vendor status (RSS / Atom)** and assign it to that service. Use an agent on protocol 10 or later. If hosted locations require domain verification, use a private agent for third-party feeds.
+3. In Services, edit each affected application and select the vendor under **Depends on**. Set the longest hold you can tolerate. An open upstream incident holds new downstream failures. OpenDuty pages for persistent failures on release or when the hold expires. Existing pages stay active.
+
+Try `https://www.githubstatus.com/history.atom`, `https://www.cloudflarestatus.com/history.rss` or a regional feed such as `https://status.aws.amazon.com/rss/ec2-us-east-1.rss`. Poll every 300 seconds to start (minimum 60). Use a direct HTTPS URL without credentials, query parameters or redirects. Responses are limited to 2 MiB.
+
+The optional `config.title_contains` filter matches a case-insensitive substring in the incident title. A filter such as `Actions` misses generic titles like “Incident with GitHub Services”. Prefer a dedicated feed where available.
+
+Statuspage feeds use the first bold status in each item's latest update. Investigating, identified and monitoring count as active. Resolutions and scheduled maintenance do not. RPC feeds can also use title prefixes such as `[Investigating]` and `[Resolved]`. Use feeds that update each entry in place. Separate updates in new entries cannot cancel older active entries. AWS disruption, degradation and impact notices count for 24 hours from publication, so long incidents may age out and earlier recovery may take time to appear.
+
+The check aggregates all matching entries. A valid empty feed or no matching entries counts as healthy. A failed poll, malformed feed or unrecognized matching status without a known active incident records a failure in history without voting on incident state. Monitor feed reachability separately if you need alerts for polling failures.

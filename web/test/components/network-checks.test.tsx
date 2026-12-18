@@ -13,6 +13,7 @@ afterEach(() => {
 });
 
 it.each([
+  ["status_feed", "https://example.org/history.atom", { title_contains: "Actions" }],
   ["udp", "echo:7", { payload: "ping", expect: "pong" }],
   ["mqtt", "broker:8883", { tls: true }],
   ["celestia_node", "http://localhost:26657", { max_lag: 15, max_age_seconds: 60 }],
@@ -24,6 +25,7 @@ it.each([
   await u.selectOptions(screen.getByLabelText("Type"), kind);
   await u.type(screen.getByLabelText("Target"), target);
   await u.type(screen.getByLabelText("Agent labels"), "host=db1");
+  if (kind === "status_feed") await u.type(screen.getByLabelText("Title contains (optional)"), "Actions");
   if (kind === "udp") {
     await u.type(screen.getByLabelText("Request text"), "ping");
     await u.type(screen.getByLabelText("Exact reply (optional)"), "pong");

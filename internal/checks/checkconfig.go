@@ -14,6 +14,7 @@ import (
 // unknown key is rejected rather than silently ignored, so a typo like
 // "keywrod" cannot leave a check passing without the assertion you meant.
 var allowedConfig = map[string][]string{
+	"status_feed":        {"title_contains"},
 	"langfuse":           {"metric", "threshold", "window_minutes", "min_spend_usd"},
 	"helicone":           {"metric", "threshold", "window_minutes", "min_spend_usd"},
 	"llm":                {"model", "prompt", "expect_contains"},
@@ -46,11 +47,11 @@ const MaxMinBodyBytes = 64 << 20
 const MinRateBytes = 64 << 10
 
 // Kinds lists every check kind, in the order the UI offers them.
-var Kinds = []string{"celestia_node", "celestia_validator", "http", "tcp", "docker", "udp", "mqtt", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain", "host", "libp2p", "journey", "langfuse", "helicone", "llm", "external"}
+var Kinds = []string{"status_feed", "celestia_node", "celestia_validator", "http", "tcp", "docker", "udp", "mqtt", "tls", "dns", "icmp", "smtp", "grpc", "postgres", "redis", "domain", "host", "libp2p", "journey", "langfuse", "helicone", "llm", "external"}
 
 // kindMinProtocol is the agent protocol minor each newer kind first appeared in.
 // Kinds not listed predate versioning and any agent core accepts can run them.
-var kindMinProtocol = map[string]int{"langfuse": 9, "helicone": 9, "llm": 9, "celestia_validator": 8, "celestia_node": 8, "icmp": 2, "smtp": 2, "grpc": 2, "postgres": 2, "redis": 2, "domain": 2, "host": 2, "libp2p": 3, "journey": 4, "docker": 7, "mqtt": 7, "udp": 7}
+var kindMinProtocol = map[string]int{"status_feed": 10, "langfuse": 9, "helicone": 9, "llm": 9, "celestia_validator": 8, "celestia_node": 8, "icmp": 2, "smtp": 2, "grpc": 2, "postgres": 2, "redis": 2, "domain": 2, "host": 2, "libp2p": 3, "journey": 4, "docker": 7, "mqtt": 7, "udp": 7}
 
 // Host targets that older agents do not know. The load targets arrived after protocol 3 and swap and inodes after 4, with
 // no bump of their own, so the agent protocol is what tells core whether an agent can read them.
@@ -111,6 +112,9 @@ var minProtocolSQL = func() string {
 // MinInterval is the shortest allowed interval, in seconds. Domain expiry is
 // read from a public registry service, so it is limited to hourly.
 func MinInterval(kind string) int {
+	if kind == "status_feed" {
+		return 60
+	}
 	if kind == "domain" {
 		return 3600
 	}
@@ -146,6 +150,9 @@ func ValidateConfig(kind string, cfg map[string]any) error {
 			}
 		}
 		return nil
+	}
+	if kind == "status_feed" {
+		return str("title_contains", 200)
 	}
 	boolean := func(k string) error {
 		if v, ok := cfg[k]; ok {
