@@ -47,32 +47,40 @@ type server struct {
 	}
 	location, token string
 	run             func(context.Context, job) outcome
-	mu              sync.Mutex
-	reset           time.Time
-	active, total   int
-	targets         map[string]int
+	limits
+}
+
+type limits struct {
+	clients       map[string]int
+	mu            sync.Mutex
+	reset         time.Time
+	active, total int
+	targets       map[string]int
 }
 
 // Bound the number of keys as well as running checks. A busy location rejects
 // work immediately so that the coordinator can return a partial result.
-func (s *server) acquire(host string) bool {
+func (s *limits) acquire(host string) bool { return s.reserve(host, "", 1, 4) }
+func (s *limits) reserve(host, client string, n, capacity int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
 	if !now.Before(s.reset) {
+		s.clients = make(map[string]int)
 		s.targets = make(map[string]int)
 		s.reset = now.Add(time.Minute)
 		s.total = 0
 	}
-	if s.active >= 4 || s.total >= 60 || s.targets[host] >= 10 {
+	if s.active+n > capacity || s.total+n > 60 || s.targets[host]+n > 10 || (client != "" && s.clients[client]+n > 15) {
 		return false
 	}
-	s.total++
-	s.active++
-	s.targets[host]++
+	s.total += n
+	s.active += n
+	s.targets[host] += n
+	s.clients[client] += n
 	return true
 }
-func (s *server) release() { s.mu.Lock(); s.active--; s.mu.Unlock() }
+func (s *limits) release() { s.mu.Lock(); s.active--; s.mu.Unlock() }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -166,26 +174,39 @@ func main() {
 		return
 	}
 	token := os.Getenv("OPENDUTY_PROBE_TOKEN")
-	if !locationID.MatchString(*location) || len(token) < 32 || strings.ContainsAny(token, " \r\n\t") {
-		log.Fatal("set OPENDUTY_PROBE_LOCATION and a random OPENDUTY_PROBE_TOKEN (at least 32 characters)")
-	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	destinations := map[string]string{}
-	if raw := os.Getenv("OPENDUTY_PROBE_DESTINATIONS"); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &destinations); err != nil {
-			log.Fatal("invalid OPENDUTY_PROBE_DESTINATIONS")
+	var handler http.Handler
+	if cfg := os.Getenv("OPENDUTY_PROBE_COORDINATOR"); cfg != "" {
+		c, err := newCoordinator(cfg)
+		if err != nil || token != "" {
+			log.Fatal("invalid coordinator configuration or worker token set")
 		}
-		for host, addr := range destinations {
-			j := job{Site: host, Tool: "tcp"}
-			ip := net.ParseIP(addr)
-			if j.problem() != "" || j.Site != host || !publicnet.IsPublic(ip) || ip.String() != addr {
-				log.Fatal("expected canonical public hostname and IP in OPENDUTY_PROBE_DESTINATIONS")
+		c.refresh(ctx)
+		go c.poll(ctx)
+		handler = c
+	} else {
+		if !locationID.MatchString(*location) || !validToken(token) {
+			log.Fatal("set OPENDUTY_PROBE_LOCATION and a random OPENDUTY_PROBE_TOKEN (at least 32 characters)")
+		}
+		destinations := map[string]string{}
+		if raw := os.Getenv("OPENDUTY_PROBE_DESTINATIONS"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &destinations); err != nil {
+				log.Fatal("invalid OPENDUTY_PROBE_DESTINATIONS")
+			}
+			for host, addr := range destinations {
+				j := job{Site: host, Tool: "tcp"}
+				ip := net.ParseIP(addr)
+				if j.problem() != "" || j.Site != host || !publicnet.IsPublic(ip) || ip.String() != addr {
+					log.Fatal("expected canonical public hostname and IP in OPENDUTY_PROBE_DESTINATIONS")
+				}
 			}
 		}
+		handler = &server{location: *location, token: token, run: measure, destinations: destinations, resolver: net.DefaultResolver}
 	}
 	srv := &http.Server{
-		Addr: net.JoinHostPort("127.0.0.1", fmt.Sprint(*port)), Handler: &server{location: *location, token: token, run: measure, destinations: destinations, resolver: net.DefaultResolver},
+		Addr: net.JoinHostPort("127.0.0.1", fmt.Sprint(*port)), Handler: handler,
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192,
 	}
 	done := make(chan struct{})
@@ -204,3 +225,5 @@ func main() {
 	}
 	<-done
 }
+
+func validToken(token string) bool { return len(token) >= 32 && !strings.ContainsAny(token, " \r\n\t") }
