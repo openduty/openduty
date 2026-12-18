@@ -10,6 +10,16 @@ import (
 )
 
 func CelestiaAddress(target string) (string, string, error) {
+	return ValidatorAddress("celestia_validator", target)
+}
+
+func ValidatorAddress(kind, target string) (string, string, error) {
+	hrp := "celestiavalcons"
+	if kind == "cosmos_validator" {
+		hrp = "cosmosvalcons"
+	} else if kind != "celestia_validator" {
+		return "", "", fmt.Errorf("unsupported validator network")
+	}
 	if len(target) > 90 {
 		return "", "", fmt.Errorf("consensus address too long")
 	}
@@ -17,14 +27,14 @@ func CelestiaAddress(target string) (string, string, error) {
 	if err != nil {
 		var prefix string
 		prefix, b, err = bech32.DecodeToBase256(target)
-		if prefix != "celestiavalcons" {
+		if prefix != hrp {
 			b = nil
 		}
 	}
 	if err != nil || len(b) != 20 {
-		return "", "", fmt.Errorf("use a 40-digit consensus hex address or celestiavalcons address")
+		return "", "", fmt.Errorf("use a 40-digit consensus hex address or %s address", hrp)
 	}
-	addr, err := bech32.EncodeFromBase256("celestiavalcons", b)
+	addr, err := bech32.EncodeFromBase256(hrp, b)
 	return strings.ToUpper(hex.EncodeToString(b)), addr, err
 }
 

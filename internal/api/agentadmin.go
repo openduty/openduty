@@ -22,6 +22,7 @@ import (
 )
 
 func (s *Server) agentRoutes(mux *routeMux) {
+	mux.HandleFunc("GET /api/v1/public/validator", s.validatorLookup)
 	mux.HandleFunc("GET /api/v1/agents", s.with(tenancy.ActionRead, s.listAgents))
 	mux.HandleFunc("POST /api/v1/agents/enrolments", s.with(tenancy.ActionManage, s.createEnrolment))
 	mux.HandleFunc("POST /api/v1/agents/{id}/revoke", s.with(tenancy.ActionManage, s.revokeAgent))
@@ -141,8 +142,8 @@ func validateTarget(kind, target string) error {
 	switch kind {
 	case "langfuse", "helicone", "llm":
 		return check.AITarget(target)
-	case "celestia_validator":
-		_, _, err := check.CelestiaAddress(target)
+	case "celestia_validator", "cosmos_validator":
+		_, _, err := check.ValidatorAddress(kind, target)
 		return err
 	case "celestia_node":
 		return check.CelestiaNode(target)
@@ -388,6 +389,9 @@ func (s *Server) checkAgents(ctx context.Context, tx tenancy.TenantTx, in checkI
 	    FROM agent WHERE state = 'active' AND labels @> $1::jsonb
  AND (NOT (labels ? 'hosted') OR $1::jsonb ?| array['hosted','hosted_location'])`, sel, checks.MinProtocolFor(in.Kind, in.Target)).Scan(&matching, &tooOld); err != nil {
 		return 0, 0, err
+	}
+	if in.Kind == "cosmos_validator" && matching == 0 && tooOld > 0 {
+		return 0, 0, bad("upgrade a matching agent to protocol 11 for Cosmos Hub")
 	}
 	if in.Kind == "status_feed" && matching == 0 && tooOld > 0 {
 		return 0, 0, bad("upgrade a matching agent to protocol 10 for vendor status feeds")

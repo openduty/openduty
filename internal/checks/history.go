@@ -213,7 +213,7 @@ func CheckHistory(ctx context.Context, tx tenancy.TenantTx, checkID, rangeName s
 	rows, err := tx.Query(ctx, `
 	  SELECT date_trunc('minute', ts), agent_id::text, count(*)::int, (count(*) FILTER (WHERE NOT ok))::int,
 	         coalesce(sum(latency_ms),0)::bigint, coalesce(max(latency_ms),0)::int, 60
-	    FROM check_result WHERE check_id = $1::uuid AND ts >= $2 AND ts <= $3 GROUP BY 1,2
+	    FROM check_result WHERE check_id = $1::uuid AND ts >= $2 AND ts <= $3 AND NOT observation_error GROUP BY 1,2
 	  UNION ALL
 	  SELECT bucket, agent_id::text, total, failed, latency_sum_ms, latency_max_ms, 60
 	    FROM check_rollup_1m WHERE check_id = $1::uuid AND bucket >= $2
@@ -240,17 +240,17 @@ func CheckHistory(ctx context.Context, tx tenancy.TenantTx, checkID, rangeName s
 	}
 	h := compute(samples, quorum, rng, now)
 	loc, err := tx.Query(ctx, `SELECT coalesce(a.labels->>'hosted_location',a.id::text),a.name,r.ts,r.ok,r.latency_ms,r.error,
- CASE WHEN c.kind IN ('celestia_validator','celestia_node') AND r.ts IS NOT NULL THEN
+ CASE WHEN c.kind IN ('celestia_validator','celestia_node','cosmos_validator') AND r.ts IS NOT NULL THEN
  (SELECT jsonb_object_agg(key,value) FROM jsonb_each(CASE WHEN jsonb_typeof(r.detail_json)='object' THEN r.detail_json ELSE '{}'::jsonb END)
- WHERE (key IN ('network_height','height','lag','age_seconds','peers','last_signed','missed','signed','window_missed') AND jsonb_typeof(value)='number')
- OR (key='catching_up' AND jsonb_typeof(value)='boolean') OR (key='votes' AND value::text ~ '^"[SMNI]{1,100}"$')) END
+ WHERE (key IN ('network_height','height','lag','age_seconds','peers','last_signed','missed','signed','window_missed','window_size','missed_blocks','reference_failures') AND jsonb_typeof(value)='number')
+ OR (key IN ('catching_up','observation_error','jailed','missing','stale') AND jsonb_typeof(value)='boolean') OR (key='chain' AND value::text IN ('"celestia"','"cosmoshub-4"')) OR (key='votes' AND value::text ~ '^"[SMNI]{1,100}"$')) END
  FROM agent_assignment x JOIN agent a ON a.id=x.agent_id JOIN check_def c ON c.id=x.check_id
  LEFT JOIN LATERAL (
-   SELECT ts, ok, latency_ms, error, detail_json FROM check_result
+   SELECT ts, ok, latency_ms, error, CASE WHEN observation_error THEN detail_json || '{"observation_error":true}'::jsonb ELSE detail_json END AS detail_json FROM check_result
    WHERE check_id=x.check_id AND agent_id=x.agent_id AND NOT replayed AND ts >= $2 AND ts <= $3
    ORDER BY ts DESC LIMIT 1
  ) r ON true
- WHERE x.check_id=$1::uuid AND a.state='active' AND (a.labels ? 'hosted_location' OR c.kind IN ('celestia_validator','celestia_node'))
+ WHERE x.check_id=$1::uuid AND a.state='active' AND (a.labels ? 'hosted_location' OR c.kind IN ('celestia_validator','celestia_node','cosmos_validator'))
  ORDER BY 1`, checkID, now.Add(-24*time.Hour), now)
 	if err != nil {
 		return History{}, err
@@ -269,7 +269,7 @@ func CheckHistory(ctx context.Context, tx tenancy.TenantTx, checkID, rangeName s
 	}
 
 	fr, err := tx.Query(ctx, `SELECT r.ts, coalesce(a.name, 'external'), r.error, r.detail_json->'steps', coalesce(r.detail_json->>'screenshot', '') FROM check_result r LEFT JOIN agent a ON a.id = r.agent_id
-	    WHERE r.check_id = $1::uuid AND NOT r.ok AND r.ts >= $2 ORDER BY r.ts DESC LIMIT 20`, checkID, now.Add(-rng.Window))
+	    WHERE r.check_id = $1::uuid AND NOT r.ok AND NOT r.observation_error AND r.ts >= $2 ORDER BY r.ts DESC LIMIT 20`, checkID, now.Add(-rng.Window))
 	if err != nil {
 		return History{}, err
 	}

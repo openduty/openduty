@@ -63,7 +63,7 @@ func (s *Server) latencyPreview(ctx context.Context, tx tenancy.TenantTx, _ stri
 	// rollup bucket counts only when it lies wholly inside the span, as for objectives.
 	rows, err := tx.Query(ctx, `
 	  WITH ev AS (
-	    SELECT ts AS at, 1::bigint AS n, latency_ms::bigint AS lat FROM check_result WHERE check_id = $1::uuid AND ts >= $2 AND ts < $3
+	    SELECT ts AS at, 1::bigint AS n, latency_ms::bigint AS lat FROM check_result WHERE NOT observation_error AND check_id = $1::uuid AND ts >= $2 AND ts < $3
 	    UNION ALL
 	    SELECT bucket, total, latency_sum_ms FROM check_rollup_1m WHERE check_id = $1::uuid AND bucket >= $2 AND bucket + interval '1 minute' <= $3
 	    UNION ALL

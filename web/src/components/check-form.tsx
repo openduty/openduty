@@ -18,18 +18,21 @@ const aiKinds = { langfuse: "Langfuse", helicone: "Helicone", llm: "Synthetic LL
 const placeholder: Record<BuiltinKind, string> = {
   status_feed: "https://www.githubstatus.com/history.atom",
   langfuse: "https://cloud.langfuse.com", helicone: "https://api.helicone.ai", llm: "https://api.openai.com/v1",
+  cosmos_validator: "cosmosvalcons1…",
   celestia_validator: "celestiavalcons1…", celestia_node: "http://127.0.0.1:26657",
   http: "https://example.com/health", tcp: "db.example.com:5432", docker: "web-1", udp: "echo.internal:7", mqtt: "broker.internal:1883", tls: "example.com:443", dns: "example.com",
   icmp: "db.internal", host: "cpu", smtp: "mail.example.com:587", grpc: "api.internal:50051", postgres: "db.internal:5432", redis: "cache.internal:6379", domain: "example.com", libp2p: "bootstrap.example.org", journey: "https://shop.example.com", external: "nightly backup job (optional note)",
 };
 const kindLabels: Record<Exclude<BuiltinKind, keyof typeof aiKinds>, string> = {
   status_feed: "Vendor status (RSS / Atom)",
+  cosmos_validator: "Cosmos Hub · Validator signing",
   celestia_validator: "Celestia · Validator signing", celestia_node: "Celestia · Consensus node",
   http: "HTTP(S)", tcp: "TCP", docker: "Docker container", udp: "UDP", mqtt: "MQTT", tls: "TLS certificate", dns: "DNS", icmp: "Ping (ICMP)", smtp: "SMTP mail server", grpc: "gRPC health",
   postgres: "PostgreSQL", redis: "Redis", domain: "Domain expiry", host: "Host usage", libp2p: "libp2p peers", journey: "Multi-step HTTP journey (login, then more)", external: "Pushed result (script, cron job, function)",
 };
 const kindHelp: Partial<Record<BuiltinKind, string>> = {
   status_feed: "Public HTTPS incident feed. Requires agent protocol 10 or later.",
+  cosmos_validator: "Cosmos Hub consensus address (cosmosvalcons or 40 hex digits). Requires protocol 11 and a configured Cosmos Hub RPC.",
   celestia_validator: "Mainnet consensus address (celestiavalcons or 40 hex digits). Use an agent on protocol 8 or later. Never paste a private key.",
   celestia_node: "Mainnet consensus RPC origin. Use your own agent for private nodes. Checks head age, sync state and lag against a public reference.",
   icmp: "A hostname or IP, with no port. Needs the agent host to allow unprivileged ping; the agent never uses raw sockets.",
@@ -59,6 +62,7 @@ const managedKeys: Record<string, string[]> = {
   redis: ["tls"], mqtt: ["tls"], udp: ["payload", "expect"],
   domain: ["warn_days"],
   host: ["max_percent", "max_per_cpu"],
+  cosmos_validator: ["missed_blocks", "min_signed_percent", "missed_window_limit", "max_age_seconds"],
   celestia_validator: ["missed_blocks", "min_signed_percent", "missed_window_limit", "max_age_seconds"],
   celestia_node: ["max_lag", "min_peers", "max_age_seconds"],
   libp2p: ["min_up", "min_peers"],
@@ -179,9 +183,9 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
         }
       }
     }
-    if (f.kind === "celestia_validator" || f.kind === "celestia_node") {
+    if (f.kind === "cosmos_validator" || f.kind === "celestia_validator" || f.kind === "celestia_node") {
       config.max_age_seconds = whole("Maximum block age", f.maxAge, 5, 86400);
-      if (f.kind === "celestia_validator") {
+      if (f.kind === "cosmos_validator" || f.kind === "celestia_validator") {
         config.min_signed_percent = whole("Signing rate", f.signedPercent, 1, 100);
         config.missed_blocks = whole("Consecutive misses", f.missed, 1, 20);
         if (f.windowLimit) config.missed_window_limit = whole("Window misses", f.windowLimit, 1, 1000000);
@@ -404,7 +408,7 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
         <Field label="Agent labels" hint={f.kind === "docker" ? "Select exactly one agent." : "Optional. Separate labels with commas."}>{(id) => <Input id={id} required={f.kind === "docker"} placeholder="host=db1" value={f.agentLabels} onChange={(e) => setF({ ...f, agentLabels: e.target.value })} />}</Field>
       )}
       {!ai && !["docker", "udp", "mqtt"].includes(f.kind) && f.kind !== "host" && f.kind !== "libp2p" && f.kind !== "external" && !f.kind.startsWith("custom:") && hostedData && hostedData.locations.length > 0 && (
-        <Field label="Run from" hint={!hostedOn.length ? "Enable hosted locations on the Agents page to use them here." : f.kind === "celestia_validator" ? "Select agents that support Celestia. Hosted validators use public mainnet data." : f.runFrom === "own" ? "Your own agents, or any agent that can reach the target." : "Shared locations only reach public addresses you have verified, at most once a minute. Turn locations on and verify domains from the Agents page."}>
+        <Field label="Run from" hint={!hostedOn.length ? "Enable hosted locations on the Agents page to use them here." : f.kind === "cosmos_validator" || f.kind === "celestia_validator" ? "Select agents configured for this chain. Hosted validators use public mainnet data." : f.runFrom === "own" ? "Your own agents, or any agent that can reach the target." : "Shared locations only reach public addresses you have verified, at most once a minute. Turn locations on and verify domains from the Agents page."}>
           {(id) => (
             <Select id={id} value={f.runFrom} onChange={(e) => setF({ ...f, runFrom: e.target.value })}>
               <option value="own">My own agents</option>
@@ -484,10 +488,10 @@ export function CheckForm({ services, existing, onDone, onToken, onCancel }: Pro
           ? <Field label="Alert above (load per CPU)" hint="The load average divided by the number of CPUs. 1 means every CPU is always busy. Default 1.">{(id) => <Input id={id} inputMode="decimal" placeholder="1" value={f.maxPerCpu} onChange={(e) => setF({ ...f, maxPerCpu: e.target.value })} />}</Field>
           : <Field label="Alert above (% used)" hint="Default 90.">{(id) => <Input id={id} inputMode="numeric" placeholder="90" value={f.maxPercent} onChange={(e) => setF({ ...f, maxPercent: e.target.value })} />}</Field>
       )}
-      {(f.kind === "celestia_validator" || f.kind === "celestia_node") && (
+      {(f.kind === "cosmos_validator" || f.kind === "celestia_validator" || f.kind === "celestia_node") && (
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Maximum head age (s)">{(id) => <Input id={id} type="number" min={5} max={86400} required value={f.maxAge} onChange={(e) => setF({ ...f, maxAge: e.target.value })} />}</Field>
-          {f.kind === "celestia_validator" ? <>
+          {f.kind === "cosmos_validator" || f.kind === "celestia_validator" ? <>
             <Field label="Consecutive misses">{(id) => <Input id={id} type="number" min={1} max={20} required value={f.missed} onChange={(e) => setF({ ...f, missed: e.target.value })} />}</Field>
             <Field label="Minimum signed (%)" hint="After 100 continuous blocks.">{(id) => <Input id={id} type="number" min={1} max={100} required value={f.signedPercent} onChange={(e) => setF({ ...f, signedPercent: e.target.value })} />}</Field>
             <Field label="Slashing window misses" hint="Optional threshold for the chain’s missed block counter.">{(id) => <Input id={id} type="number" min={1} value={f.windowLimit} onChange={(e) => setF({ ...f, windowLimit: e.target.value })} />}</Field>

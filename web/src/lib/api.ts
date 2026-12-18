@@ -318,7 +318,7 @@ export interface Check {
   agent_selector?: Record<string, string>;
   id: string;
   name: string;
-  kind: "status_feed" | "langfuse" | "helicone" | "llm" | "celestia_node" | "celestia_validator" | "http" | "docker" | "mqtt" | "udp" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host" | "libp2p" | "journey" | "external" | `custom:${string}`;
+  kind: "status_feed" | "langfuse" | "helicone" | "llm" | "cosmos_validator" | "celestia_node" | "celestia_validator" | "http" | "docker" | "mqtt" | "udp" | "tcp" | "tls" | "dns" | "icmp" | "smtp" | "grpc" | "postgres" | "redis" | "domain" | "host" | "libp2p" | "journey" | "external" | `custom:${string}`;
   target: string;
   state: string;
   confirm_quorum: number;
@@ -374,7 +374,7 @@ export interface AuditEntry {
 }
 
 export interface CheckHistory {
-  locations?: { celestia?: { network_height?: number; height?: number; lag?: number; age_seconds?: number; catching_up?: boolean; peers?: number; last_signed?: number; missed?: number; signed?: number; window_missed?: number; votes?: string }; slug: string; name: string; at: string | null; ok: boolean | null; latency_ms: number | null; error: string | null }[];
+  locations?: { celestia?: { chain?: string; jailed?: boolean; observation_error?: boolean; missed_blocks?: number; reference_failures?: number; network_height?: number; height?: number; lag?: number; age_seconds?: number; catching_up?: boolean; peers?: number; last_signed?: number; missed?: number; signed?: number; window_missed?: number; votes?: string }; slug: string; name: string; at: string | null; ok: boolean | null; latency_ms: number | null; error: string | null }[];
   range: "24h" | "7d" | "30d";
   confirm_quorum: number;
   uptime: Record<"24h" | "7d" | "30d", { percent: number | null; coverage: number }>;

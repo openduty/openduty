@@ -172,7 +172,7 @@ func IngestBatch(ctx context.Context, tx tenancy.TenantTx, ag AgentInfo, b Batch
 	if err != nil {
 		return st, err
 	}
-	feeds := map[string]bool{}
+	kinds := map[string]string{}
 	interval := map[string]int{}
 	for rows.Next() {
 		var id, kind string
@@ -181,9 +181,7 @@ func IngestBatch(ctx context.Context, tx tenancy.TenantTx, ag AgentInfo, b Batch
 			rows.Close()
 			return st, err
 		}
-		if kind == "status_feed" {
-			feeds[id] = true
-		}
+		kinds[id] = kind
 		interval[id] = iv
 	}
 	rows.Close()
@@ -193,11 +191,11 @@ func IngestBatch(ctx context.Context, tx tenancy.TenantTx, ag AgentInfo, b Batch
 
 	skew := time.Duration(ag.SkewMS) * time.Millisecond
 	type row struct {
-		check           string
-		ts              time.Time
-		replayed, ok    bool
-		latency         int
-		errText, detail string
+		check                 string
+		ts                    time.Time
+		replayed, ok, unknown bool
+		latency               int
+		errText, detail       string
 	}
 	var ins, rollOnly []row
 	evalSet := map[string]bool{}
@@ -233,9 +231,12 @@ func IngestBatch(ctx context.Context, tx tenancy.TenantTx, ag AgentInfo, b Batch
 		if r.DetailJSON != "" && len(r.DetailJSON) <= 4096 && json.Valid([]byte(r.DetailJSON)) {
 			detail = string(redact.JSON([]byte(r.DetailJSON)))
 		}
-		rw := row{r.CheckID, ts, historical, r.OK, lat, redact.Truncate(redact.String(r.Error), 500), detail}
-		if ts.Before(rawFrom) {
-			rollOnly = append(rollOnly, rw) // older than any raw partition: rollup only
+		unknown := observationError(kinds[r.CheckID], detail, r.Error)
+		rw := row{r.CheckID, ts, historical, r.OK, unknown, lat, redact.Truncate(redact.String(r.Error), 500), detail}
+		if ts.Before(rawFrom) { // older than any raw partition: rollup only
+			if !unknown {
+				rollOnly = append(rollOnly, rw)
+			}
 		} else {
 			ins = append(ins, rw)
 		}
@@ -247,25 +248,27 @@ func IngestBatch(ctx context.Context, tx tenancy.TenantTx, ag AgentInfo, b Batch
 	}
 	if len(ins) > 0 {
 		n := len(ins)
+		unknown := make([]bool, n)
 		checkIDs, tss, repl, oks, lats, errs, details := make([]string, n), make([]time.Time, n), make([]bool, n), make([]bool, n), make([]int32, n), make([]string, n), make([]string, n)
 		for i, r := range ins {
+			unknown[i] = r.unknown
 			checkIDs[i], tss[i], repl[i], oks[i], lats[i], errs[i], details[i] = r.check, r.ts, r.replayed, r.ok, int32(r.latency), r.errText, r.detail
 		}
 		// One statement per batch. Duplicates (an unacked batch re-sent) are ignored.
-		if _, err := tx.Exec(ctx, `INSERT INTO check_result (org_id, check_id, agent_id, ts, received_at, replayed, ok, latency_ms, error, detail_json)
-		    SELECT $1::uuid, c, $2::uuid, t, now(), r, o, l, e, d::jsonb FROM unnest($3::uuid[], $4::timestamptz[], $5::bool[], $6::bool[], $7::int[], $8::text[], $9::text[]) AS u(c,t,r,o,l,e,d)
-		    ON CONFLICT DO NOTHING`, tx.OrgID(), ag.ID, checkIDs, tss, repl, oks, lats, errs, details); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO check_result (org_id, check_id, agent_id, ts, received_at, replayed, ok, latency_ms, error, detail_json, observation_error)
+		    SELECT $1::uuid, c, $2::uuid, t, now(), r, o, l, e, d::jsonb, obs FROM unnest($3::uuid[], $4::timestamptz[], $5::bool[], $6::bool[], $7::int[], $8::text[], $9::text[], $10::bool[]) AS u(c,t,r,o,l,e,d,obs)
+		    ON CONFLICT DO NOTHING`, tx.OrgID(), ag.ID, checkIDs, tss, repl, oks, lats, errs, details, unknown); err != nil {
 			return st, fmt.Errorf("insert results: %w", err)
 		}
 		// Per-agent state moves only on LIVE results, and only when something changed
 		// or the last write is coarse-old, to keep this hot table quiet.
 		newest := map[string]row{}
 		for _, r := range ins {
-			if r.replayed {
+			if r.replayed || r.unknown {
 				continue
 			}
 			// A broken feed belongs in history but must never hold downstream pages.
-			if feeds[r.check] && !r.ok {
+			if kinds[r.check] == "status_feed" && !r.ok {
 				var status struct {
 					Incident bool `json:"vendor_incident"`
 				}
@@ -430,6 +433,21 @@ func Evaluate(ctx context.Context, tx tenancy.TenantTx, rz core.Raiser, checkID 
 		return state, setState("up")
 	}
 	return state, nil
+}
+
+func observationError(kind, detail, msg string) bool {
+	switch kind {
+	case "celestia_validator", "cosmos_validator", "celestia_node":
+		var d struct {
+			Unknown bool `json:"observation_error"`
+		}
+		if json.Unmarshal([]byte(detail), &d) == nil && d.Unknown {
+			return true
+		}
+		// Protocol 8 agents only sent the error text.
+		return strings.HasPrefix(msg, "Celestia reference:") || strings.HasPrefix(msg, "Celestia network or reference stalled") || strings.HasPrefix(msg, "Celestia signing observation:") || msg == "invalid Celestia reference RPC configuration" || msg == "Celestia signing info unavailable"
+	}
+	return false
 }
 
 func boolInt(b bool) int {
