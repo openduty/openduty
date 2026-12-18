@@ -54,6 +54,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "paste" || os.Args[1] == "send-file") {
+		os.Exit(runShare(os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr, "https://openduty.com"))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "verify-incident" {
 		os.Exit(runVerifyIncident(os.Args[2:], os.Stdout))
 	}

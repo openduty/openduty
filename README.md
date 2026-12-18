@@ -70,6 +70,20 @@ heartbeat pings (`GET /ping/<token>`; see [guides/heartbeats.md](guides/heartbea
 
 [Schedule GitHub Actions workflows](guides/workflow-schedules.md) from Heartbeats and alert on missed starts, overruns and failures.
 
+## Share logs from the command line
+
+With the OpenDuty CLI, pipe text or pass a file path. Each command prints a browser link.
+
+```sh
+journalctl -u openduty -n 100 --no-pager | openduty paste
+openduty paste --ttl 30m --views 3 ./app.log
+openduty send-file ./app.log.gz
+```
+
+`paste` accepts up to 512 KiB of UTF-8 text. `send-file` accepts up to 10 MiB and preserves the basename for download. Both read stdin when the path is omitted or `-`. Both default to one view and 24 hours. Use `--help` for limits.
+
+The CLI encrypts locally and uploads ciphertext to **openduty.com**, including when run on a self-hosted installation. Anyone with the full link can decrypt the content. Redact sensitive logs before sharing and keep the link out of public CI output.
+
 ## Running more than one replica (Tier 3)
 
 Everything stateful is in Postgres, so the processes are replaceable. Run N
