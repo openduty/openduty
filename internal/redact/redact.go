@@ -35,9 +35,9 @@ var rules = []rule{
 	{regexp.MustCompile(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b`), Mask},                          // Stripe keys
 	{regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`), Mask},                                        // Google API keys
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b`), Mask}, // JWTs
-	{regexp.MustCompile(`\bodk_[0-9a-f]{32,}\b`), Mask},                                             // OpenDuty ingest tokens
+	{regexp.MustCompile(`\b(?:odk|odread|odwrite)_[0-9a-f]{32,}\b`), Mask},                          // OpenDuty ingest and inbox tokens
 	// key=value / key: value for sensitive key names.
-	{regexp.MustCompile(`(?i)\b((?:[a-z0-9_.\-]*(?:password|passwd|pwd|secret|token|api[_\-]?key|apikey|access[_\-]?key|private[_\-]?key|credential)[a-z0-9_.\-]*)\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"']+)`), "${1}" + Mask},
+	{regexp.MustCompile(`(?i)\b((?:[a-z0-9_.\-]*(?:password|passwd|pwd|secret|token|(?:api|routing|integration|service)[ _-]?key|signature|access[_\-]?key|private[_\-]?key|credential)[a-z0-9_.\-]*)\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"']+)`), "${1}" + Mask},
 }
 
 // String redacts credential-shaped substrings.
@@ -48,7 +48,7 @@ func String(s string) string {
 	return s
 }
 
-var sensitiveKey = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[_\-]?key|apikey|authorization|cookie|credential|private[_\-]?key|access[_\-]?key)`)
+var sensitiveKey = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|(?:api|routing|integration|service)[ _-]?key|signature|authorization|cookie|credential|private[_\-]?key|access[_\-]?key)`)
 
 // Value redacts a decoded JSON value in place of structure: values under
 // sensitive-looking keys are replaced wholesale, and every other string is
@@ -59,9 +59,9 @@ func Value(v any) any {
 		out := make(map[string]any, len(x))
 		for k, val := range x {
 			if sensitiveKey.MatchString(k) {
-				out[k] = Mask
+				out[String(k)] = Mask
 			} else {
-				out[k] = Value(val)
+				out[String(k)] = Value(val)
 			}
 		}
 		return out
