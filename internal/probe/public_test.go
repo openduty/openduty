@@ -113,8 +113,17 @@ func TestARedirectToAPrivateAddressIsRefused(t *testing.T) {
 	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("secret")) }))
 	defer internal.Close()
 	d := dialerFor(Spec{Public: true})
-	tr := &http.Transport{DialContext: d.DialContext}
-	resp, err := (&http.Client{Transport: tr}).Get(internal.URL)
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, internal.URL, http.StatusFound)
+	}))
+	defer first.Close()
+	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == first.Listener.Addr().String() {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}
+		return d.DialContext(ctx, network, addr)
+	}}
+	resp, err := (&http.Client{Transport: tr}).Get(first.URL)
 	if err == nil {
 		resp.Body.Close()
 		t.Fatal("connected to loopback through the public-only dialer")

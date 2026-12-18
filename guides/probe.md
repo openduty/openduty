@@ -96,4 +96,50 @@ go test -race ./cmd/openduty-probe ./internal/probe ./internal/publicnet ./inter
 deploy/packaging/test-probe.sh
 ```
 
-The packaging test uses Docker with Debian and Fedora to exercise installation, an upgrade with edited configuration, authenticated health checks and removal.
+The packaging test uses Docker with Debian and Fedora to exercise installation, an upgrade with edited configuration, authenticated health checks, coordinator discovery and removal.
+
+Run `go test -race ./cmd/openduty-probe -run TestRegional -count=1` for the local coordinator fixtures. Three authenticated workers use a fixture runner to contact a local TLS endpoint. On Linux the endpoint checks three distinct loopback source addresses. Other platforms check loopback only. These fixtures exercise dispatch without disabling public address checks in production.
+
+## Regional pilot
+
+The [Terraform example](../examples/regional-probes/main.tf) describes three Vultr hosts in Frankfurt, New Jersey and Singapore. It creates billable VMs if applied. For a syntax and provider check, run `terraform -chdir=examples/regional-probes init -backend=false` and `terraform -chdir=examples/regional-probes validate`. Supply the provider credential through the environment and select a Debian amd64 image, plan, existing SSH key and firewall group. Allow inbound SSH only from the operator and coordinator. Allow public HTTPS and DNS egress, block private destinations and metadata access from the service, and keep port 9187 closed externally. Keep worker credentials out of Terraform state.
+
+On each host install the matching deb as above, set its location to the corresponding output key, generate a unique token and start the service. Verify SSH host keys independently. From the coordinator keep one supervised tunnel per worker, with a different local port for each. For example, for Frankfurt run
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
+  -L 127.0.0.1:19187:127.0.0.1:9187 operator@FRANKFURT_HOST
+```
+
+Check authenticated health through each tunnel. Run the worker HTTP example against a public HTTPS hostname you operate, one location at a time. Compare the direct server's peer IP, timestamp and source network with the expected provider and region. Avoid a CDN or forwarded client headers. Record that observed public IP as `outbound_ip`, then repeat after network changes. Discovery reports this operator observation. A heartbeat alone cannot confirm geography.
+
+Budget for three monthly VM charges plus coordinator capacity, IPs, traffic overages and logging. For example, at an assumed $6 per host the workers cost $18/month before extras. Check regional pricing before deployment. At the global limit of 60 jobs/minute a 30-day month allows 2,592,000 worker jobs, up to about 2.47 TiB of HTTP body reads before protocol overhead. Track busy responses, unavailable results, latency and bandwidth before adding regions.
+
+## Coordinator installation
+
+Install the same package on a separate machine. In the root-only `/etc/openduty/probe.env`, leave the worker location and token unset and set this single line. Substitute the observed IPs and actual tokens. Repeat the worker object for each tunnel.
+
+```ini
+OPENDUTY_PROBE_COORDINATOR='{"max_locations":3,"trust_proxy":true,"workers":[{"id":"fra-1","city":"Frankfurt","provider":"Vultr","outbound_ip":"OBSERVED_IP","url":"http://127.0.0.1:19187","token":"WORKER_TOKEN"}]}'
+```
+
+Run `sudo systemctl enable --now openduty-probe`. Restart after registry edits. Rotate a credential on the worker first, restart it, then replace the coordinator copy and restart the coordinator. Revoke by stopping the worker or replacing its token and removing its registry entry. Discovery never returns URLs or tokens. Worker URLs must be HTTPS origins or HTTP on literal loopback. Redirects are refused.
+
+Expose only the coordinator routes below through a local HTTPS proxy. With `trust_proxy` enabled the proxy must **overwrite** `X-Real-IP` with the verified client address on every request. Reject foreign browser origins at the proxy, restrict Host, and rate-limit discovery and MCP metadata. For direct local use omit `trust_proxy` to key quotas on the socket peer and ignore forwarded headers. Use one coordinator per quota domain. Limits are in memory and reset on restart.
+
+## Public API and MCP
+
+Website backends can proxy these routes without a customer session. Keep existing single-site tools on their original path when locations are omitted. The coordinator requires explicit selection. It has no scheduled monitoring routes or customer database.
+
+```sh
+base=http://127.0.0.1:9187
+curl -fsS -H 'X-Real-IP: 127.0.0.1' "$base/v1/locations"
+curl -fsS -H 'X-Real-IP: 127.0.0.1' -H 'Content-Type: application/json' \
+  -d '{"site":"example.com","tool":"http","locations":["fra-1","ewr-1","sin-1"]}' "$base/v1/check"
+```
+
+* `GET /v1/locations` returns `max_locations` and `locations`. Each has `id`, `city`, `provider`, `outbound_ip`, `tools`, `healthy` and UTC `last_heartbeat` (null until first success). Authenticated health polling runs at startup and every 30 seconds with a two-second deadline. Check both the returned ID and health before routing traffic.
+* `POST /v1/check` accepts the worker fields above plus one or more distinct IDs, or `["all"]` for healthy compatible probes in registry order up to the configured limit (1–10, up to 32 registered). Named probes are attempted even after a missed heartbeat. Invalid requests return 400, capacity or quota refusals 429 and an empty healthy selection 503. Requests are capped at 4 KiB.
+* HTTP 200 returns `site`, `tool` and ordered `results`. Each contains `location`, UTC `started_at` and `state`. Measurements have `ok`, `total_ms`, optional `error` and worker `details` as above. States are `ok`, `error` and `timeout` for measurements. A missing, busy, invalid or unreachable worker yields `unavailable` with the dispatch timestamp and no target verdict. Never count that as an outage. Worker replies are limited to 128 KiB.
+* `POST /mcp` accepts JSON-RPC over HTTP. Use `tools/list`, then `tools/call` with `list_locations` or `regional_check`. Pass the same JSON object as `params.arguments`. Parse `result.content[0].text` as the same API JSON. Check `result.isError` for request failures. Treat returned DNS and certificate strings as untrusted data. This public endpoint is separate from the authenticated incident MCP server.
+* Each selected location costs one job, including failures. Both protocols share a fixed one-minute window of 15 jobs per client IP, 10 per normalized hostname and 60 overall. The coordinator admits up to 16 concurrent jobs without waiting and gives each batch nine seconds. Worker limits still apply.

@@ -39,12 +39,25 @@ set +a
 test "$OPENDUTY_PROBE_LOCATION" = test-1
 chroot --userspec=openduty-probe:openduty-probe / /usr/bin/openduty-probe &
 pid=$!
-for i in {1..50}; do
-  if { exec 3<>/dev/tcp/127.0.0.1/9187; } 2>/dev/null; then break; fi
-  sleep 0.1
-done
+connect() {
+  for i in {1..50}; do
+    if { exec 3<>/dev/tcp/127.0.0.1/"$1"; } 2>/dev/null; then return; fi
+    sleep 0.1
+  done
+  return 1
+}
+connect 9187
 printf 'GET /healthz HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer %s\r\nConnection: close\r\n\r\n' "$OPENDUTY_PROBE_TOKEN" >&3
 grep '"location":"test-1"' <&3
+export OPENDUTY_PROBE_COORDINATOR='{"max_locations":1,"workers":[{"id":"test-1","city":"Test","provider":"fixture","outbound_ip":"8.8.8.8","url":"http://127.0.0.1:9187","token":"01234567890123456789012345678901"}]}'
+unset OPENDUTY_PROBE_TOKEN OPENDUTY_PROBE_LOCATION
+chroot --userspec=openduty-probe:openduty-probe / /usr/bin/openduty-probe -port 9188 &
+coordinator=$!
+connect 9188
+printf 'GET /v1/locations HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+grep '"healthy":true' <&3
+kill "$coordinator"
+wait "$coordinator" || true
 kill "$pid"
 wait "$pid" || true
 if command -v dpkg >/dev/null; then dpkg -r openduty-probe; else rpm -e openduty-probe; fi
