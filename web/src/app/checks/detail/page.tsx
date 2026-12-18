@@ -62,7 +62,7 @@ function Detail() {
                 {l.at ? (
                   <>
                     <p className="mt-2 text-sm tabular-nums">
-                      <strong className={l.ok ? "text-emerald-800 dark:text-emerald-400" : "text-red-700 dark:text-red-400"}>{l.ok ? "Passed" : "Failed"}</strong>
+                      <strong className={l.ok ? "text-emerald-800 dark:text-emerald-400" : "text-red-700 dark:text-red-400"}>{l.celestia?.observation_error ? "Observation unavailable" : l.ok ? "Passed" : "Failed"}</strong>
                       {" · "}{l.latency_ms} ms
                     </p>
                     <time className="text-xs text-slate-500" dateTime={l.at} title={fullTime(l.at)}>{timeAgo(l.at)}</time>
@@ -210,6 +210,10 @@ export default function Page() {
 
 function CelestiaReadings({ data: d }: { data: NonNullable<NonNullable<CheckHistory["locations"]>[number]["celestia"]> }) {
   const values = {
+    Chain: d.chain,
+    "Reference errors": d.reference_failures,
+    "Missed blocks": d.missed_blocks,
+    Jailed: d.votes ? d.jailed === undefined ? "Unknown" : d.jailed ? "Yes" : "No" : undefined,
     "Network height": d.network_height,
     [d.votes ? "Commit height" : "Node height"]: d.height,
     "Blocks behind": d.lag,

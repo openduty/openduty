@@ -3,6 +3,7 @@ package probe
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,8 +18,9 @@ import (
 const mainnetRPC = "https://public-endpoint.celestia-mainnet.quiknode.pro"
 
 type celestiaClient struct {
-	ctx    context.Context
-	client http.Client
+	chain, label, env string
+	ctx               context.Context
+	client            http.Client
 }
 
 func (c celestiaClient) get(base, path string, out any) error {
@@ -62,8 +64,8 @@ func (c celestiaClient) status(base string) (syncInfo, error) {
 		return syncInfo{}, err
 	}
 	v := r.Result.Sync
-	if r.Result.Node.Network != "celestia" || v.Height < 2 || v.Catching == nil || v.Time.IsZero() || time.Until(v.Time) > 30*time.Second {
-		return syncInfo{}, fmt.Errorf("invalid Celestia mainnet status")
+	if r.Result.Node.Network != c.chain || v.Height < 2 || v.Catching == nil || v.Time.IsZero() || time.Until(v.Time) > 30*time.Second {
+		return syncInfo{}, fmt.Errorf("invalid %s mainnet status", c.label)
 	}
 	return v, nil
 }
@@ -94,7 +96,7 @@ type commitResponse struct {
 func (c celestiaClient) vote(base, addr string, h int64, r commitResponse) (byte, error) {
 	sh := r.Result.Header
 	votes := sh.Commit.Signatures
-	if !r.Result.Canonical || sh.Header.Chain != "celestia" || sh.Header.Height != h || sh.Commit.Height != h || len(votes) == 0 {
+	if !r.Result.Canonical || sh.Header.Chain != c.chain || sh.Header.Height != h || sh.Commit.Height != h || len(votes) == 0 {
 		return 0, fmt.Errorf("invalid canonical commit at %d", h)
 	}
 	for _, v := range votes {
@@ -125,8 +127,11 @@ func (c celestiaClient) vote(base, addr string, h int64, r commitResponse) (byte
 			return 0, fmt.Errorf("incomplete validator set at %d", h)
 		}
 		for i, v := range vals {
+			if _, err := hex.DecodeString(v.Address); err != nil || len(v.Address) != 40 {
+				return 0, fmt.Errorf("invalid validator address at %d", h)
+			}
 			if strings.EqualFold(v.Address, addr) {
-				if votes[offset+i].Flag != 1 {
+				if votes[offset+i].Flag != 1 || votes[offset+i].Address != "" {
 					return 0, fmt.Errorf("inconsistent validator slot at %d", h)
 				}
 				return 'M', nil
@@ -216,24 +221,52 @@ func (w *SigningWindow) update(c celestiaClient, base, addr string, tip int64, l
 func runCelestia(ctx context.Context, s Spec) Result {
 	t := &http.Transport{DialContext: dialerFor(s).DialContext}
 	defer t.CloseIdleConnections()
-	c := celestiaClient{ctx, http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-	base := os.Getenv("OPENDUTY_CELESTIA_RPC")
-	if base == "" {
-		base = mainnetRPC
+	c := celestiaClient{chain: "celestia", label: "Celestia", env: "OPENDUTY_CELESTIA", client: http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	if s.Kind == "cosmos_validator" {
+		c.chain, c.label, c.env = "cosmoshub-4", "Cosmos Hub", "OPENDUTY_COSMOS"
 	}
+	origins := os.Getenv(c.env + "_RPC")
+	if origins == "" && c.chain == "celestia" {
+		origins = mainnetRPC
+	}
+	bases := strings.Split(origins, ",")
+	var result Result
+	failures := 0
+	for i, base := range bases {
+		deadline, _ := ctx.Deadline()
+		attempt, cancel := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(bases)-i))
+		c.ctx = attempt
+		result = c.observe(s, strings.TrimSpace(base))
+		cancel()
+		if result.Detail["observation_error"] != true {
+			break
+		}
+		failures++
+	}
+	if failures > 0 {
+		result.Detail["reference_failures"] = failures
+	}
+	return result
+}
+
+func (c celestiaClient) observe(s Spec, base string) Result {
+	d := map[string]any{"chain": c.chain, "jailed": nil}
+	fail := func(format string, args ...any) Result {
+		return Result{Error: c.label + " " + fmt.Sprintf(format, args...), Detail: d}
+	}
+	unknown := func(format string, args ...any) Result { d["observation_error"] = true; return fail(format, args...) }
 	if check.CelestiaNode(base) != nil {
-		return Result{Error: "invalid Celestia reference RPC configuration"}
+		return unknown("invalid reference RPC configuration")
 	}
-	d := map[string]any{}
-	fail := func(format string, args ...any) Result { return Result{Error: fmt.Sprintf(format, args...), Detail: d} }
 	maxAge := cfgInt(s.Config, "max_age_seconds", 60)
 	ref, err := c.status(base)
 	if err != nil {
-		return fail("Celestia reference: %v", err)
+		return unknown("reference: %v", err)
 	}
 	d["network_height"] = ref.Height
 	if *ref.Catching || time.Since(ref.Time) > time.Duration(maxAge)*time.Second {
-		return fail("Celestia network or reference stalled at %d", ref.Height)
+		d["stale"] = true
+		return unknown("network or reference stalled at %d", ref.Height)
 	}
 	if s.Kind == "celestia_node" {
 		if err := check.CelestiaNode(s.Target); err != nil {
@@ -241,13 +274,13 @@ func runCelestia(ctx context.Context, s Spec) Result {
 		}
 		node, err := c.status(s.Target)
 		if err != nil {
-			return fail("Celestia node: %v", err)
+			return fail("node: %v", err)
 		}
 		lag := max(int64(0), ref.Height-node.Height)
 		age := max(0, int(time.Since(node.Time).Seconds()))
 		d["height"], d["lag"], d["age_seconds"], d["catching_up"] = node.Height, lag, age, *node.Catching
 		if age >= maxAge || lag >= int64(cfgInt(s.Config, "max_lag", 15)) || *node.Catching {
-			return fail("Celestia node at %d, %d blocks behind, head age %ds, catching up: %t", node.Height, lag, age, *node.Catching)
+			return fail("node at %d, %d blocks behind, head age %ds, catching up: %t", node.Height, lag, age, *node.Catching)
 		}
 		if n := cfgInt(s.Config, "min_peers", 0); n > 0 {
 			var peers struct {
@@ -256,16 +289,16 @@ func runCelestia(ctx context.Context, s Spec) Result {
 				}
 			}
 			if c.get(s.Target, "/net_info", &peers) != nil || peers.Result.Count == nil {
-				return fail("Celestia peer count unavailable")
+				return fail("peer count unavailable")
 			}
 			d["peers"] = *peers.Result.Count
 			if *peers.Result.Count < n {
-				return fail("Celestia node has %d peers, needs %d", *peers.Result.Count, n)
+				return fail("node has %d peers, needs %d", *peers.Result.Count, n)
 			}
 		}
 		return Result{OK: true, Detail: d}
 	}
-	addr, cons, err := check.CelestiaAddress(s.Target)
+	addr, cons, err := check.ValidatorAddress(s.Kind, s.Target)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -277,50 +310,64 @@ func runCelestia(ctx context.Context, s Spec) Result {
 	if w == nil {
 		w = &SigningWindow{}
 	}
-	if err := w.update(c, base, addr, ref.Height-1, limit); err != nil {
-		return fail("Celestia signing observation: %v", err)
+	next := *w
+	if err := next.update(c, base, addr, ref.Height-1, limit); err != nil {
+		return unknown("signing observation: %v", err)
 	}
-	misses := len(w.votes) - len(strings.TrimRight(w.votes, "M"))
-	signed := strings.Count(w.votes, "S")
-	d["votes"], d["missed"], d["signed"], d["height"] = w.votes, misses, signed, w.height
-	if i := strings.LastIndexByte(w.votes, 'S'); i >= 0 {
-		d["last_signed"] = w.height - int64(len(w.votes)-1-i)
+	budget := cfgInt(s.Config, "missed_window_limit", 0)
+	rest := os.Getenv(c.env + "_REST")
+	if rest == "" && budget > 0 && c.chain == "celestia" {
+		rest = mainnetRPC
 	}
-	if strings.HasSuffix(w.votes, "I") {
-		return fail("Celestia validator outside active set at %d", w.height)
-	}
-	if misses >= limit {
-		return fail("Celestia validator missed %d consecutive commits through height %d", misses, w.height)
-	}
-	if w.failing {
-		return fail("Celestia validator awaiting three consecutive signed commits at %d", w.height)
-	}
-	if len(w.votes) == 100 && signed < cfgInt(s.Config, "min_signed_percent", 95) {
-		return fail("Celestia validator signed %d of the last 100 blocks", signed)
-	}
-	if budget := cfgInt(s.Config, "missed_window_limit", 0); budget > 0 {
+	if rest != "" {
 		var info struct {
 			Signing struct {
 				Address    string
 				Missed     *int      `json:"missed_blocks_counter,string"`
 				Until      time.Time `json:"jailed_until"`
-				Tombstoned bool
+				Tombstoned *bool
 			} `json:"val_signing_info"`
 		}
-		rest := os.Getenv("OPENDUTY_CELESTIA_REST")
-		if rest == "" {
-			rest = mainnetRPC
+		var node struct {
+			Info struct{ Network string } `json:"default_node_info"`
 		}
-		if check.CelestiaNode(rest) != nil || c.get(rest, "/cosmos/slashing/v1beta1/signing_infos/"+cons, &info) != nil || info.Signing.Address != cons || info.Signing.Missed == nil {
-			return fail("Celestia signing info unavailable")
+		if check.CelestiaNode(rest) != nil || c.get(rest, "/cosmos/base/tendermint/v1beta1/node_info", &node) != nil || node.Info.Network != c.chain {
+			return unknown("signing info unavailable")
+		}
+		if c.get(rest, "/cosmos/slashing/v1beta1/signing_infos/"+cons, &info) != nil || info.Signing.Address != cons || info.Signing.Missed == nil || *info.Signing.Missed < 0 || info.Signing.Until.IsZero() || info.Signing.Tombstoned == nil {
+			return unknown("signing info unavailable")
 		}
 		d["window_missed"] = *info.Signing.Missed
-		if info.Signing.Tombstoned || info.Signing.Until.After(time.Now()) {
-			return fail("Celestia validator tombstoned or in jail period")
-		}
-		if *info.Signing.Missed >= budget {
-			return fail("Celestia slashing window: %d missed blocks", *info.Signing.Missed)
-		}
+		d["jailed"] = *info.Signing.Tombstoned || info.Signing.Until.After(time.Now())
+	} else if budget > 0 {
+		return unknown("signing info unavailable")
+	}
+	*w = next
+	misses := len(w.votes) - len(strings.TrimRight(w.votes, "M"))
+	signed := strings.Count(w.votes, "S")
+	d["votes"], d["missed"], d["signed"], d["height"] = w.votes, misses, signed, w.height
+	d["window_size"], d["missed_blocks"] = len(w.votes), strings.Count(w.votes, "M")
+	if i := strings.LastIndexByte(w.votes, 'S'); i >= 0 {
+		d["last_signed"] = w.height - int64(len(w.votes)-1-i)
+	}
+	if strings.HasSuffix(w.votes, "I") {
+		d["missing"] = true
+		return fail("validator outside active set at %d", w.height)
+	}
+	if misses >= limit {
+		return fail("validator missed %d consecutive commits through height %d", misses, w.height)
+	}
+	if w.failing {
+		return fail("validator awaiting three consecutive signed commits at %d", w.height)
+	}
+	if len(w.votes) == 100 && signed < cfgInt(s.Config, "min_signed_percent", 95) {
+		return fail("validator signed %d of the last 100 blocks", signed)
+	}
+	if d["jailed"] == true {
+		return fail("validator tombstoned or in jail period")
+	}
+	if missed, ok := d["window_missed"].(int); ok && budget > 0 && missed >= budget {
+		return fail("slashing window: %d missed blocks", missed)
 	}
 	return Result{OK: true, Detail: d}
 }

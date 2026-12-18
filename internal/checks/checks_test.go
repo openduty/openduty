@@ -595,6 +595,8 @@ func TestMinProtocolSQLAgreesWithMinProtocol(t *testing.T) {
 		}
 		wantMinor := 2 // the kinds added with protocol 2
 		switch k {
+		case "cosmos_validator":
+			wantMinor = 11
 		case "status_feed":
 			wantMinor = 10
 		case "langfuse", "helicone", "llm":
@@ -694,5 +696,33 @@ func TestValidateConfigLibP2P(t *testing.T) {
 	}
 	if !found {
 		t.Error("libp2p is not listed as a kind")
+	}
+}
+
+func TestValidatorObservationError(t *testing.T) {
+	if !observationError("celestia_validator", "{}", "Celestia reference: RPC HTTP 502") ||
+		!observationError("cosmos_validator", `{"observation_error":true}`, "") ||
+		observationError("celestia_validator", "{}", "Celestia validator missed 5 consecutive commits") ||
+		observationError("http", `{"observation_error":true}`, "") {
+		t.Fatal("incorrect observation classification")
+	}
+}
+
+func TestValidatorLocations(t *testing.T) {
+	e := setup(t)
+	london, nyc, tokyo := e.enrol(`{}`), e.enrol(`{}`), e.enrol(`{}`)
+	c := e.check("validator", `{}`, 1, 1)
+	e.tenant(func(tx tenancy.TenantTx) {
+		if _, err := tx.Exec(context.Background(), "UPDATE check_def SET kind='celestia_validator' WHERE id=$1", c); err != nil {
+			t.Fatal(err)
+		}
+	})
+	e.failNow(london, c, true, 1)
+	e.failNow(nyc, c, true, 1)
+	r := res(c, time.Now(), false)
+	r.Error = "Celestia reference: RPC HTTP 502"
+	st := e.ingest(tokyo, 0, Batch{Seq: 1, Results: []Result{r}})
+	if len(st.Evaluate) != 0 || e.evaluate(c) != "up" || e.rz.n() != 0 {
+		t.Fatal("reference error counted as a failure")
 	}
 }

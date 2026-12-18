@@ -39,6 +39,7 @@ func TestCelestiaChecks(t *testing.T) {
 	flag := 1
 	var signedFrom int64
 	chain := "celestia"
+	commitChain := "celestia"
 	lag := 0
 	catching := false
 	stale := false
@@ -57,6 +58,8 @@ func TestCelestiaChecks(t *testing.T) {
 				now = now.Add(-time.Minute * 5)
 			}
 			fmt.Fprintf(w, `{"result":{"node_info":{"network":%q},"sync_info":{"latest_block_height":"%d","latest_block_time":%q,"catching_up":%t}}}`, chain, h, now.UTC().Format(time.RFC3339), sync)
+		case "/cosmos/base/tendermint/v1beta1/node_info":
+			fmt.Fprintf(w, `{"default_node_info":{"network":%q}}`, chain)
 		case "/validators":
 			fmt.Fprintf(w, `{"result":{"block_height":%q,"total":"1","validators":[{"address":%q}]}}`, r.URL.Query().Get("height"), consensus)
 		case "/cosmos/slashing/v1beta1/signing_infos/" + bech:
@@ -78,7 +81,7 @@ func TestCelestiaChecks(t *testing.T) {
 				if signedFrom > 0 && h >= signedFrom {
 					flag, addr = 2, consensus
 				}
-				out = append(out, json.RawMessage(fmt.Sprintf(`{"id":%d,"result":{"canonical":true,"signed_header":{"header":{"height":"%d","chain_id":"celestia"},"commit":{"height":"%d","signatures":[{"validator_address":%q,"block_id_flag":%d,"signature":"sig"}]}}}}`, h, h, h, addr, flag)))
+				out = append(out, json.RawMessage(fmt.Sprintf(`{"id":%d,"result":{"canonical":true,"signed_header":{"header":{"height":"%d","chain_id":%q},"commit":{"height":"%d","signatures":[{"validator_address":%q,"block_id_flag":%d,"signature":"sig"}]}}}}`, h, h, commitChain, h, addr, flag)))
 			}
 			json.NewEncoder(w).Encode(out)
 		default:
@@ -147,4 +150,33 @@ func TestCelestiaChecks(t *testing.T) {
 	lag = 0
 	catching = true
 	expect("catching up: true")
+
+	chain = "cosmoshub-4"
+	t.Setenv("OPENDUTY_COSMOS_REST", "")
+	t.Setenv("OPENDUTY_COSMOS_RPC", srv.URL)
+	s = Spec{Kind: "cosmos_validator", Target: consensus, Signing: &SigningWindow{}}
+	expect("invalid canonical commit")
+	if s.Signing.height != 0 {
+		t.Fatal("wrong-chain commit advanced window")
+	}
+	commitChain = chain
+	stale = true
+	if r := Run(context.Background(), s); r.Detail["stale"] != true || r.Detail["observation_error"] != true || s.Signing.height != 0 {
+		t.Fatalf("stale: %+v", r)
+	}
+	stale = false
+	wrong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"result":{"node_info":{"network":"celestia"},"sync_info":{"latest_block_height":"456","latest_block_time":%q,"catching_up":false}}}`, time.Now().UTC().Format(time.RFC3339))
+	}))
+	defer wrong.Close()
+	t.Setenv("OPENDUTY_COSMOS_RPC", wrong.URL+","+srv.URL)
+	if r := Run(context.Background(), s); !r.OK || r.Detail["reference_failures"] != 1 || r.Detail["votes"] != "SSSSS" || r.Detail["chain"] != chain {
+		t.Fatalf("failover: %+v", r)
+	}
+	s.Signing = nil
+	s.Target = strings.Repeat("0", 40)
+	if r := Run(context.Background(), s); r.OK || r.Detail["missing"] != true || r.Detail["missed_blocks"] != 0 || r.Detail["observation_error"] != nil {
+		t.Fatalf("missing: %+v", r)
+	}
+
 }

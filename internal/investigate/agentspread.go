@@ -32,7 +32,7 @@ func (AgentSpread) Collect(ctx context.Context, tx tenancy.TenantTx, inc Inciden
 	checkID := checkIDFromDedup(key)
 	rows, err := tx.Query(ctx, `
 	  SELECT a.name, a.labels::text, s.ok, s.last_result_at, s.changed_at,
-	         coalesce((SELECT r.error FROM check_result r WHERE r.check_id = s.check_id AND r.agent_id = s.agent_id AND NOT r.ok AND NOT r.replayed
+	         coalesce((SELECT r.error FROM check_result r WHERE r.check_id = s.check_id AND r.agent_id = s.agent_id AND NOT r.observation_error AND NOT r.ok AND NOT r.replayed
 	                    ORDER BY r.ts DESC LIMIT 1), ''),
 	         now()
 	    FROM check_agent_state s JOIN agent a ON a.id = s.agent_id

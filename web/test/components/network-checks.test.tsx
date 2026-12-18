@@ -38,6 +38,7 @@ it.each([
 });
 
 it.each([
+  ["cosmos_validator", "A6AE5A4868BE44FF6BBA721467406E75F641C698", { missed_blocks: 5, max_age_seconds: 60, min_signed_percent: 95 }],
   ["celestia_validator", "A6AE5A4868BE44FF6BBA721467406E75F641C698", { missed_blocks: 5, max_age_seconds: 60, min_signed_percent: 95 }],
   ["celestia_node", "http://127.0.0.1:26657", { max_lag: 15, max_age_seconds: 60 }],
 ])("creates a %s check with mainnet thresholds", async (kind, target, config) => {

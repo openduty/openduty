@@ -59,7 +59,7 @@ func Run(ctx context.Context, s Spec) Result {
 	switch s.Kind {
 	case "langfuse", "helicone", "llm":
 		r = runAI(ctx, s, publicTransport(s), time.Now().UTC())
-	case "celestia_validator", "celestia_node":
+	case "cosmos_validator", "celestia_validator", "celestia_node":
 		r = runCelestia(ctx, s)
 	case "status_feed":
 		r = runStatusFeed(ctx, s)
