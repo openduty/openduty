@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +40,11 @@ func TestAIProviders(t *testing.T) {
 		{"helicone", "spend_ratio", 2, []string{`{"data":[{"cost":11}]}`, `{"data":[{"cost":5}]}`}, false},
 		{"llm", "", 0, []string{`{"choices":[{"message":{"content":"private reply"}}]}`}, false},
 		{"llm", "", 0, []string{`{"choices":[{"message":{"content":"private pong"}}]}`}, true},
+		{"llm", "", 0, []string{`{"choices":[{"message":{"content":"PONG"}},{"message":{"content":"pong"}}]}`}, false},
+		{"llm", "", 0, []string{"failure"}, false},
+		{"llm", "", 0, []string{"private malformed"}, false},
 		{"llm", "", 0, []string{"timeout"}, false},
+		{"llm", "", 0, []string{"timeout-body"}, false},
 		{"llm", "", 0, []string{"redirect"}, false},
 		{"llm", "", 0, []string{strings.Repeat("x", 2<<20+1)}, false},
 		{"helicone", "cost_usd", 5, []string{`{"data":[` + strings.Repeat(`{"cost":0},`, 999) + `{"cost":0}]}`}, false},
@@ -69,7 +74,8 @@ func TestAIProviders(t *testing.T) {
 						t.Error("bad request")
 					}
 					if tc.kind == "llm" {
-						if r.URL.Path != "/v1/chat/completions" || body["max_completion_tokens"] != float64(64) || !strings.Contains(fmt.Sprint(body["messages"]), "private ping") {
+						want := map[string]any{"model": "test", "stream": false, "max_completion_tokens": float64(64), "messages": []any{map[string]any{"role": "user", "content": "private ping"}}}
+						if r.URL.Path != "/v1/chat/completions" || !reflect.DeepEqual(body, want) {
 							t.Error("bad completion")
 						}
 					} else {
@@ -84,6 +90,10 @@ func TestAIProviders(t *testing.T) {
 					http.Redirect(w, r, "/other", 307)
 				case "failure":
 					http.Error(w, "private", 429)
+				case "timeout-body":
+					w.WriteHeader(200)
+					w.(http.Flusher).Flush()
+					fallthrough
 				case "timeout":
 					<-r.Context().Done()
 				default:
@@ -109,8 +119,11 @@ func TestAIProviders(t *testing.T) {
 			defer cancel()
 			got := runAI(ctx, s, server.Client().Transport, now)
 			server.Close()
-			if calls != len(tc.responses) || got.OK != tc.ok || strings.Contains(got.Error+got.DetailJSON(), "private") || tc.responses[0] == "timeout" && got.Error != "timeout" {
+			if calls != len(tc.responses) || got.OK != tc.ok || strings.Contains(got.Error+got.DetailJSON(), "private") || strings.HasPrefix(tc.responses[0], "timeout") && got.Error != "timeout" {
 				t.Fatalf("calls=%d result=%+v", calls, got)
+			}
+			if tc.kind == "llm" && (got.DetailJSON() != "{}" || strings.Contains(tc.responses[0], "choices") && !tc.ok && got.Error != "completion did not contain expected text") {
+				t.Fatal(got)
 			}
 			if tc.metric == "spend_ratio" && tc.responses[1] != `{"data":[]}` && got.Detail["current_usd"] == nil {
 				t.Fatal("missing comparison")

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -150,6 +151,23 @@ type IngestStats struct {
 	Evaluate                   []string // check ids that need a quorum evaluation
 }
 
+var llmHTTPStatus = regexp.MustCompile(`^AI provider HTTP [1-5][0-9]{2}$`)
+
+func llmResultError(r Result) string {
+	if r.OK {
+		return ""
+	}
+	switch r.Error {
+	case "timeout", "completion did not contain expected text", "invalid or oversized AI provider response",
+		"missing AI API key", "AI provider request failed":
+		return r.Error
+	}
+	if llmHTTPStatus.MatchString(r.Error) {
+		return r.Error
+	}
+	return "completion failed"
+}
+
 // IngestBatch stores a batch. Whether a result may drive paging is decided
 // here, from the server's receive time and the skew-corrected timestamp, and
 // not from anything the agent claims: a replayed or stale result is stored for
@@ -172,7 +190,7 @@ func IngestBatch(ctx context.Context, tx tenancy.TenantTx, ag AgentInfo, b Batch
 	if err != nil {
 		return st, err
 	}
-	feeds := map[string]bool{}
+	kinds := map[string]string{}
 	interval := map[string]int{}
 	for rows.Next() {
 		var id, kind string
@@ -181,9 +199,7 @@ func IngestBatch(ctx context.Context, tx tenancy.TenantTx, ag AgentInfo, b Batch
 			rows.Close()
 			return st, err
 		}
-		if kind == "status_feed" {
-			feeds[id] = true
-		}
+		kinds[id] = kind
 		interval[id] = iv
 	}
 	rows.Close()
@@ -229,6 +245,10 @@ func IngestBatch(ctx context.Context, tx tenancy.TenantTx, ag AgentInfo, b Batch
 		if lat > maxLatencyMS {
 			lat = maxLatencyMS
 		}
+		if kinds[r.CheckID] == "llm" {
+			r.DetailJSON = ""
+			r.Error = llmResultError(r)
+		}
 		detail := "{}"
 		if r.DetailJSON != "" && len(r.DetailJSON) <= 4096 && json.Valid([]byte(r.DetailJSON)) {
 			detail = string(redact.JSON([]byte(r.DetailJSON)))
@@ -265,7 +285,7 @@ func IngestBatch(ctx context.Context, tx tenancy.TenantTx, ag AgentInfo, b Batch
 				continue
 			}
 			// A broken feed belongs in history but must never hold downstream pages.
-			if feeds[r.check] && !r.ok {
+			if kinds[r.check] == "status_feed" && !r.ok {
 				var status struct {
 					Incident bool `json:"vendor_incident"`
 				}

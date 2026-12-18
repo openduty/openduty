@@ -71,3 +71,7 @@ Use a non-sensitive test prompt and expected substring. Both are readable config
 ```
 
 Each run can incur charges. A mismatch fails the check. All three kinds use the usual failure and recovery quorums. A successful response within limits counts toward recovery.
+
+The agent appends `/chat/completions` to `target` and sends `secrets.bearer_token` in the Authorization header. Include the API version in the base URL if required. Only `choices[0].message.content` counts toward a match. A match in a later choice cannot rescue the check.
+
+Inspect `GET /api/v1/checks/{id}/history` for `timeout` (including a stalled response body), `completion did not contain expected text` or a provider status such as `AI provider HTTP 429`. Core discards LLM result details and replaces unrecognized failure text with `completion failed`. Use the check list to inspect configuration and incident state to track recovery.

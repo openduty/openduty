@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/openduty/openduty/internal/checks"
+	"github.com/openduty/openduty/internal/incident"
 	"github.com/openduty/openduty/internal/tenancy"
 )
 
@@ -407,6 +409,60 @@ func TestAIValidation(t *testing.T) {
 	for _, prompt := range []string{"  ", strings.Repeat("x", 4097)} {
 		if checks.ValidateConfig("llm", map[string]any{"model": "test", "prompt": prompt, "expect_contains": "ok"}) == nil {
 			t.Error("accepted invalid prompt")
+		}
+	}
+}
+
+func TestLLMIncidentLifecycle(t *testing.T) {
+	e := newEnv(t)
+	agent := e.enrolAgentAt(map[string]string{}, 9)
+	const path = "/api/v1/checks"
+	for i, tc := range []struct{ failure, stored string }{
+		{"timeout", "timeout"},
+		{"AI provider HTTP 429", "AI provider HTTP 429"},
+		{"completion did not contain expected text", "completion did not contain expected text"},
+		{"AI provider HTTP 429 private reply " + secretVal, "completion failed"},
+	} {
+		var c struct{ ID string }
+		e.call("POST", path, e.token, map[string]any{
+			"service_id": e.svc, "name": uniq("llm"), "kind": "llm", "target": "https://model.example/v1",
+			"config":  map[string]string{"model": "test", "prompt": "private ping", "expect_contains": "private pong"},
+			"secrets": map[string]string{"bearer_token": secretVal},
+		}, 201, &c)
+		for j, ok := range []bool{false, true} {
+			ctx := t.Context()
+			err := e.store.InTenant(ctx, e.org, "", func(tx tenancy.TenantTx) error {
+				r := checks.Result{CheckID: c.ID, TS: time.Now(), OK: ok, Error: tc.failure, DetailJSON: `{"steps":[{"error":"private reply"}]}`}
+				st, err := checks.IngestBatch(ctx, tx, checks.AgentInfo{ID: agent}, checks.Batch{Seq: int64(2*i + j + 1), Results: []checks.Result{r}})
+				if err != nil {
+					return err
+				}
+				if st.Live != 1 || len(st.Evaluate) != 1 || st.Evaluate[0] != c.ID {
+					t.Fatalf("ingest %+v", st)
+				}
+				state, err := checks.Evaluate(ctx, tx, e.s.Engine.Raiser(), c.ID)
+				if err != nil {
+					return err
+				}
+				var incidentState, stored, detail string
+				if err := tx.QueryRow(ctx, `SELECT state FROM incident WHERE service_id=$1 AND source='check' AND fingerprint=$2`, e.svc, incident.Fingerprint(e.svc, "check", "check:"+c.ID)).Scan(&incidentState); err != nil {
+					return err
+				}
+				if err := tx.QueryRow(ctx, `SELECT error,detail_json::text FROM check_result WHERE check_id=$1 ORDER BY ts DESC LIMIT 1`, c.ID).Scan(&stored, &detail); err != nil {
+					return err
+				}
+				if state != []string{"down", "up"}[j] || incidentState != []string{"triggered", "resolved"}[j] || stored != []string{tc.stored, ""}[j] || detail != "{}" {
+					t.Fatalf("state=%s incident=%s error=%q detail=%s", state, incidentState, stored, detail)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			history := string(e.call("GET", path+"/"+c.ID+"/history", e.token, nil, 200, nil))
+			if strings.Contains(history, "private ") || strings.Contains(history, secretVal) || !strings.Contains(history, tc.stored) {
+				t.Fatal(history)
+			}
 		}
 	}
 }
