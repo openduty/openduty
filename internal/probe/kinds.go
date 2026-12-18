@@ -142,6 +142,9 @@ func runICMP(ctx context.Context, s Spec) Result {
 		}
 		sentAt := time.Now()
 		if _, err := pc.WriteTo(wb, &net.UDPAddr{IP: dst}); err != nil {
+			if count == 1 {
+				return Result{Error: "cannot send echo request"}
+			}
 			continue // counts as lost
 		}
 		wait := time.Second
@@ -152,9 +155,15 @@ func runICMP(ctx context.Context, s Spec) Result {
 		}
 		_ = pc.SetReadDeadline(time.Now().Add(wait))
 		for {
-			n, _, err := pc.ReadFrom(buf)
+			n, peer, err := pc.ReadFrom(buf)
 			if err != nil {
+				if e, ok := err.(net.Error); count == 1 && (!ok || !e.Timeout()) {
+					return Result{Error: "cannot read echo reply"}
+				}
 				break
+			}
+			if addr, ok := peer.(*net.UDPAddr); !ok || !addr.IP.Equal(dst) {
+				continue
 			}
 			m, err := icmp.ParseMessage(proto, buf[:n])
 			if err != nil || m.Type != replyType {

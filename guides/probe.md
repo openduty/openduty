@@ -43,13 +43,33 @@ curl -fsS -H "Authorization: Bearer $OPENDUTY_PROBE_TOKEN" \
   -d '{"site":"example.com","tool":"http"}' http://127.0.0.1:9187/v1/check
 ```
 
-The site is a bare public DNS name. The API accepts three tools.
+The site is a bare public DNS name. Check the authenticated health response for available tools.
 
 | Tool | Measurement |
 | --- | --- |
 | `http` | HTTPS GET on the root path, first response only. Reports status, bytes read (up to 1 MiB), DNS, TCP, TLS and time to first byte in milliseconds. TTFB includes connection setup. |
 | `tls` | Certificate verification on port 443, issuer, covered names, validity dates in UTC and TLS version when a certificate is presented. |
 | `dns` | Public IPv4 and IPv6 answers from the machine's resolver. With `record` or `resolver`, a typed query to a named public resolver (see below). |
+| `tcp` | One TCP connection to port 443, with `details.tcp_ms` and `details.port` on success. |
+| `icmp` | One unprivileged echo, with `details.sent`, `received`, `loss_percent` and, on reply, `avg_rtt_ms`. |
+
+### Verified regional latency
+
+TCP and ICMP are disabled by default. After confirming the owner authorizes checks of the specific public IP, configure each region with a JSON map of exact lowercase hostnames to canonical public addresses, for example in the systemd environment file (replace both example values).
+
+```ini
+OPENDUTY_PROBE_DESTINATIONS='{"example.com":"93.184.216.34"}'
+```
+
+The owner generates a private key with `openssl rand -hex 32`. Publish a TXT record at `_openduty-probe.example.com` with value `openduty-probe=` followed by the lowercase SHA-256 hex digest of the following bytes, with single spaces and no newline.
+
+```sh
+printf '%s %s %s' example.com 93.184.216.34 "$OWNER_KEY" | openssl dgst -sha256
+```
+
+The authenticated owner's coordinator sends `X-OpenDuty-Owner: <64-character private key>` alongside the regional bearer token on `POST /v1/check` with `{"site":"example.com","tool":"tcp"}` or `{"site":"example.com","tool":"icmp"}`. Keep both secrets server-side and out of logs. Never attach the owner key to anonymous requests. No port or IP input is accepted. Each request checks the TXT proof and current address membership through the system resolver, then uses only the pinned address. Missing approval, DNS failure or mismatch returns 403 `verification_required`. Removing the TXT takes effect after DNS caches expire. Remove the mapping and restart to revoke immediately. Both tools share ten attempts per IP per minute including failed DNS verification.
+
+For website #28, check `/healthz.tools` at each location before dispatch. Preserve the existing single-location HTTP path without a region selection. Compare the same `tool` across regions, retaining successful rows when another region fails. Label `http` as HTTPS with `total_ms` and connection phases, `tcp` as TCP connect and `icmp` as echo RTT. Verification time is excluded. Treat missing responses, unsupported tools, non-200 responses and `probe_unavailable` (including missing ping socket permissions) as unavailable measurements. Show `no_reply` separately since networks can filter ICMP. TCP reports `check_failed` or `timeout` on connection failure. Never infer website downtime from a failed ping.
 
 ### Certificate details
 
