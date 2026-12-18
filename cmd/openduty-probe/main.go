@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -15,11 +16,13 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/openduty/openduty/internal/publicnet"
 	"github.com/openduty/openduty/internal/version"
 )
 
@@ -29,13 +32,19 @@ const timeout = 8 * time.Second
 // address lookup through the machine's resolver, exactly as before. With either one the probe asks a named public
 // recursive resolver for one record type (A when only the resolver is given, cloudflare when only the record is).
 type job struct {
-	Site     string `json:"site"`
-	Tool     string `json:"tool"`
-	Record   string `json:"record,omitempty"`
-	Resolver string `json:"resolver,omitempty"`
+	destination string
+	Site        string `json:"site"`
+	Tool        string `json:"tool"`
+	Record      string `json:"record,omitempty"`
+	Resolver    string `json:"resolver,omitempty"`
 }
 
 type server struct {
+	destinations map[string]string
+	resolver     interface {
+		LookupTXT(context.Context, string) ([]string, error)
+		LookupHost(context.Context, string) ([]string, error)
+	}
 	location, token string
 	run             func(context.Context, job) outcome
 	mu              sync.Mutex
@@ -71,7 +80,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	send := func(code int, v any) { w.WriteHeader(code); _ = json.NewEncoder(w).Encode(v) }
 	// Every refusal has a stable machine-readable code next to the sentence.
 	fail := func(code int, msg string) { send(code, map[string]string{"error": msg, "code": errorCode(code)}) }
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.token)) != 1 {
+	if s.token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.token)) != 1 {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		fail(401, "unauthorized")
 		return
@@ -82,7 +91,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(405, "GET required")
 			return
 		}
-		send(200, map[string]any{"location": s.location, "version": version.Version, "tools": []string{"http", "tls", "dns"}, "features": features()})
+		tools := []string{"http", "tls", "dns"}
+		if len(s.destinations) > 0 {
+			tools = append(tools, "tcp", "icmp")
+		}
+		send(200, map[string]any{"location": s.location, "version": version.Version, "tools": tools, "features": features()})
 	case "/v1/check":
 		if r.Method != "POST" {
 			fail(405, "POST required")
@@ -99,13 +112,35 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(400, msg)
 			return
 		}
-		if !s.acquire(j.Site) {
+		key := j.Site
+		if j.Tool == "tcp" || j.Tool == "icmp" {
+			j.destination = s.destinations[j.Site]
+			if !publicnet.IsPublic(net.ParseIP(j.destination)) || len(r.Header.Get("X-OpenDuty-Owner")) != 64 {
+				fail(403, "verified destination required")
+				return
+			}
+			key = j.destination
+		}
+		if !s.acquire(key) {
 			fail(429, "location busy or quota reached")
 			return
 		}
 		defer s.release()
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
+		if j.destination != "" {
+			want := fmt.Sprintf("openduty-probe=%x", sha256.Sum256([]byte(j.Site+" "+j.destination+" "+r.Header.Get("X-OpenDuty-Owner"))))
+			records, err := s.resolver.LookupTXT(ctx, "_openduty-probe."+j.Site+".")
+			if err != nil || !slices.Contains(records, want) {
+				fail(403, "verified destination required")
+				return
+			}
+			ips, err := s.resolver.LookupHost(ctx, j.Site+".")
+			if err != nil || !slices.Contains(ips, j.destination) {
+				fail(403, "verified destination required")
+				return
+			}
+		}
 		started := time.Now().UTC()
 		result := s.run(ctx, j)
 		send(200, struct {
@@ -136,8 +171,21 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	destinations := map[string]string{}
+	if raw := os.Getenv("OPENDUTY_PROBE_DESTINATIONS"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &destinations); err != nil {
+			log.Fatal("invalid OPENDUTY_PROBE_DESTINATIONS")
+		}
+		for host, addr := range destinations {
+			j := job{Site: host, Tool: "tcp"}
+			ip := net.ParseIP(addr)
+			if j.problem() != "" || j.Site != host || !publicnet.IsPublic(ip) || ip.String() != addr {
+				log.Fatal("expected canonical public hostname and IP in OPENDUTY_PROBE_DESTINATIONS")
+			}
+		}
+	}
 	srv := &http.Server{
-		Addr: net.JoinHostPort("127.0.0.1", fmt.Sprint(*port)), Handler: &server{location: *location, token: token, run: measure},
+		Addr: net.JoinHostPort("127.0.0.1", fmt.Sprint(*port)), Handler: &server{location: *location, token: token, run: measure, destinations: destinations, resolver: net.DefaultResolver},
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192,
 	}
 	done := make(chan struct{})

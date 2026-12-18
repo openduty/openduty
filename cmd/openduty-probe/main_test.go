@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -70,9 +72,9 @@ func TestTargets(t *testing.T) {
 			t.Errorf("accepted %q", site)
 		}
 	}
-	for _, tool := range []string{"http", "dns", "tls", "tcp", "host", "journey", ""} {
+	for _, tool := range []string{"http", "dns", "tls", "tcp", "icmp", "host", "journey", ""} {
 		j := job{Site: "www.example.com", Tool: tool}
-		if (j.problem() == "") != (tool == "http" || tool == "dns" || tool == "tls") {
+		if (j.problem() == "") != (tool == "http" || tool == "dns" || tool == "tls" || tool == "tcp" || tool == "icmp") {
 			t.Error(tool)
 		}
 	}
@@ -286,5 +288,106 @@ func TestTypedDNSOutcomesAreDistinguished(t *testing.T) {
 	dnsDialer = oldDialer
 	if out := measure(ctx, j); out.OK || out.Error != "resolver_unreachable" {
 		t.Errorf("%+v", out)
+	}
+}
+
+type ownerDNS struct{ txt, ip string }
+
+func (d *ownerDNS) LookupTXT(_ context.Context, name string) ([]string, error) {
+	if name != "_openduty-probe.example.com." {
+		return nil, nil
+	}
+	return []string{d.txt}, nil
+}
+func (d *ownerDNS) LookupHost(_ context.Context, name string) ([]string, error) {
+	if name != "example.com." {
+		return nil, nil
+	}
+	return []string{d.ip}, nil
+}
+
+func TestVerifiedLatency(t *testing.T) {
+	const tcp = `{"site":"Example.com","tool":"tcp"}`
+	const ping = `{"site":"example.com","tool":"icmp"}`
+	key := strings.Repeat("a", 64)
+	d := &ownerDNS{ip: "1.1.1.1"}
+	calls := 0
+	s := &server{token: "test", location: "fra", resolver: d, destinations: map[string]string{"example.com": d.ip}, run: func(ctx context.Context, j job) outcome {
+		return measureWith(ctx, j, func(_ context.Context, spec probe.Spec) probe.Result {
+			calls++
+			if !spec.Public || spec.Kind != j.Tool {
+				t.Fatal(spec)
+			}
+			if spec.Kind == "tcp" && spec.Target == "1.1.1.1:443" {
+				return probe.Result{OK: true, LatencyMS: 12}
+			}
+			if spec.Kind == "icmp" && spec.Target == "1.1.1.1" && spec.Config["count"] == 1 {
+				return probe.Result{OK: true, Detail: map[string]any{"avg_rtt_ms": 9}}
+			}
+			t.Fatal(spec)
+			return probe.Result{}
+		})
+	}}
+	post := func(body, owner string, status int, field string) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/v1/check", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer test")
+		r.Header.Set("X-OpenDuty-Owner", owner)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		b := w.Body.String()
+		if w.Code != status || !strings.Contains(b, field) || strings.Contains(b, key) || strings.Contains(b, "1.1.1.1") {
+			t.Fatalf("%d %s", w.Code, b)
+		}
+	}
+	if request(s, "POST", "/v1/check", "", tcp).Code != 401 {
+		t.Fatal("missing authentication")
+	}
+	post(tcp, "", 403, "verification_required")
+	post(`{"site":"example.com","tool":"tcp","port":22}`, key, 400, "invalid_request")
+	post(`{"site":"sub.example.com","tool":"tcp"}`, key, 403, "verification_required")
+	post(ping, key, 403, "verification_required")
+	d.txt = fmt.Sprintf("openduty-probe=%x", sha256.Sum256([]byte("example.com 1.1.1.1 "+key)))
+	post(tcp, strings.Repeat("b", 64), 403, "verification_required")
+	d.ip = "127.0.0.1"
+	post(tcp, key, 403, "verification_required")
+	if calls != 0 {
+		t.Fatal("unverified dispatch")
+	}
+	d.ip = "1.1.1.1"
+	post(ping, key, 200, `"avg_rtt_ms":9`)
+	for range 6 {
+		post(tcp, key, 200, `"tcp_ms":12`)
+	}
+	post(ping, key, 429, "busy")
+	if calls != 7 {
+		t.Fatal(calls)
+	}
+}
+
+func TestLatencyFailures(t *testing.T) {
+	for _, tool := range []string{"tcp", "icmp"} {
+		j := job{Tool: tool, destination: "::ffff:127.0.0.1"}
+		if measure(context.Background(), j).Error != "verification_required" {
+			t.Fatal(tool)
+		}
+		j.destination = "1.1.1.1"
+		result := probe.Result{Error: "local details"}
+		run := func() string {
+			return measureWith(context.Background(), j, func(context.Context, probe.Spec) probe.Result { return result }).Error
+		}
+		if tool == "tcp" {
+			if run() != "check_failed" {
+				t.Fatal(tool)
+			}
+		} else {
+			if run() != "probe_unavailable" {
+				t.Fatal(tool)
+			}
+			result.Detail = map[string]any{"received": 0}
+			if run() != "no_reply" {
+				t.Fatal(tool)
+			}
+		}
 	}
 }

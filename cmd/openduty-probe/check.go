@@ -40,6 +40,8 @@ func errorCode(status int) string {
 		return "invalid_request"
 	case 401:
 		return "unauthorized"
+	case 403:
+		return "verification_required"
 	case 404:
 		return "unknown_route"
 	case 405:
@@ -55,8 +57,8 @@ func (j *job) problem() string {
 	j.Site = strings.ToLower(strings.TrimSpace(j.Site))
 	j.Record = strings.ToUpper(strings.TrimSpace(j.Record))
 	j.Resolver = strings.ToLower(strings.TrimSpace(j.Resolver))
-	if j.Tool != "http" && j.Tool != "tls" && j.Tool != "dns" {
-		return "tool must be http, tls or dns"
+	if j.Tool != "http" && j.Tool != "tls" && j.Tool != "tcp" && j.Tool != "icmp" && j.Tool != "dns" {
+		return "tool must be http, tls, tcp, icmp or dns"
 	}
 	if len(j.Site) > 253 || !domain.MatchString(j.Site) || publicnet.LiteralProblem(j.Site) != "" {
 		return "site must be a public domain name"
@@ -126,6 +128,10 @@ type outcome struct {
 }
 
 func measure(ctx context.Context, j job) outcome {
+	return measureWith(ctx, j, probe.Run)
+}
+
+func measureWith(ctx context.Context, j job, run func(context.Context, probe.Spec) probe.Result) outcome {
 	start := time.Now()
 	var result outcome
 	if j.typedDNS() {
@@ -151,20 +157,41 @@ func measure(ctx context.Context, j job) outcome {
 	} else {
 		spec := probe.Spec{Kind: j.Tool, Target: j.Site + ":443", Public: true, Timeout: timeout}
 		var timing phases
-		if j.Tool == "http" {
+		switch j.Tool {
+		case "tcp", "icmp":
+			if !publicnet.IsPublic(net.ParseIP(j.destination)) {
+				return outcome{Error: "verification_required"}
+			}
+			spec.Target = j.destination
+			if j.Tool == "tcp" {
+				spec.Target = net.JoinHostPort(j.destination, "443")
+			} else {
+				spec.Config = map[string]any{"count": 1}
+			}
+		case "http":
 			spec.Target = "https://" + j.Site + "/"
 			spec.Config = map[string]any{"follow_redirects": false}
 			ctx = httptrace.WithClientTrace(ctx, timing.trace())
 		}
-		r := probe.Run(ctx, spec)
+		r := run(ctx, spec)
 		result.OK = r.OK
 		result.Details = r.Detail
+		if j.Tool == "tcp" && r.OK {
+			result.Details = map[string]any{"tcp_ms": r.LatencyMS, "port": 443}
+		}
+		if j.Tool == "icmp" && !r.OK {
+			if r.Detail == nil {
+				result.Error = "probe_unavailable"
+			} else {
+				result.Error = "no_reply"
+			}
+		}
 		if j.Tool == "http" && r.Detail != nil {
 			timing.add(r.Detail)
 		}
 	}
 	result.Total = time.Since(start).Milliseconds()
-	if !result.OK {
+	if !result.OK && result.Error == "" {
 		result.Error = "check_failed"
 		if ctx.Err() == context.DeadlineExceeded {
 			result.Error = "timeout"
