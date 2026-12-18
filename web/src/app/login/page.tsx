@@ -40,9 +40,9 @@ function LoginForm() {
   // sending it does not clear the very thing that offered it.
   const [needsConfirm, setNeedsConfirm] = useState(false);
   const [resent, setResent] = useState(false);
-  // The address is not known to the static render, so it is read as an external store.
-  const search = useSyncExternalStore(() => () => {}, () => window.location.search, () => "");
-  const q = new URLSearchParams(search);
+  // Mount the password form after hydration so autofill and early typing reach React.
+  const search = useSyncExternalStore(() => () => {}, () => window.location.search, () => null);
+  const q = new URLSearchParams(search ?? "");
   const returning = q.get("sso") === "1" && !exchangeFailed;
   const [dismissed, setDismissed] = useState(false);
   const urlNotice = exchangeFailed ? ssoErrors.expired : ssoErrors[q.get("sso_error") ?? ""] ?? null;
@@ -108,7 +108,7 @@ function LoginForm() {
   };
 
   const sso = cfg?.sso.enabled ? cfg.sso : null;
-  const passwords = cfg ? cfg.password : true;
+  const passwords = search !== null && (cfg?.password ?? true);
   const startUrl = sso ? `${sso.start_url}?next=${encodeURIComponent(nextPath())}` : "";
 
   return (

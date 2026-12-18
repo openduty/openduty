@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: mirror.gcr.io/library/postgres:17
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: openduty
@@ -64,7 +64,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: mirror.gcr.io/library/postgres:17
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: openduty
@@ -109,7 +109,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: mirror.gcr.io/library/postgres:17
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: openduty
@@ -158,6 +158,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - run: bash scripts/ci-images.sh debian:12 ubuntu:24.04 fedora:41 nginx:alpine
       - run: deploy/packaging/ci-test.sh
       - run: deploy/packaging/test-probe.sh
       - name: Publishing keeps older releases
@@ -226,6 +227,7 @@ jobs:
         artifact: [openduty, openduty-notify, openduty-agent, openduty-relay, openduty-investigator]
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-images.sh node:24-slim golang:1.27
       - run: docker build --build-arg CMD=${{ matrix.artifact }} --build-arg VERSION=v0.0.0-ci -t "img:ci" .
       - name: Non-root with no capabilities, and the version is stamped
         run: |
@@ -239,6 +241,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-images.sh archlinux:latest
       - run: deploy/arch/test-arch.sh
 
   nix:
