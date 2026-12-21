@@ -12,7 +12,7 @@ The default plan is offline. All 20 candidates start skipped. No approvals ship 
 ## Operator review
 
 1. Create a dedicated, empty OpenDuty organization. Record its UUID as
-   `OPENDUTY_PUBLIC_REPORTER_ORG_ID` for both the operator and PR1. Create a
+   `OPENDUTY_PUBLIC_REPORTER_ORG_ID` for both the operator and the core API. Create a
    reporter-only escalation policy with at least one step. Review who will be
    notified by incidents. Reserve the global page slug `openduty-public-reporter`.
 2. Enrol exactly three self-managed agents in this org. Give each the string
@@ -80,7 +80,7 @@ the page with `POST /api/v1/status-pages/{id}/publish` and `{"published":false}`
 Removing approvals alone does not stop existing probes. An empty selection
 does nothing. A partial selection with leftover services blocks further writes.
 
-## PR1 schema report
+## Publication scope
 
 Use the existing tenant scope for `OPENDUTY_PUBLIC_REPORTER_ORG_ID` and join
 on matching `org_id` throughout. No migration is required.
@@ -91,9 +91,10 @@ on matching `org_id` throughout. No migration is required.
   `agent_selector_json = {"public_reporter":"true"}`. States are `unknown`,
   `up`, `partial`, `down`. Each check measures reachability of its listed URL.
   A vendor status homepage responding does not establish API health.
-- Require `status_page.slug = openduty-public-reporter`, `published = true`
+- Provision `status_page.slug = openduty-public-reporter`, `published = true`
   and `audience = public`. Join `status_page_component.page_id = status_page.id`
   and `status_page_component.service_id = service.id`. The component key is
   opaque. The page renders incident state and can show operational before
-  any samples arrive. Exclude missing, unpublished, archived or disabled
-  entries and treat absent or stale measurements as unknown.
+  any samples arrive. The API includes all published public components in the dedicated org,
+  excluding archived services. Missing, disabled or stale checks show unknown.
+  Agent display names are public. Use city names and omit internal hostnames.
