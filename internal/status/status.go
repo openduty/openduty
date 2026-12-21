@@ -397,9 +397,12 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, p Page, asJSON, p
 		_ = tmpl.Execute(&sb, p)
 		body = []byte(sb.String())
 	}
+	writeStatusBody(w, r, body, ctype, s.MaxAge, private)
+}
+
+func writeStatusBody(w http.ResponseWriter, r *http.Request, body []byte, ctype string, age time.Duration, private bool) {
 	sum := sha256.Sum256(body)
 	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
-	age := s.MaxAge
 	if age <= 0 {
 		age = 30 * time.Second
 	}
