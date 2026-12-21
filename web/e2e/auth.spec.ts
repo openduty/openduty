@@ -46,18 +46,18 @@ test.describe("signing in", () => {
 });
 
 test.describe("old addresses", () => {
-  for (const [from, to] of [["/", /\/app\/(login\/(\?next=.*)?)?$/], ["/login", /\/app\/login\/$/], ["/agents", /\/app\/(agents\/|login\/\?next=%2Fagents%2F)$/]] as const) {
-    // Signed out, the app itself sends people on to sign in, carrying where they were going.
-    test(`${from} goes to the styled app`, async ({ page }) => {
-      await page.goto(from);
-      await expect(page).toHaveURL(to);
+  const id = "3f1c0a9e-1111-4222-8333-444455556666";
+  for (const [from, to] of [
+    ["/", "/app/"],
+    ["/login", "/app/login/"],
+    ["/agents", "/app/agents/"],
+    [`/incidents/${id}`, `/app/incidents/detail/?id=${id}`],
+  ] as const) {
+    test(`${from} goes to the styled app`, async ({ page, baseURL }) => {
+      const response = await page.goto(from);
+      expect(response?.url()).toBe(new URL(to, baseURL).href);
     });
   }
-  test("/incidents/<id> goes to that incident", async ({ page }) => {
-    const id = "3f1c0a9e-1111-4222-8333-444455556666";
-    await page.goto(`/incidents/${id}`);
-    await expect(page).toHaveURL(new RegExp(`/app/incidents/(detail/\\?id=${id}|login/.*)|/app/login/`));
-  });
 });
 
 test("a signed-in page never loads a remote resource", async ({ page }) => {
