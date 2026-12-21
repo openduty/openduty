@@ -65,13 +65,15 @@ type HistoryGap struct {
 }
 
 type LocationResult struct {
-	Celestia  json.RawMessage `json:"celestia,omitempty"`
-	Slug      string          `json:"slug"`
-	Name      string          `json:"name"`
-	At        *time.Time      `json:"at"`
-	OK        *bool           `json:"ok"`
-	LatencyMS *int            `json:"latency_ms"`
-	Error     *string         `json:"error"`
+	HTTPStatus       *int            `json:"-"`
+	ObservationError bool            `json:"-"`
+	Celestia         json.RawMessage `json:"celestia,omitempty"`
+	Slug             string          `json:"slug"`
+	Name             string          `json:"name"`
+	At               *time.Time      `json:"at"`
+	OK               *bool           `json:"ok"`
+	LatencyMS        *int            `json:"latency_ms"`
+	Error            *string         `json:"error"`
 }
 
 type History struct {
@@ -239,25 +241,29 @@ func CheckHistory(ctx context.Context, tx tenancy.TenantTx, checkID, rangeName s
 		return History{}, err
 	}
 	h := compute(samples, quorum, rng, now)
-	loc, err := tx.Query(ctx, `SELECT coalesce(a.labels->>'hosted_location',a.id::text),a.name,r.ts,r.ok,r.latency_ms,r.error,
+	loc, err := tx.Query(ctx, `SELECT coalesce(a.labels->>'hosted_location',CASE WHEN a.labels->>'public_reporter'='true' THEN a.labels->>'region' END,a.id::text),a.name,r.ts,r.ok,r.latency_ms,r.error,
+ CASE WHEN c.kind='http' AND r.detail_json->>'status' ~ '^[1-5][0-9]{2}$' THEN (r.detail_json->>'status')::int END,
+ coalesce(r.observation_error,false),
  CASE WHEN c.kind IN ('celestia_validator','celestia_node','cosmos_validator') AND r.ts IS NOT NULL THEN
  (SELECT jsonb_object_agg(key,value) FROM jsonb_each(CASE WHEN jsonb_typeof(r.detail_json)='object' THEN r.detail_json ELSE '{}'::jsonb END)
  WHERE (key IN ('network_height','height','lag','age_seconds','peers','last_signed','missed','signed','window_missed','window_size','missed_blocks','reference_failures') AND jsonb_typeof(value)='number')
  OR (key IN ('catching_up','observation_error','jailed','missing','stale') AND jsonb_typeof(value)='boolean') OR (key='chain' AND value::text IN ('"celestia"','"cosmoshub-4"')) OR (key='votes' AND value::text ~ '^"[SMNI]{1,100}"$')) END
  FROM agent_assignment x JOIN agent a ON a.id=x.agent_id JOIN check_def c ON c.id=x.check_id
  LEFT JOIN LATERAL (
-   SELECT ts, ok, latency_ms, error, CASE WHEN observation_error THEN detail_json || '{"observation_error":true}'::jsonb ELSE detail_json END AS detail_json FROM check_result
+   SELECT ts, ok, latency_ms, error, observation_error, CASE WHEN observation_error THEN detail_json || '{"observation_error":true}'::jsonb ELSE detail_json END AS detail_json FROM check_result
    WHERE check_id=x.check_id AND agent_id=x.agent_id AND NOT replayed AND ts >= $2 AND ts <= $3
    ORDER BY ts DESC LIMIT 1
  ) r ON true
- WHERE x.check_id=$1::uuid AND a.state='active' AND (a.labels ? 'hosted_location' OR c.kind IN ('celestia_validator','celestia_node','cosmos_validator'))
+ WHERE x.check_id=$1::uuid AND a.state='active' AND (a.labels ? 'hosted_location'
+ OR (c.kind='http' AND a.labels->>'public_reporter'='true' AND a.labels->>'region' ~ '^[a-z0-9][a-z0-9-]{0,62}$')
+ OR c.kind IN ('celestia_validator','celestia_node','cosmos_validator'))
  ORDER BY 1`, checkID, now.Add(-24*time.Hour), now)
 	if err != nil {
 		return History{}, err
 	}
 	for loc.Next() {
 		var l LocationResult
-		if err := loc.Scan(&l.Slug, &l.Name, &l.At, &l.OK, &l.LatencyMS, &l.Error, &l.Celestia); err != nil {
+		if err := loc.Scan(&l.Slug, &l.Name, &l.At, &l.OK, &l.LatencyMS, &l.Error, &l.HTTPStatus, &l.ObservationError, &l.Celestia); err != nil {
 			loc.Close()
 			return History{}, err
 		}

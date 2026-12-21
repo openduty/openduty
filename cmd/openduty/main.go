@@ -416,6 +416,7 @@ func run(ctx context.Context, log *slog.Logger, roles core.RoleSet, listen strin
 		st := &status.Server{BaseURL: env("OPENDUTY_BASE_URL", "http://localhost:8080"), Pool: appPool, SingleOrg: os.Getenv("OPENDUTY_MULTI_TENANT") != "true",
 			Store: store, Secret: []byte(os.Getenv("OPENDUTY_SIGNING_SECRET")), TrustProxy: os.Getenv("OPENDUTY_TRUST_PROXY_HEADERS") == "true"}
 		st.Routes(mux)
+		st.ReporterRoutes(mux, os.Getenv("OPENDUTY_PUBLIC_REPORTER_ORG_ID"))
 		var root http.Handler = mux
 		if u, err := url.Parse(env("OPENDUTY_BASE_URL", "http://localhost:8080")); err == nil {
 			root = st.HostHandler(mux, u.Host)
